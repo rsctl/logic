@@ -166,7 +166,7 @@ local Config = {
 	A3DSelectionMethod = "Hybrid",
 	A3DTrackingMethod = "Mouse Move",
 	A3DTargetSource = "Memory",
-	A3DMemoryPart = "Which body parts to aim at on players; pick one or more, and the number shows their order. The assist aims at part [1] and falls back to the next one when it is hidden or out of reach, for example Head first and Torso as backup. Closest Part aims at whatever part is nearest your cursor and replaces the list.",
+	A3DMemoryPart = "Which body parts to aim at on players; pick one or more. Without Closest Part the parts are tried in the order you picked them, falling back to the next one when a part is hidden, for example Head first and Torso as backup. Closest Part works as a rule: together with other parts it picks whichever of them is nearest your cursor; alone it uses every body part.",
 	A3DCursorPart = "Which parts of a selected target to aim at; pick one or more in order. The assist aims at part [1] of every similar target and falls back to the next when it is hidden. Selected Part is exactly where you selected it.",
 	A3DGlobalMode = false,
 	A3DShowFOV = false,
@@ -239,7 +239,6 @@ local Config = {
 	A3DSmoothnessEnabled = false,
 	A3DSmoothnessX = 0,
 	A3DSmoothnessY = 0,
-	A3DSmoothnessAxis = "Both",
 	A3DSmoothnessXY = 0,
 	A3DPredictionEnabled = false,
 	A3DPredictionTime = 0.10,
@@ -284,7 +283,6 @@ local Config = {
 	A3DFlickSmoothnessEnabled = false,
 	A3DFlickSmoothnessX = 0,
 	A3DFlickSmoothnessY = 0,
-	A3DFlickSmoothnessAxis = "Both",
 	A3DFlickSmoothnessXY = 0,
 	A3DFlickStrength = 1,
 	A3DFlickMaxStep = 0,
@@ -307,7 +305,6 @@ local Config = {
 	A3DShotSmoothnessEnabled = false,
 	A3DShotSmoothnessX = 0,
 	A3DShotSmoothnessY = 0,
-	A3DShotSmoothnessAxis = "Both",
 	A3DShotSmoothnessXY = 0,
 	A3DShotStrength = 1,
 	A3DShotMaxStep = 0,
@@ -504,9 +501,11 @@ local Config = {
 	WXRayLabels = true,
 	MAntiAFK = false,
 	MAntiAFKInterval = 120,
-	AvatarUsername = "",
+	AvatarUsername = "Type any Roblox username. Preview shows that avatar in the viewer without wearing it; Copy Avatar wears the whole character: head, face, body parts, body colors, clothes and accessories, plus emotes and animations if those boxes are on. Only you can see the change.",
 	AvatarAssetId = "",
 	AvatarKeep = true,
+	AvatarEmotes = true,
+	AvatarAnimations = true,
 	WFreecamLockCharacter = false,
 	WFreecamSpeed = 1.5,
 	WFreecamBoost = 3,
@@ -910,7 +909,7 @@ end
 
 local SMOOTH_FIELDS = {
 	"Deadzone", "SmoothMode", "Factor", "PixelsPerSecond", "Speed",
-	"Smoothness", "SmoothnessEnabled", "SmoothnessX", "SmoothnessY", "Strength", "Jitter", "MaxStep", "RoundOutput",
+	"Smoothness", "SmoothnessEnabled", "SmoothnessX", "SmoothnessY", "SmoothnessXY", "Strength", "Jitter", "MaxStep", "RoundOutput",
 }
 local SK = {}
 for _, prefix in ipairs({ "", "A3D", "Flick", "A3DFlick", "A3DShot" }) do
@@ -995,6 +994,9 @@ local function computeStep(dx, dy, dt, p, noRound, bypassDeadzone)
 	if C[K.SmoothnessEnabled] == true then
 		alphaX = math.clamp(alpha * (1 - (C[K.SmoothnessX] or 0)), 0, 1)
 		alphaY = math.clamp(alpha * (1 - (C[K.SmoothnessY] or 0)), 0, 1)
+	elseif (C[K.SmoothnessXY] or 0) > 0 then
+		alphaX = math.clamp(alpha * (1 - C[K.SmoothnessXY]), 0, 1)
+		alphaY = alphaX
 	end
 	local sx, sy = dx * alphaX, dy * alphaY
 
@@ -1106,6 +1108,11 @@ function Flick.axisAlpha(prefix, alpha)
 	local C, K = Config, SK[prefix]
 	if C[K.SmoothnessEnabled] == true then
 		return math.clamp(alpha * (1 - (C[K.SmoothnessX] or 0)), 0, 1), math.clamp(alpha * (1 - (C[K.SmoothnessY] or 0)), 0, 1)
+	end
+	local both = C[K.SmoothnessXY] or 0
+	if both > 0 then
+		local a = math.clamp(alpha * (1 - both), 0, 1)
+		return a, a
 	end
 	return alpha, alpha
 end
@@ -2215,9 +2222,6 @@ Theme.globalKeys = {
 }
 Theme.unsavedKeys = {
 	A3DMaster = true, A3DEnabled = true,
-	A3DSmoothnessAxis = true, A3DSmoothnessXY = true,
-	A3DFlickSmoothnessAxis = true, A3DFlickSmoothnessXY = true,
-	A3DShotSmoothnessAxis = true, A3DShotSmoothnessXY = true,
 }
 Theme.animSpeeds = { Fast = 0.6, Normal = 1, Relaxed = 1.5 }
 Theme.prefsPath = "Logic/Interface.json"
@@ -7696,7 +7700,15 @@ function A3DGroup.memSetChar(entry, char)
 	if not char then return end
 	entry.char = char
 	local names = A3DGroup.partNames(Config.A3DMemoryPart)
-	if #names > 1 and not table.find(names, "Closest Part") then
+	local closest = table.find(names, "Closest Part") ~= nil
+	if closest and #names > 1 then
+		local others = {}
+		for _, name in ipairs(names) do
+			if name ~= "Closest Part" then others[#others + 1] = name end
+		end
+		names = others
+	end
+	if #names > 1 or (closest and names[1] ~= "Closest Part") then
 		local mem = A3DGroup.mem
 		entry.parts, entry.ranked = {}, {}
 		local function resolve()
@@ -7711,8 +7723,10 @@ function A3DGroup.memSetChar(entry, char)
 				local part = A3DGroup.memResolve(char, name)
 				if part and not entry.parts[part] then
 					entry.parts[part] = true
-					entry.ranked[r] = part
-					mem.rank[part], mem.owner[part] = r, entry
+					if not closest then
+						entry.ranked[r] = part
+						mem.rank[part], mem.owner[part] = r, entry
+					end
 					A3DGroup.memAdd(part)
 				end
 			end
@@ -8959,11 +8973,11 @@ function H2D.unifiedSync()
 	C.ToggleKey = Enum.KeyCode.Unknown
 	C.HitboxKey = C.A3DKey
 	C.SmoothMode, C.Speed, C.Factor, C.PixelsPerSecond = C.A3DSmoothMode, C.A3DSpeed, C.A3DFactor, C.A3DPixelsPerSecond
-	C.SmoothnessEnabled, C.SmoothnessX, C.SmoothnessY = C.A3DSmoothnessEnabled, C.A3DSmoothnessX, C.A3DSmoothnessY
+	C.SmoothnessEnabled, C.SmoothnessX, C.SmoothnessY, C.SmoothnessXY = C.A3DSmoothnessEnabled, C.A3DSmoothnessX, C.A3DSmoothnessY, C.A3DSmoothnessXY
 	C.Strength, C.Jitter = C.A3DStrength, C.A3DJitter
 	C.FlickEnabled, C.FlickFinishRadius, C.FlickSmoothMode = C.A3DFlickEnabled, C.A3DFlickFinishRadius, C.A3DFlickSmoothMode
 	C.FlickSpeed, C.FlickFactor, C.FlickPixelsPerSecond = C.A3DFlickSpeed, C.A3DFlickFactor, C.A3DFlickPixelsPerSecond
-	C.FlickSmoothnessEnabled, C.FlickSmoothnessX, C.FlickSmoothnessY = C.A3DFlickSmoothnessEnabled, C.A3DFlickSmoothnessX, C.A3DFlickSmoothnessY
+	C.FlickSmoothnessEnabled, C.FlickSmoothnessX, C.FlickSmoothnessY, C.FlickSmoothnessXY = C.A3DFlickSmoothnessEnabled, C.A3DFlickSmoothnessX, C.A3DFlickSmoothnessY, C.A3DFlickSmoothnessXY
 	C.FlickStrength, C.FlickJitter = C.A3DFlickStrength, C.A3DFlickJitter
 	C.AdjustFlick, C.AdjustFlickRadius, C.AdjustFlickSpeed = C.A3DAdjustFlick, C.A3DAdjustFlickRadius, C.A3DAdjustFlickSpeed
 	C.LimitNoTrack, C.LimitHold, C.LimitRadius, C.LimitShow = C.A3DLimitNoTrack, C.A3DLimitHold, 100, false
@@ -11427,6 +11441,8 @@ Theme.help = {
 	AvatarUsername = "Type any Roblox username and press Copy Avatar to wear that player's outfit: clothes, accessories, colors and face. Only you can see the change.",
 	AvatarAssetId = "Paste the ID of a catalog item (the number in its web link) and press Add Item to wear it: hats, hair, accessories, shirts, pants or faces. Only you can see it.",
 	AvatarKeep = "Puts your custom avatar back on automatically every time you respawn.",
+	AvatarEmotes = "Also copies the player's emotes, so your emote wheel has their emotes. Turn it off to keep your own emotes.",
+	AvatarAnimations = "Also copies the player's animation pack (idle, walk, run, jump, fall, climb, swim), so you move like them. Turn it off to keep your own animations.",
 	WWaypointName = "The name for the next waypoint you save, for example Spawn or Shop. Clear names make it easy to pick the right one later.",
 	WWaypointSelected = "The waypoint used by the travel and delete buttons. Choose a saved spot to go back to it.",
 	WWaypointTween = "Glides to the waypoint instead of teleporting instantly, for a smoother and less noticeable trip.",
@@ -11480,12 +11496,9 @@ Theme.help = {
 	A3DHealthCheck = "Ignores dead targets, so the assist never wastes time on them.",
 	A3DInvisibleCheck = "Ignores invisible targets: characters whose head and body can't be seen (invisibility powers, ghost modes, hidden admins) and invisible parts. Stops the assist from locking onto someone you can't see.",
 	A3DExtraChecks = "Add extra checks to skip more targets; pick as many as you want. Friend Check: ignores players on your Roblox friends list. ForceField Check: ignores players with spawn protection, since they can't be hurt yet. Seated Check: ignores players sitting in seats or vehicles. None: no extra checks.",
-	A3DSmoothnessAxis = "Pick which axis the slider below changes. Both: sets horizontal and vertical smoothing to the same value. X: only left / right. Y: only up / down.",
-	A3DSmoothnessXY = "Extra smoothing for the axis chosen above. Higher values make that direction calmer.",
-	A3DFlickSmoothnessAxis = "Pick which axis of the snap the slider below changes: Both, only X (left / right) or only Y (up / down).",
-	A3DFlickSmoothnessXY = "Smoothing of the snap for the chosen axis. Higher values give a softer snap.",
-	A3DShotSmoothnessAxis = "Pick which axis of the flick the slider below changes: Both, only X (left / right) or only Y (up / down).",
-	A3DShotSmoothnessXY = "Smoothing of the flick for the chosen axis. Higher values give a softer flick.",
+	A3DSmoothnessXY = "One smoothing value for both directions, used while Per-Axis Smoothing is off. Moving it changes horizontal and vertical smoothing together; 0 means no extra smoothing.",
+	A3DFlickSmoothnessXY = "One smoothing value for both directions of the snap, used while Per-Axis Smoothing is off. Higher values give a softer snap.",
+	A3DShotSmoothnessXY = "One smoothing value for both directions of the flick, used while Per-Axis Smoothing is off. Higher values give a softer flick.",
 	A3DTeamCheck = "Ignores your teammates. Bots and NPCs are not affected.",
 	A3DPriority = "Which target is chosen first when several are available. Closest: nearest to you. ScreenCenter: nearest to your crosshair, the most natural feel. You can combine options, for example Closest + Smallest.",
 	A3DCheckCanQuery = "Ignores parts the game's raycasts cannot detect, which are usually decorations or hidden helper parts.",
@@ -12134,7 +12147,7 @@ function Theme.pointerOverUI()
 	return false
 end
 
-function Theme.openDD(field, arrow, options, current, onPick)
+function Theme.openDD(field, arrow, options, current, onPick, keep)
 	Theme.closeDD()
 	if not (field and field.Parent and Screen and Screen.Parent) then return end
 
@@ -12198,8 +12211,24 @@ function Theme.openDD(field, arrow, options, current, onPick)
 		popup.Visible = nh >= rowH
 	end)
 
+	local rowOpts, rowList = {}, {}
 	local function choose(opt)
 		if state.done or Theme.dd ~= state then return end
+		if keep then
+			local now = clock()
+			if state.lastPick == opt and now - (state.lastAt or 0) < 0.15 then return end
+			state.lastPick, state.lastAt = opt, now
+			local fresh = onPick(opt)
+			if type(fresh) == "table" then
+				for i, row in ipairs(rowList) do
+					if fresh[i] ~= nil then
+						rowOpts[i] = fresh[i]
+						row.Text = tostring(fresh[i])
+					end
+				end
+			end
+			return
+		end
 		state.done = true
 		Theme.closeDD()
 		onPick(opt)
@@ -12220,6 +12249,8 @@ function Theme.openDD(field, arrow, options, current, onPick)
 		row.AutoButtonColor = false
 		row.Selectable = false
 		row.Text = tostring(opt)
+		rowOpts[i] = opt
+		rowList[i] = row
 		Theme.label(row, math.max(9, math.floor(15 * scale + 0.5)), opt == current and Theme.Accent or Theme.Text)
 		row.TextXAlignment = Enum.TextXAlignment.Left
 		row.TextWrapped = false
@@ -12234,11 +12265,11 @@ function Theme.openDD(field, arrow, options, current, onPick)
 		row.InputBegan:Connect(function(input)
 			if pressed(input) then
 				state.inside = true
-				choose(opt)
+				choose(rowOpts[i])
 			end
 		end)
 		row.Activated:Connect(function()
-			choose(opt)
+			choose(rowOpts[i])
 		end)
 		row.Parent = popup
 	end
@@ -12456,17 +12487,26 @@ function Theme.multiCycle(page, text, key, options, opts)
 		end
 	end)
 
-	local open
-	open = function()
+	local back = {}
+	local function entries()
 		local list = selected()
-		local labels, back = {}, {}
+		local labels = {}
 		for _, opt in ipairs(options) do
 			local index = table.find(list, opt)
-			local entry = index and ("[" .. index .. "]  " .. opt) or ("[  ]  " .. opt)
+			local entry
+			if opts and opts.marks then
+				entry = (index and "\u{2713}   " or "      ") .. opt
+			else
+				entry = index and ("[" .. index .. "]  " .. opt) or ("[  ]  " .. opt)
+			end
 			labels[#labels + 1] = entry
 			back[entry] = opt
 		end
-		Theme.openDD(field, arrow, labels, nil, function(entry)
+		return labels
+	end
+	local open
+	open = function()
+		Theme.openDD(field, arrow, entries(), nil, function(entry)
 			local opt = back[entry]
 			if not opt then return end
 			local current = selected()
@@ -12484,10 +12524,8 @@ function Theme.multiCycle(page, text, key, options, opts)
 			Config[key] = table.concat(current, ",")
 			if opts and opts.onChange then opts.onChange(Config[key], opt, index == nil) end
 			refreshAll()
-			task.defer(function()
-				if field.Parent and field:IsDescendantOf(Screen) and field.Visible then open() end
-			end)
-		end)
+			return entries()
+		end, true)
 	end
 
 	field.MouseButton1Click:Connect(function()
@@ -13431,29 +13469,20 @@ function Theme.soloOption(key, solo)
 	end
 end
 
-function Theme.axisSlider(page, keyX, keyY, axisKey, valueKey, opts)
-	table.insert(page.keys, keyX)
-	table.insert(page.keys, keyY)
-	local last
+function Theme.smoothSliders(page, enabledKey, keyX, keyY, keyBoth, opts)
+	local lock, lockText = opts and opts.lock, opts and opts.lockText
+	Theme.conditional(page, function() return Config[enabledKey] end, function()
+		createSlider(page, "Horizontal (X)", keyX, 0, 1, 0.001, { lock = lock, lockText = lockText })
+		createSlider(page, "Vertical (Y)", keyY, 0, 1, 0.001, { lock = lock, lockText = lockText })
+	end)
+	Theme.conditional(page, function() return not Config[enabledKey] end, function()
+		createSlider(page, "Smoothness", keyBoth, 0, 1, 0.001, { lock = lock, lockText = lockText })
+	end)
 	register(function()
-		local axis = Config[axisKey]
-		if last ~= nil and Config[valueKey] ~= last then
-			local v = Config[valueKey]
-			if axis ~= "Y" then Config[keyX] = v end
-			if axis ~= "X" then Config[keyY] = v end
+		if not Config[enabledKey] then
+			Config[keyX], Config[keyY] = Config[keyBoth], Config[keyBoth]
 		end
-		local shown = axis == "Y" and Config[keyY] or Config[keyX]
-		Config[valueKey] = shown
-		last = shown
 	end, page)
-	createCycle(page, "Axis", axisKey, { "Both", "X", "Y" }, {
-		lock = opts and opts.lock, lockText = opts and opts.lockText,
-		desc = "Pick which axis the slider below changes. Both: sets horizontal and vertical smoothing to the same value. X: only left / right. Y: only up / down. Switch axes to give each one its own value.",
-	})
-	createSlider(page, "Smoothing", valueKey, 0, 1, 0.001, {
-		lock = opts and opts.lock, lockText = opts and opts.lockText,
-		desc = "Extra smoothing for the axis chosen above. Higher values make that direction calmer.",
-	})
 end
 
 function Theme.conditional(page, predicate, fn)
@@ -17264,7 +17293,23 @@ task.spawn(function()
 	end
 end)
 
-WorldState.avatar = { look = nil, items = {} }
+WorldState.avatar = { look = nil, worn = false, applied = setmetatable({}, { __mode = "k" }), assets = {}, yaw = 0.5 }
+
+WorldState.avatarLimbs = {
+	Head = "HeadColor3", UpperTorso = "TorsoColor3", LowerTorso = "TorsoColor3", Torso = "TorsoColor3",
+	LeftUpperArm = "LeftArmColor3", LeftLowerArm = "LeftArmColor3", LeftHand = "LeftArmColor3", ["Left Arm"] = "LeftArmColor3",
+	RightUpperArm = "RightArmColor3", RightLowerArm = "RightArmColor3", RightHand = "RightArmColor3", ["Right Arm"] = "RightArmColor3",
+	LeftUpperLeg = "LeftLegColor3", LeftLowerLeg = "LeftLegColor3", LeftFoot = "LeftLegColor3", ["Left Leg"] = "LeftLegColor3",
+	RightUpperLeg = "RightLegColor3", RightLowerLeg = "RightLegColor3", RightFoot = "RightLegColor3", ["Right Leg"] = "RightLegColor3",
+}
+
+WorldState.avatarDescPart = {
+	Head = "Head", UpperTorso = "Torso", LowerTorso = "Torso",
+	LeftUpperArm = "LeftArm", LeftLowerArm = "LeftArm", LeftHand = "LeftArm",
+	RightUpperArm = "RightArm", RightLowerArm = "RightArm", RightHand = "RightArm",
+	LeftUpperLeg = "LeftLeg", LeftLowerLeg = "LeftLeg", LeftFoot = "LeftLeg",
+	RightUpperLeg = "RightLeg", RightLowerLeg = "RightLeg", RightFoot = "RightLeg",
+}
 
 function WorldState.avatarStatus(text)
 	local label = WorldState.avatar.label
@@ -17272,11 +17317,15 @@ function WorldState.avatarStatus(text)
 end
 
 function WorldState.loadAsset(id)
+	local cache = WorldState.avatar.assets
+	if cache[id] then return cache[id] end
 	local ok, objects = pcall(function() return game:GetObjects("rbxassetid://" .. id) end)
-	if ok and type(objects) == "table" and objects[1] then return objects end
-	local okInsert, model = pcall(function() return game:GetService("InsertService"):LoadAsset(id) end)
-	if okInsert and model then return { model } end
-	return nil
+	if not (ok and type(objects) == "table" and objects[1]) then
+		local okInsert, model = pcall(function() return game:GetService("InsertService"):LoadAsset(id) end)
+		objects = okInsert and model and { model } or nil
+	end
+	if objects then cache[id] = objects end
+	return objects
 end
 
 function WorldState.avatarItem(char, hum, item)
@@ -17303,6 +17352,8 @@ function WorldState.avatarItem(char, hum, item)
 			return true
 		end
 		return false
+	elseif item:IsA("Folder") and (item.Name == "R15ArtistIntent" or item.Name == "R15Fixed" or item.Name == "R6") then
+		return false
 	end
 	local any = false
 	for _, child in ipairs(item:GetChildren()) do
@@ -17320,22 +17371,261 @@ function WorldState.avatarStrip(char)
 	end
 end
 
-function WorldState.avatarApply(char)
+function WorldState.avatarBody(look)
+	return look:FindFirstChild("R15ArtistIntent") or look:FindFirstChild("R15Fixed")
+end
+
+function WorldState.avatarFace(look)
+	local face = look:FindFirstChild("face")
+	if face and face:IsA("Decal") then return face end
+	local body = WorldState.avatarBody(look)
+	local head = body and body:FindFirstChild("Head")
+	return head and head:FindFirstChildWhichIsA("Decal") or nil
+end
+
+function WorldState.avatarUndo(char)
 	local A = WorldState.avatar
-	char = char or LocalPlayer.Character
+	local rec = A.applied[char]
+	if not rec then return end
+	A.applied[char] = nil
+	for _, inst in ipairs(rec.overlays) do inst:Destroy() end
+	for i = #rec.hidden, 1, -1 do
+		local h = rec.hidden[i]
+		pcall(function() h[1][h[2]] = h[3] end)
+	end
+end
+
+function WorldState.avatarPlace(char, acc)
+	local handle = acc:FindFirstChild("Handle")
+	if not (handle and handle:IsA("BasePart")) then return end
+	for _, d in ipairs(handle:GetChildren()) do
+		if d:IsA("JointInstance") or d:IsA("WeldConstraint") then d:Destroy() end
+	end
+	local accAttach = handle:FindFirstChildWhichIsA("Attachment")
+	if accAttach then
+		for _, d in ipairs(char:GetDescendants()) do
+			if d:IsA("Attachment") and d.Name == accAttach.Name and d ~= accAttach and not d:FindFirstAncestorWhichIsA("Accoutrement") then
+				handle.CFrame = d.WorldCFrame * accAttach.CFrame:Inverse()
+				break
+			end
+		end
+	else
+		local head = char:FindFirstChild("Head")
+		if head then handle.CFrame = head.CFrame end
+	end
+	handle.Anchored = true
+end
+
+function WorldState.avatarWear(char, look, preview)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum then return false end
-	if A.look then
-		WorldState.avatarStrip(char)
-		WorldState.avatarItem(char, hum, A.look:Clone())
+	if not hum or not look then return false end
+	local A = WorldState.avatar
+	WorldState.avatarUndo(char)
+	local rec = { overlays = {}, hidden = {}, map = {} }
+	A.applied[char] = rec
+	local function hide(inst, prop, value)
+		rec.hidden[#rec.hidden + 1] = { inst, prop, inst[prop] }
+		inst[prop] = value
 	end
-	for _, item in ipairs(A.items) do
-		WorldState.avatarItem(char, hum, item:Clone())
+	WorldState.avatarStrip(char)
+	local colors = look:FindFirstChildOfClass("BodyColors")
+	if colors then
+		local c = colors:Clone()
+		c.Parent = char
+		rec.map[c] = colors
 	end
+	local face = WorldState.avatarFace(look)
+	local r15 = hum.RigType == Enum.HumanoidRigType.R15
+	local body = WorldState.avatarBody(look)
+	if r15 and body then
+		for _, src in ipairs(body:GetChildren()) do
+			local target = char:FindFirstChild(src.Name)
+			if src:IsA("BasePart") and target and target:IsA("BasePart") then
+				local part = src:Clone()
+				for _, d in ipairs(part:GetDescendants()) do
+					if d:IsA("JointInstance") or d:IsA("Constraint") or d:IsA("WeldConstraint") or d:IsA("BaseScript") then d:Destroy() end
+				end
+				part.Name = src.Name
+				part.Size = target.Size
+				part.CFrame = target.CFrame
+				part.Anchored = preview == true
+				part.CanCollide = false
+				part.CanQuery = preview == true
+				part.CanTouch = false
+				part.Massless = true
+				part.Transparency = 0
+				local limb = WorldState.avatarLimbs[src.Name]
+				if colors and limb then part.Color = colors[limb] end
+				part:SetAttribute("LogicAvatar", true)
+				if not preview then
+					local weld = Instance.new("WeldConstraint")
+					weld.Part0 = target
+					weld.Part1 = part
+					weld.Parent = part
+				end
+				part.Parent = char
+				rec.overlays[#rec.overlays + 1] = part
+				rec.map[part] = src
+				hide(target, "Transparency", 1)
+				if preview then hide(target, "CanQuery", false) end
+				if src.Name == "Head" then
+					for _, d in ipairs(target:GetChildren()) do
+						if d:IsA("Decal") then hide(d, "Transparency", 1) end
+					end
+					if face and not part:FindFirstChildWhichIsA("Decal") then
+						local f = face:Clone()
+						f.Parent = part
+					end
+				end
+			end
+		end
+	else
+		if face then
+			local head = char:FindFirstChild("Head")
+			local current = head and head:FindFirstChildWhichIsA("Decal")
+			if current then hide(current, "Texture", face.Texture) end
+		end
+		if not r15 then
+			local r6 = look:FindFirstChild("R6") or look
+			for _, mesh in ipairs(r6:GetDescendants()) do
+				if mesh:IsA("CharacterMesh") then
+					local c = mesh:Clone()
+					c.Parent = char
+					rec.map[c] = mesh
+				end
+			end
+		end
+	end
+	for _, item in ipairs(look:GetChildren()) do
+		if item:IsA("Shirt") or item:IsA("Pants") or item:IsA("ShirtGraphic") then
+			local c = item:Clone()
+			c.Parent = char
+			rec.map[c] = item
+		elseif item:IsA("Accoutrement") then
+			local c = item:Clone()
+			if preview then
+				c.Parent = char
+				WorldState.avatarPlace(char, c)
+			else
+				local ok = pcall(hum.AddAccessory, hum, c)
+				if not ok then c.Parent = char end
+			end
+			rec.map[c] = item
+			local handle = c:FindFirstChild("Handle")
+			if handle then
+				rec.map[handle] = item
+				if preview then handle.CanQuery = true end
+			end
+		end
+	end
+	if not preview then WorldState.avatarMotion(char, hum, look) end
 	return true
 end
 
-function WorldState.avatarCopy()
+function WorldState.avatarMotion(char, hum, look)
+	local A = WorldState.avatar
+	local desc = look and look:FindFirstChildOfClass("HumanoidDescription")
+	local animate = char:FindFirstChild("Animate")
+	A.animOrig = A.animOrig or setmetatable({}, { __mode = "k" })
+	if animate and not A.animOrig[char] then
+		local saved = {}
+		for _, a in ipairs(animate:GetDescendants()) do
+			if a:IsA("Animation") then saved[a] = a.AnimationId end
+		end
+		A.animOrig[char] = saved
+	end
+	if animate and desc and Config.AvatarAnimations ~= false then
+		for _, prop in ipairs({ "IdleAnimation", "WalkAnimation", "RunAnimation", "JumpAnimation", "FallAnimation", "ClimbAnimation", "SwimAnimation" }) do
+			local ok, id = pcall(function() return desc[prop] end)
+			if ok and type(id) == "number" and id ~= 0 then
+				for _, obj in ipairs(WorldState.loadAsset(id) or {}) do
+					local list = obj:GetDescendants()
+					table.insert(list, obj)
+					for _, anim in ipairs(list) do
+						if anim:IsA("Animation") and anim.Parent then
+							local slot = animate:FindFirstChild(anim.Parent.Name)
+							local target = slot and slot:FindFirstChild(anim.Name)
+							if target and target:IsA("Animation") then target.AnimationId = anim.AnimationId end
+						end
+					end
+				end
+			end
+		end
+		local animator = hum:FindFirstChildOfClass("Animator")
+		if animator then
+			for _, track in ipairs(animator:GetPlayingAnimationTracks()) do track:Stop(0.1) end
+		end
+	end
+	local own = hum:FindFirstChildOfClass("HumanoidDescription")
+	if own and desc and Config.AvatarEmotes ~= false then
+		if not A.emoteOrig then
+			local okE, emotes = pcall(own.GetEmotes, own)
+			local okQ, equipped = pcall(own.GetEquippedEmotes, own)
+			A.emoteOrig = { okE and emotes or nil, okQ and equipped or nil }
+		end
+		local okE, emotes = pcall(desc.GetEmotes, desc)
+		if okE and emotes then pcall(own.SetEmotes, own, emotes) end
+		local okQ, equipped = pcall(desc.GetEquippedEmotes, desc)
+		if okQ and equipped then pcall(own.SetEquippedEmotes, own, equipped) end
+	end
+end
+
+function WorldState.avatarTag(look, desc)
+	if not desc then return end
+	local function tag(inst, id)
+		if inst and type(id) == "number" and id ~= 0 then inst:SetAttribute("AssetId", id) end
+	end
+	tag(look:FindFirstChildOfClass("Shirt"), desc.Shirt)
+	tag(look:FindFirstChildOfClass("Pants"), desc.Pants)
+	tag(look:FindFirstChildOfClass("ShirtGraphic"), desc.GraphicTShirt)
+	tag(WorldState.avatarFace(look), desc.Face)
+	local body = WorldState.avatarBody(look)
+	if body then
+		for _, part in ipairs(body:GetChildren()) do
+			local field = WorldState.avatarDescPart[part.Name]
+			if field then tag(part, desc[field]) end
+		end
+	end
+	local ok, list = pcall(desc.GetAccessories, desc, true)
+	if not ok or type(list) ~= "table" then return end
+	task.spawn(function()
+		local market = game:GetService("MarketplaceService")
+		for _, entry in ipairs(list) do
+			local id = entry.AssetId
+			local okInfo, info = pcall(market.GetProductInfo, market, id)
+			if okInfo and type(info) == "table" and info.Name then
+				for _, acc in ipairs(look:GetChildren()) do
+					if acc:IsA("Accoutrement") and acc:GetAttribute("AssetId") == nil and acc.Name == info.Name then
+						acc:SetAttribute("AssetId", id)
+						break
+					end
+				end
+			end
+		end
+		WorldState.avatarExplorer()
+	end)
+end
+
+function WorldState.avatarFetch(userId, label)
+	local okLook, look = pcall(Players.GetCharacterAppearanceAsync, Players, userId)
+	if not okLook or not look then return nil end
+	look.Name = label
+	local okDesc, desc = pcall(Players.GetHumanoidDescriptionFromUserId, Players, userId)
+	if okDesc and desc then
+		desc.Name = "Description"
+		desc.Parent = look
+		WorldState.avatarTag(look, desc)
+	end
+	return look
+end
+
+function WorldState.avatarRewear()
+	local A = WorldState.avatar
+	if A.worn and A.look then WorldState.avatarWear(LocalPlayer.Character, A.look, false) end
+	WorldState.avatarView()
+end
+
+function WorldState.avatarCopy(wear)
 	local name = tostring(Config.AvatarUsername or ""):match("^%s*(.-)%s*$")
 	if name == "" then
 		WorldState.avatarStatus("Type a username first.")
@@ -17348,18 +17638,105 @@ function WorldState.avatarCopy()
 			WorldState.avatarStatus("Username not found: " .. name)
 			return
 		end
-		local okLook, look = pcall(Players.GetCharacterAppearanceAsync, Players, id)
-		if not okLook or not look then
+		local look = WorldState.avatarFetch(id, name)
+		if not look then
 			WorldState.avatarStatus("Could not load the avatar of " .. name .. ".")
 			return
 		end
-		WorldState.avatar.look = look
-		table.clear(WorldState.avatar.items)
-		if WorldState.avatarApply() then
-			WorldState.avatarStatus("Wearing " .. name .. "'s avatar.")
+		local A = WorldState.avatar
+		A.look, A.selected = look, nil
+		if wear ~= false then
+			A.worn = true
+			if WorldState.avatarWear(LocalPlayer.Character, look, false) then
+				WorldState.avatarStatus("Wearing " .. name .. "'s avatar.")
+			else
+				WorldState.avatarStatus("Saved. It will be applied when you spawn.")
+			end
 		else
-			WorldState.avatarStatus("Saved. It will be applied when you spawn.")
+			WorldState.avatarStatus("Previewing " .. name .. ". Press Copy Avatar to wear it.")
 		end
+		WorldState.avatarView()
+	end)
+end
+
+function WorldState.avatarEnsure()
+	local A = WorldState.avatar
+	if A.look then return A.look end
+	local look = WorldState.avatarFetch(LocalPlayer.UserId, LocalPlayer.Name)
+	if look then
+		A.look, A.worn = look, true
+	end
+	return look
+end
+
+function WorldState.avatarPut(id, replace)
+	WorldState.avatarStatus("Loading item " .. id .. "...")
+	task.spawn(function()
+		local objects = WorldState.loadAsset(id)
+		local look = WorldState.avatarEnsure()
+		if not objects or not look then
+			WorldState.avatarStatus("Item " .. id .. " could not be loaded.")
+			return
+		end
+		local added, replaced = 0, false
+		local function drop()
+			if replace and replace.Parent and not replaced then
+				replaced = true
+				replace:Destroy()
+			end
+		end
+		local function take(inst)
+			inst = inst:Clone()
+			inst:SetAttribute("AssetId", tonumber(id))
+			return inst
+		end
+		local function walk(obj)
+			if obj:IsA("Accoutrement") then
+				if replace and replace:IsA("Accoutrement") then drop() end
+				take(obj).Parent = look
+				added += 1
+			elseif obj:IsA("Shirt") or obj:IsA("Pants") or obj:IsA("ShirtGraphic") then
+				local old = look:FindFirstChildOfClass(obj.ClassName)
+				if old then old:Destroy() end
+				take(obj).Parent = look
+				added += 1
+			elseif obj:IsA("Decal") and obj.Name:lower() == "face" then
+				local old = WorldState.avatarFace(look)
+				if old then old:Destroy() end
+				local f = take(obj)
+				f.Name = "face"
+				f.Parent = look
+				added += 1
+			elseif obj:IsA("Folder") and (obj.Name == "R15ArtistIntent" or obj.Name == "R15Fixed") then
+				local body = WorldState.avatarBody(look)
+				if not body then
+					body = Instance.new("Folder")
+					body.Name = "R15ArtistIntent"
+					body.Parent = look
+				end
+				if obj.Name == body.Name or not look:FindFirstChild(obj.Name) then
+					for _, part in ipairs(obj:GetChildren()) do
+						if part:IsA("BasePart") then
+							local old = body:FindFirstChild(part.Name)
+							if old then old:Destroy() end
+							take(part).Parent = body
+							added += 1
+						end
+					end
+				end
+			else
+				for _, child in ipairs(obj:GetChildren()) do walk(child) end
+			end
+		end
+		for _, obj in ipairs(objects) do walk(obj) end
+		if added == 0 then
+			WorldState.avatarStatus("Item " .. id .. " is not something you can wear.")
+			return
+		end
+		if replace and not replaced and replace.Parent then replace:Destroy() end
+		WorldState.avatar.selected = nil
+		WorldState.avatarRewear()
+		WorldState.avatarStatus((replace and "Replaced with item " or "Added item ") .. id .. ".")
 	end)
 end
 
@@ -17369,57 +17746,363 @@ function WorldState.avatarAdd()
 		WorldState.avatarStatus("Paste a numeric asset ID first.")
 		return
 	end
-	WorldState.avatarStatus("Loading item " .. id .. "...")
-	task.spawn(function()
-		local objects = WorldState.loadAsset(id)
-		local char = LocalPlayer.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not objects then
-			WorldState.avatarStatus("Item " .. id .. " could not be loaded.")
-			return
-		end
-		if not hum then
-			WorldState.avatarStatus("Spawn first, then add the item.")
-			return
-		end
-		local any = false
-		for _, object in ipairs(objects) do
-			local copy = object:Clone()
-			if WorldState.avatarItem(char, hum, object) then
-				any = true
-				table.insert(WorldState.avatar.items, copy)
-			end
-		end
-		WorldState.avatarStatus(any and ("Added item " .. id .. ".") or ("Item " .. id .. " is not something you can wear."))
-	end)
+	WorldState.avatarPut(id, nil)
 end
 
 function WorldState.avatarReset()
 	local A = WorldState.avatar
-	A.look = nil
-	table.clear(A.items)
+	A.look, A.worn, A.selected = nil, false, nil
 	WorldState.avatarStatus("Restoring your avatar...")
 	task.spawn(function()
 		local char = LocalPlayer.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if char then WorldState.avatarUndo(char) end
+		local saved = char and A.animOrig and A.animOrig[char]
+		if saved then
+			for anim, id in pairs(saved) do
+				if anim.Parent then anim.AnimationId = id end
+			end
+		end
+		local own = hum and hum:FindFirstChildOfClass("HumanoidDescription")
+		if own and A.emoteOrig then
+			if A.emoteOrig[1] then pcall(own.SetEmotes, own, A.emoteOrig[1]) end
+			if A.emoteOrig[2] then pcall(own.SetEquippedEmotes, own, A.emoteOrig[2]) end
+		end
 		local ok, look = pcall(Players.GetCharacterAppearanceAsync, Players, LocalPlayer.UserId)
 		if not ok or not look or not hum then
 			WorldState.avatarStatus("Your avatar comes back on your next respawn.")
+			WorldState.avatarView()
 			return
 		end
 		WorldState.avatarStrip(char)
 		WorldState.avatarItem(char, hum, look)
 		WorldState.avatarStatus("Your own avatar is back.")
+		WorldState.avatarView()
 	end)
+end
+
+function WorldState.avatarMenu(inst)
+	local A = WorldState.avatar
+	local specs = {}
+	local name = inst and inst.Name or ""
+	if inst then
+		local id = inst:GetAttribute("AssetId")
+		table.insert(specs, { "Delete", function()
+			Theme.closeContextMenu()
+			if inst.Parent then inst:Destroy() end
+			A.selected = nil
+			WorldState.avatarRewear()
+			WorldState.avatarStatus("Removed " .. name .. ".")
+		end })
+		table.insert(specs, { "Replace With Asset ID", function()
+			Theme.closeContextMenu()
+			Theme.inputDialog("Replace " .. name, "Asset ID", function(text)
+				local newId = tostring(text):match("%d+")
+				if newId then WorldState.avatarPut(newId, inst) end
+			end)
+		end })
+		table.insert(specs, { id and ("Copy Asset ID (" .. tostring(id) .. ")") or "Asset ID unknown", function()
+			Theme.closeContextMenu()
+			local clip = setclipboard or toclipboard
+			if id and clip then
+				pcall(clip, tostring(id))
+				WorldState.avatarStatus("Copied asset ID " .. tostring(id) .. ".")
+			end
+		end })
+		table.insert(specs, { "Copy Name", function()
+			Theme.closeContextMenu()
+			local clip = setclipboard or toclipboard
+			if clip then pcall(clip, name) end
+		end })
+	end
+	table.insert(specs, { "Add Item By Asset ID", function()
+		Theme.closeContextMenu()
+		Theme.inputDialog("Add item", "Asset ID", function(text)
+			local newId = tostring(text):match("%d+")
+			if newId then WorldState.avatarPut(newId, nil) end
+		end)
+	end })
+	Theme.contextMenu(Theme.screenPoint(), inst and name or "Avatar", specs)
+end
+
+function WorldState.avatarSelect(inst)
+	local A = WorldState.avatar
+	A.selected = inst
+	local V = A.viewer
+	if V then
+		for _, m in ipairs(V.marks) do m:Destroy() end
+		table.clear(V.marks)
+		local rec = A.preview and A.applied[A.preview]
+		if inst and rec then
+			local face = inst:IsA("Decal")
+			for previewInst, src in pairs(rec.map) do
+				local hit = src == inst or (face and src.Name == "Head")
+				if hit and previewInst:IsA("BasePart") and previewInst.Parent then
+					local mark = Instance.new("Part")
+					mark.Anchored = true
+					mark.CanCollide = false
+					mark.CanQuery = false
+					mark.Material = Enum.Material.ForceField
+					mark.Color = Theme.Accent
+					mark.Transparency = 0.1
+					mark.Size = previewInst.Size * 1.08
+					mark.CFrame = previewInst.CFrame
+					mark.Parent = V.world
+					table.insert(V.marks, mark)
+				end
+			end
+		end
+	end
+	WorldState.avatarExplorer()
+end
+
+function WorldState.avatarCamera()
+	local A = WorldState.avatar
+	local V = A.viewer
+	if not V or not A.preview or not A.preview.Parent then return end
+	local size = A.preview:GetExtentsSize()
+	local height = math.max(size.Y, 4)
+	local center = A.preview:GetPivot().Position + Vector3.new(0, height * 0.05, 0)
+	local dist = height * 1.55
+	local eye = center + Vector3.new(math.sin(A.yaw) * dist, height * 0.12, math.cos(A.yaw) * dist)
+	V.cam.CFrame = CFrame.lookAt(eye, center)
+end
+
+function WorldState.avatarView()
+	local A = WorldState.avatar
+	local V = A.viewer
+	if not V or not V.vp.Parent then return end
+	for _, m in ipairs(V.marks) do m:Destroy() end
+	table.clear(V.marks)
+	if A.preview then
+		A.applied[A.preview] = nil
+		A.preview:Destroy()
+		A.preview = nil
+	end
+	local char = LocalPlayer.Character
+	if not char then
+		V.empty.Text = "Spawn to see your avatar."
+		V.empty.Visible = true
+		WorldState.avatarExplorer()
+		return
+	end
+	local was = char.Archivable
+	char.Archivable = true
+	local ok, clone = pcall(char.Clone, char)
+	char.Archivable = was
+	if not ok or not clone then
+		V.empty.Text = "This game blocks copying your character."
+		V.empty.Visible = true
+		return
+	end
+	V.empty.Visible = false
+	for _, d in ipairs(clone:GetDescendants()) do
+		if d:IsA("BaseScript") or d:IsA("Sound") or d:IsA("ParticleEmitter") or d:IsA("ForceField") then
+			d:Destroy()
+		elseif d:GetAttribute("LogicAvatar") then
+			d:Destroy()
+		end
+	end
+	for _, d in ipairs(clone:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			if d.Name ~= "HumanoidRootPart" and d.Parent == clone and d.Transparency >= 1 then d.Transparency = 0 end
+			d.CanQuery = d.Name ~= "HumanoidRootPart"
+			if d.Name == "HumanoidRootPart" then d.Transparency = 1 end
+		elseif d:IsA("Decal") and d.Parent and d.Parent.Name == "Head" then
+			d.Transparency = 0
+		end
+	end
+	clone.Name = "Preview"
+	pcall(function() clone:PivotTo(CFrame.new()) end)
+	clone.Parent = V.world
+	A.preview = clone
+	if A.look then
+		WorldState.avatarWear(clone, A.look, true)
+	else
+		A.applied[clone] = { overlays = {}, hidden = {}, map = {} }
+		for _, d in ipairs(clone:GetChildren()) do
+			if d:IsA("Accoutrement") then
+				for _, part in ipairs(d:GetDescendants()) do
+					if part:IsA("BasePart") then part.Anchored = true end
+				end
+			end
+		end
+	end
+	WorldState.avatarCamera()
+	WorldState.avatarSelect(A.selected and A.selected.Parent and A.selected or nil)
+end
+
+function WorldState.avatarHit()
+	local A = WorldState.avatar
+	local V = A.viewer
+	if not V or not A.preview then return nil end
+	local m = UserInputService:GetMouseLocation()
+	local pos, size = V.vp.AbsolutePosition, V.vp.AbsoluteSize
+	if size.X < 2 or size.Y < 2 then return nil end
+	local px, py = (m.X - pos.X) / size.X, (m.Y - pos.Y) / size.Y
+	local tanY = math.tan(math.rad(V.cam.FieldOfView * 0.5))
+	local dir = V.cam.CFrame:VectorToWorldSpace(Vector3.new((px * 2 - 1) * tanY * (size.X / size.Y), (1 - py * 2) * tanY, -1)).Unit
+	local okRay, hit = pcall(V.world.Raycast, V.world, V.cam.CFrame.Position, dir * 500)
+	if not okRay or not hit then return nil end
+	local rec = A.applied[A.preview]
+	local src = rec and rec.map[hit.Instance]
+	if not src then
+		local acc = hit.Instance:FindFirstAncestorWhichIsA("Accoutrement")
+		src = acc and rec and rec.map[acc]
+	end
+	return src
+end
+
+function WorldState.avatarExplorer()
+	local A = WorldState.avatar
+	local E = A.explorer
+	if not E or not E.list.Parent then return end
+	for _, row in ipairs(E.rows) do row:Destroy() end
+	table.clear(E.rows)
+	local order = 0
+	local function row(text, inst, depth, header)
+		order += 1
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(1, -4, 0, 18)
+		b.BackgroundColor3 = Theme.Elem
+		b.BackgroundTransparency = (inst and inst == A.selected) and 0 or 1
+		b.BorderSizePixel = 0
+		b.AutoButtonColor = false
+		b.Selectable = false
+		b.TextXAlignment = Enum.TextXAlignment.Left
+		b.TextTruncate = Enum.TextTruncate.AtEnd
+		b.Text = text
+		Theme.label(b, header and 14 or 13, header and Theme.Text or (inst == A.selected and Theme.TitleText or Theme.Sub))
+		b.LayoutOrder = order
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft = UDim.new(0, 6 + depth * 12)
+		pad.Parent = b
+		if inst == A.selected and inst then Theme.border(b, Theme.Accent) end
+		b.Parent = E.list
+		table.insert(E.rows, b)
+		if inst then
+			b.MouseButton1Click:Connect(function() WorldState.avatarSelect(inst) end)
+			b.MouseButton2Click:Connect(function()
+				WorldState.avatarSelect(inst)
+				WorldState.avatarMenu(inst)
+			end)
+			b.MouseEnter:Connect(function() if inst ~= A.selected then b.BackgroundTransparency = 0.5 end end)
+			b.MouseLeave:Connect(function() if inst ~= A.selected then b.BackgroundTransparency = 1 end end)
+		else
+			b.MouseButton2Click:Connect(function() WorldState.avatarMenu(nil) end)
+		end
+		return b
+	end
+	local look = A.look
+	if not look then
+		row("Load a username to see its items here.", nil, 0, false)
+		return
+	end
+	local function label(inst, text)
+		local id = inst:GetAttribute("AssetId")
+		return (text or inst.Name) .. (id and ("   " .. tostring(id)) or "")
+	end
+	row(look.Name .. (A.worn and "   (wearing)" or "   (preview)"), nil, 0, true)
+	row("Body", nil, 1, true)
+	local body = WorldState.avatarBody(look)
+	if body then
+		for _, part in ipairs(body:GetChildren()) do
+			if part:IsA("BasePart") then row(label(part), part, 2) end
+		end
+	end
+	local face = WorldState.avatarFace(look)
+	if face then row(label(face, "Face"), face, 2) end
+	local colors = look:FindFirstChildOfClass("BodyColors")
+	if colors then row("Body Colors", colors, 2) end
+	row("Accessories", nil, 1, true)
+	for _, acc in ipairs(look:GetChildren()) do
+		if acc:IsA("Accoutrement") then row(label(acc), acc, 2) end
+	end
+	row("Clothing", nil, 1, true)
+	for _, item in ipairs(look:GetChildren()) do
+		if item:IsA("Shirt") or item:IsA("Pants") or item:IsA("ShirtGraphic") then
+			row(label(item, item.ClassName == "ShirtGraphic" and "T-Shirt" or item.ClassName), item, 2)
+		end
+	end
+end
+
+function Theme.inputDialog(title, placeholder, onOk)
+	local old = Screen:FindFirstChild("LogicInput")
+	if old then old:Destroy() end
+	local shade = Instance.new("TextButton")
+	shade.Name = "LogicInput"
+	shade.Size = UDim2.fromScale(1, 1)
+	shade.BackgroundColor3 = Color3.new(0, 0, 0)
+	shade.BackgroundTransparency = 0.6
+	shade.BorderSizePixel = 0
+	shade.AutoButtonColor = false
+	shade.Selectable = false
+	shade.Text = ""
+	shade.ZIndex = 170
+	shade.Parent = Screen
+	local box = Instance.new("Frame")
+	box.AnchorPoint = Vector2.new(0.5, 0.5)
+	box.Position = UDim2.fromScale(0.5, 0.45)
+	box.Size = UDim2.fromOffset(260, 96)
+	box.BackgroundColor3 = Theme.Panel
+	box.BorderSizePixel = 0
+	box.ZIndex = 171
+	box.Parent = shade
+	Theme.border(box, Theme.Border)
+	Theme.popIn(box, 0.96)
+	local head = Instance.new("TextLabel")
+	head.Position = UDim2.fromOffset(10, 6)
+	head.Size = UDim2.new(1, -20, 0, 18)
+	head.BackgroundTransparency = 1
+	head.TextXAlignment = Enum.TextXAlignment.Left
+	head.TextTruncate = Enum.TextTruncate.AtEnd
+	head.Text = title
+	Theme.label(head, 15, Theme.Text)
+	head.ZIndex = 172
+	head.Parent = box
+	local input = Instance.new("TextBox")
+	input.Position = UDim2.fromOffset(10, 30)
+	input.Size = UDim2.new(1, -20, 0, 22)
+	input.BackgroundColor3 = Theme.Elem
+	input.BorderSizePixel = 0
+	input.ClearTextOnFocus = false
+	input.PlaceholderText = placeholder
+	input.Text = ""
+	Theme.label(input, 15, Theme.Text)
+	input.ZIndex = 172
+	input.Parent = box
+	Theme.border(input, Theme.Border)
+	local function close() if shade.Parent then shade:Destroy() end end
+	local function confirm()
+		local text = input.Text
+		close()
+		if text ~= "" then onOk(text) end
+	end
+	for i, spec in ipairs({ { "Cancel", close }, { "OK", confirm } }) do
+		local b = Instance.new("TextButton")
+		b.AnchorPoint = Vector2.new(1, 1)
+		b.Position = UDim2.new(1, i == 1 and -76 or -10, 1, -8)
+		b.Size = UDim2.fromOffset(60, 20)
+		b.Text = spec[1]
+		b.ZIndex = 172
+		b.Parent = box
+		Theme.roundButton(b)
+		Theme.label(b, 14, Theme.Text)
+		b.MouseButton1Click:Connect(spec[2])
+	end
+	input.FocusLost:Connect(function(enter) if enter then confirm() end end)
+	task.defer(function() if input.Parent then input:CaptureFocus() end end)
 end
 
 bind(LocalPlayer.CharacterAdded, function(char)
 	local A = WorldState.avatar
-	if not Config.AvatarKeep or (not A.look and #A.items == 0) then return end
 	task.spawn(function()
 		char:WaitForChild("Humanoid", 10)
 		task.wait(0.5)
-		if char.Parent then WorldState.avatarApply(char) end
+		if not char.Parent then return end
+		if Config.AvatarKeep and A.worn and A.look then WorldState.avatarWear(char, A.look, false) end
+		WorldState.avatarView()
 	end)
 end)
 
@@ -18545,9 +19228,110 @@ end
 
 do
 	local p = newPage(WORLD, "Character Avatar")
+	local A = WorldState.avatar
 	createSection(p, "Copy Avatar")
 	createTextBox(p, "Username", "AvatarUsername")
-	createButton(p, "Copy Avatar", Theme.Elem, WorldState.avatarCopy)
+	createButton(p, "Preview", Theme.Elem, function() WorldState.avatarCopy(false) end)
+	createButton(p, "Copy Avatar", Theme.Elem, function() WorldState.avatarCopy(true) end)
+	createToggle(p, "Copy Emotes", "AvatarEmotes")
+	createToggle(p, "Copy Animations", "AvatarAnimations")
+
+	createSection(p, "Avatar View")
+	local holder = Instance.new("Frame")
+	holder.Size = UDim2.new(1, 0, 0, 220)
+	holder.BackgroundTransparency = 1
+	holder.LayoutOrder = nextOrder(p)
+	holder.Parent = p.frame
+	local vp = Instance.new("ViewportFrame")
+	vp.Size = UDim2.new(1, 0, 1, -16)
+	vp.BackgroundColor3 = Theme.Well
+	vp.BorderSizePixel = 0
+	vp.Ambient = Color3.fromRGB(170, 170, 175)
+	vp.LightColor = Color3.fromRGB(230, 230, 235)
+	vp.LightDirection = Vector3.new(-0.4, -1, -0.7)
+	vp.Parent = holder
+	Theme.border(vp, Theme.Border)
+	local world = Instance.new("WorldModel")
+	world.Parent = vp
+	local cam = Instance.new("Camera")
+	cam.FieldOfView = 32
+	cam.Parent = vp
+	vp.CurrentCamera = cam
+	local empty = Instance.new("TextLabel")
+	empty.Size = UDim2.fromScale(1, 1)
+	empty.BackgroundTransparency = 1
+	empty.TextWrapped = true
+	empty.Text = ""
+	empty.Visible = false
+	Theme.label(empty, 14, Theme.Sub)
+	empty.Parent = vp
+	local hint = Instance.new("TextLabel")
+	hint.AnchorPoint = Vector2.new(0, 1)
+	hint.Position = UDim2.fromScale(0, 1)
+	hint.Size = UDim2.new(1, 0, 0, 14)
+	hint.BackgroundTransparency = 1
+	hint.TextXAlignment = Enum.TextXAlignment.Left
+	hint.Text = "Drag to turn. Click an item to select it, right-click for options."
+	Theme.label(hint, 12, Theme.Sub)
+	hint.Parent = holder
+	Theme.shrinkText(hint, 9)
+	A.viewer = { vp = vp, world = world, cam = cam, marks = {}, empty = empty }
+	local drag
+	vp.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			drag = { x = input.Position.X, yaw = A.yaw, moved = false }
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+			local src = WorldState.avatarHit()
+			WorldState.avatarSelect(src)
+			WorldState.avatarMenu(src)
+		end
+	end)
+	bind(UserInputService.InputChanged, function(input)
+		if drag and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local dx = input.Position.X - drag.x
+			if math.abs(dx) > 3 then drag.moved = true end
+			if drag.moved then
+				A.yaw = drag.yaw - dx * 0.012
+				WorldState.avatarCamera()
+			end
+		end
+	end)
+	bind(UserInputService.InputEnded, function(input)
+		if drag and input.UserInputType == Enum.UserInputType.MouseButton1 then
+			local d = drag
+			drag = nil
+			if not d.moved then WorldState.avatarSelect(WorldState.avatarHit()) end
+		end
+	end)
+	register(function()
+		if p.frame.Visible and not A.viewBuilt then
+			A.viewBuilt = true
+			WorldState.avatarView()
+		end
+	end, p)
+
+	createSection(p, "Model")
+	local list = Instance.new("ScrollingFrame")
+	list.Size = UDim2.new(1, 0, 0, 150)
+	list.BackgroundColor3 = Theme.Well
+	list.BorderSizePixel = 0
+	list.ScrollBarThickness = 3
+	list.ScrollBarImageColor3 = Theme.Accent
+	list.CanvasSize = UDim2.new()
+	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	list.LayoutOrder = nextOrder(p)
+	list.Parent = p.frame
+	Theme.border(list, Theme.Border)
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	listLayout.Padding = UDim.new(0, 1)
+	listLayout.Parent = list
+	local listPad = Instance.new("UIPadding")
+	listPad.PaddingTop = UDim.new(0, 3)
+	listPad.PaddingLeft = UDim.new(0, 2)
+	listPad.Parent = list
+	A.explorer = { list = list, rows = {} }
+	WorldState.avatarExplorer()
 
 	createSection(p, "Add Item")
 	createTextBox(p, "Asset ID", "AvatarAssetId")
@@ -18566,7 +19350,7 @@ do
 	Theme.label(status, 14, Theme.Sub)
 	status.LayoutOrder = nextOrder(p)
 	status.Parent = p.frame
-	WorldState.avatar.label = status
+	A.label = status
 end
 
 do
@@ -18725,14 +19509,15 @@ do
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Memory" end, function()
 		Theme.multiCycle(p, "Body Parts", "A3DMemoryPart", { "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg", "Closest Part" }, {
 			lock = a3dLocked,
-			onChange = Theme.soloOption("A3DMemoryPart", "Closest Part"),
-			desc = "Pick one or more body parts; the number shows their order. The assist aims at part [1] and falls back to the next one when it is hidden or out of reach, for example Head first, then Torso. Closest Part aims at whatever part is nearest your cursor.",
+			marks = true,
+			desc = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. With Closest Part on, the assist aims at whichever of your picked parts is nearest your cursor; Closest Part alone uses every body part.",
 		})
 	end)
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor (Recommended for Bots)" end, function()
 		Theme.multiCycle(p, "Body Parts", "A3DCursorPart", { "Selected Part", "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }, {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = "Pick one or more parts; the number shows their order. The assist aims at part [1] of each target and falls back to the next one when it is hidden. Selected Part is exactly where you selected.",
+			marks = true,
+			desc = "Pick one or more parts. They are tried in the order you picked them, falling back to the next one when a part is hidden. Selected Part is exactly where you selected.",
 		})
 	end)
 
@@ -18989,6 +19774,7 @@ do
 	})
 	Theme.multiCycle(p, "More Checks", "A3DExtraChecks", { "None", "Friend Check", "ForceField Check", "Seated Check" }, {
 		lock = Theme.only3D, lockText = "3D only", showLocked = true,
+		marks = true,
 		onChange = Theme.soloOption("A3DExtraChecks", "None"),
 	})
 
@@ -19073,9 +19859,7 @@ do
 	createToggle(p, "Per-Axis Smoothing", "A3DSmoothnessEnabled", {
 		desc = "Lets you set different smoothing for horizontal and vertical movement, for example fast side-to-side tracking with steadier up-and-down."
 	})
-	Theme.conditional(p, function() return Config.A3DSmoothnessEnabled end, function()
-		Theme.axisSlider(p, "A3DSmoothnessX", "A3DSmoothnessY", "A3DSmoothnessAxis", "A3DSmoothnessXY")
-	end)
+	Theme.smoothSliders(p, "A3DSmoothnessEnabled", "A3DSmoothnessX", "A3DSmoothnessY", "A3DSmoothnessXY")
 	createSlider(p, "Overall Strength", "A3DStrength", 0, 1, 0.01, { desc = "How strongly the aim follows the target. Lower values give a light, subtle help that feels like your own aim; higher values give a firm, precise lock-on." })
 	do
 		createSection(p, "Shake")
@@ -19120,9 +19904,7 @@ do
 		lock = off, lockText = NA,
 		desc = "Gives the snap its own horizontal and vertical smoothing, separate from tracking.",
 	})
-	Theme.conditional(p, function() return Config.A3DFlickSmoothnessEnabled end, function()
-		Theme.axisSlider(p, "A3DFlickSmoothnessX", "A3DFlickSmoothnessY", "A3DFlickSmoothnessAxis", "A3DFlickSmoothnessXY", { lock = off, lockText = NA })
-	end)
+	Theme.smoothSliders(p, "A3DFlickSmoothnessEnabled", "A3DFlickSmoothnessX", "A3DFlickSmoothnessY", "A3DFlickSmoothnessXY", { lock = off, lockText = NA })
 	createSlider(p, "Overall Strength", "A3DFlickStrength", 0, 1, 0.01, { lock = off, lockText = NA, desc = "How strongly the snap pulls toward the target. Lower = a lighter, more natural flick." })
 	createSection(p, "Flick Shake")
 	createSlider(p, "Amount (px)", "A3DFlickJitter", 0, 20, 0.5, { lock = off, lockText = NA, desc = "Adds a tiny random variation to the snap so it feels more human (Mouse Move only)." })
@@ -19253,9 +20035,7 @@ do
 		lock = off, lockText = NA,
 		desc = "Gives the flick its own horizontal and vertical smoothing.",
 	})
-	Theme.conditional(p, function() return Config.A3DShotSmoothnessEnabled end, function()
-		Theme.axisSlider(p, "A3DShotSmoothnessX", "A3DShotSmoothnessY", "A3DShotSmoothnessAxis", "A3DShotSmoothnessXY", { lock = off, lockText = NA })
-	end)
+	Theme.smoothSliders(p, "A3DShotSmoothnessEnabled", "A3DShotSmoothnessX", "A3DShotSmoothnessY", "A3DShotSmoothnessXY", { lock = off, lockText = NA })
 	createSlider(p, "Overall Strength", "A3DShotStrength", 0, 1, 0.01, { lock = off, lockText = NA, desc = "How strongly the flick pulls toward the target." })
 	createSection(p, "Flick Shake")
 	createSlider(p, "Amount (px)", "A3DShotJitter", 0, 20, 0.5, { lock = off, lockText = NA, desc = "Adds a tiny random variation to the flick (Mouse Move only)." })
