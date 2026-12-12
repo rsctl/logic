@@ -166,8 +166,8 @@ local Config = {
 	A3DSelectionMethod = "Hybrid",
 	A3DTrackingMethod = "Mouse Move",
 	A3DTargetSource = "Memory",
-	A3DMemoryPart = "Torso",
-	A3DCursorPart = "Selected Part",
+	A3DMemoryPart = "Which body parts to aim at on players; pick one or more, and the number shows their order. The assist aims at part [1] and falls back to the next one when it is hidden or out of reach, for example Head first and Torso as backup. Closest Part aims at whatever part is nearest your cursor and replaces the list.",
+	A3DCursorPart = "Which parts of a selected target to aim at; pick one or more in order. The assist aims at part [1] of every similar target and falls back to the next when it is hidden. Selected Part is exactly where you selected it.",
 	A3DGlobalMode = false,
 	A3DShowFOV = false,
 	A3DHitboxSelection = false,
@@ -196,6 +196,8 @@ local Config = {
 	A3DWallCheckLimit = 10,
 	A3DHealthCheck = true,
 	A3DTeamCheck = false,
+	A3DInvisibleCheck = false,
+	A3DExtraChecks = "None",
 	A3DTargetName = "Target",
 	A3DNameMatch = "Any",
 	A3DMinSize = 0.5,
@@ -237,6 +239,8 @@ local Config = {
 	A3DSmoothnessEnabled = false,
 	A3DSmoothnessX = 0,
 	A3DSmoothnessY = 0,
+	A3DSmoothnessAxis = "Both",
+	A3DSmoothnessXY = 0,
 	A3DPredictionEnabled = false,
 	A3DPredictionTime = 0.10,
 	A3DPredictionX = 1.00,
@@ -280,6 +284,8 @@ local Config = {
 	A3DFlickSmoothnessEnabled = false,
 	A3DFlickSmoothnessX = 0,
 	A3DFlickSmoothnessY = 0,
+	A3DFlickSmoothnessAxis = "Both",
+	A3DFlickSmoothnessXY = 0,
 	A3DFlickStrength = 1,
 	A3DFlickMaxStep = 0,
 	A3DFlickDeadzone = 0,
@@ -301,6 +307,8 @@ local Config = {
 	A3DShotSmoothnessEnabled = false,
 	A3DShotSmoothnessX = 0,
 	A3DShotSmoothnessY = 0,
+	A3DShotSmoothnessAxis = "Both",
+	A3DShotSmoothnessXY = 0,
 	A3DShotStrength = 1,
 	A3DShotMaxStep = 0,
 	A3DShotDeadzone = 0,
@@ -2204,6 +2212,12 @@ end
 Theme.globalKeys = {
 	CPUMode = true, UILayout = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
 	UIAnimWindow = true, UIAnimMinimize = true, UIAnimMenu = true, UIAnimNotify = true,
+}
+Theme.unsavedKeys = {
+	A3DMaster = true, A3DEnabled = true,
+	A3DSmoothnessAxis = true, A3DSmoothnessXY = true,
+	A3DFlickSmoothnessAxis = true, A3DFlickSmoothnessXY = true,
+	A3DShotSmoothnessAxis = true, A3DShotSmoothnessXY = true,
 }
 Theme.animSpeeds = { Fast = 0.6, Normal = 1, Relaxed = 1.5 }
 Theme.prefsPath = "Logic/Interface.json"
@@ -6357,6 +6371,71 @@ function A3DGroup.cameraBound(part)
 	return entry.hits >= 3
 end
 
+function A3DGroup.checkSet()
+	local raw = Config.A3DExtraChecks or "None"
+	local c = A3DGroup.checkCache
+	if c and c.raw == raw and c.invisible == (Config.A3DInvisibleCheck == true) then return c end
+	c = { raw = raw, invisible = Config.A3DInvisibleCheck == true }
+	for name in string.gmatch(raw, "[^,]+") do c[name] = true end
+	c.any = c.invisible or c["Friend Check"] or c["ForceField Check"] or c["Seated Check"] or false
+	A3DGroup.checkCache = c
+	return c
+end
+
+function A3DGroup.isFriend(player)
+	local cache = A3DGroup.friends
+	if not cache then
+		cache = {}
+		A3DGroup.friends = cache
+	end
+	local v = cache[player.UserId]
+	if v == nil then
+		cache[player.UserId] = false
+		task.spawn(function()
+			local ok, result = pcall(LocalPlayer.IsFriendsWith, LocalPlayer, player.UserId)
+			cache[player.UserId] = ok and result == true
+		end)
+		return false
+	end
+	return v
+end
+
+function A3DGroup.extraReject(part, now)
+	local checks = A3DGroup.checkSet()
+	if not checks.any then return nil end
+	local char, humanoid
+	local node = part.Parent
+	while node and node ~= workspace do
+		if node:IsA("Model") then
+			local h = A3DGroup.humanoidOf(node, now or clock())
+			if h then
+				char, humanoid = node, h
+				break
+			end
+		end
+		node = node.Parent
+	end
+	if checks.invisible then
+		if char then
+			local head = char:FindFirstChild("Head")
+			local body = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+			local headGone = not head or not head:IsA("BasePart") or get3DTransparency(head) >= 0.95
+			local bodyGone = not body or not body:IsA("BasePart") or get3DTransparency(body) >= 0.95
+			if headGone and bodyGone then return "invisible" end
+		elseif get3DTransparency(part) >= 0.95 then
+			return "invisible"
+		end
+	end
+	if not char then return nil end
+	if checks["ForceField Check"] and char:FindFirstChildOfClass("ForceField") then return "forcefield" end
+	if checks["Seated Check"] and humanoid and humanoid.Sit then return "seated" end
+	if checks["Friend Check"] then
+		local player = Players:GetPlayerFromCharacter(char)
+		if player and player ~= LocalPlayer and A3DGroup.isFriend(player) then return "friend" end
+	end
+	return nil
+end
+
 local function validate3DPart(part, now, manualSelection, matchedSelectedGroup)
 	if not part or not part:IsA("BasePart") or not part.Parent then
 		return false, "invalid or removed part"
@@ -6394,6 +6473,9 @@ local function validate3DPart(part, now, manualSelection, matchedSelectedGroup)
 			node = node.Parent
 		end
 	end
+
+	local extra = A3DGroup.extraReject(part, now)
+	if extra then return false, extra end
 
 	if not matchedSelectedGroup and not A3DGroup.nameMatches(part) then
 		return false, "name mismatch"
@@ -7422,7 +7504,23 @@ function A3DGroup.pickBest(cx, cy, now, currentPart, list, count)
 			best = currentCandidate
 		end
 	end
+	if best and list == A3DGroup.mem.list then best = A3DGroup.memPrefer(best, now, cx, cy) end
 	return best, currentCandidate
+end
+
+function A3DGroup.memPrefer(best, now, cx, cy)
+	local mem = A3DGroup.mem
+	local rank = mem.rank[best.part]
+	local entry = rank and rank > 1 and mem.owner[best.part]
+	if not entry or not entry.ranked then return best end
+	for r = 1, rank - 1 do
+		local sibling = entry.ranked[r]
+		if sibling and sibling.Parent then
+			local c = make3DCandidate(sibling, now, cx, cy, true)
+			if c and not c.world and (Config.A3DGlobalMode or c.inFOV or not Config.A3DOnlyInFOV) then return c end
+		end
+	end
+	return best
 end
 
 function A3DGroup.startStrict()
@@ -7493,7 +7591,16 @@ A3DGroup.mem = {
 	running = false,
 	appliedSource = nil,
 	appliedPart = nil,
+	rank = setmetatable({}, { __mode = "k" }),
+	owner = setmetatable({}, { __mode = "k" }),
 }
+
+function A3DGroup.partNames(raw)
+	local list = {}
+	for name in string.gmatch(tostring(raw or ""), "[^,]+") do list[#list + 1] = name end
+	if #list == 0 then list[1] = "Torso" end
+	return list
+end
 
 A3DGroup.memParts = {
 	Head = { r6 = { "Head" }, r15 = { "Head" } },
@@ -7562,10 +7669,15 @@ function A3DGroup.memDropChar(entry)
 	for _, c in ipairs(entry.charConns) do c:Disconnect() end
 	table.clear(entry.charConns)
 	if entry.parts then
-		for part in pairs(entry.parts) do A3DGroup.memRemove(part) end
+		local mem = A3DGroup.mem
+		for part in pairs(entry.parts) do
+			A3DGroup.memRemove(part)
+			mem.rank[part], mem.owner[part] = nil, nil
+		end
 		table.clear(entry.parts)
 		entry.parts = nil
 	end
+	entry.ranked = nil
 	A3DGroup.memSetPart(entry, nil)
 	entry.char = nil
 end
@@ -7583,7 +7695,34 @@ function A3DGroup.memSetChar(entry, char)
 	A3DGroup.memDropChar(entry)
 	if not char then return end
 	entry.char = char
-	if Config.A3DMemoryPart == "Closest Part" then
+	local names = A3DGroup.partNames(Config.A3DMemoryPart)
+	if #names > 1 and not table.find(names, "Closest Part") then
+		local mem = A3DGroup.mem
+		entry.parts, entry.ranked = {}, {}
+		local function resolve()
+			if entry.char ~= char then return end
+			for part in pairs(entry.parts) do
+				A3DGroup.memRemove(part)
+				mem.rank[part], mem.owner[part] = nil, nil
+			end
+			table.clear(entry.parts)
+			table.clear(entry.ranked)
+			for r, name in ipairs(names) do
+				local part = A3DGroup.memResolve(char, name)
+				if part and not entry.parts[part] then
+					entry.parts[part] = true
+					entry.ranked[r] = part
+					mem.rank[part], mem.owner[part] = r, entry
+					A3DGroup.memAdd(part)
+				end
+			end
+		end
+		resolve()
+		entry.charConns[1] = char.ChildAdded:Connect(resolve)
+		entry.charConns[2] = char.ChildRemoved:Connect(resolve)
+		return
+	end
+	if names[1] == "Closest Part" then
 
 		entry.parts = {}
 		local function addBodyPart(obj)
@@ -7601,11 +7740,11 @@ function A3DGroup.memSetChar(entry, char)
 			end
 		end)
 	else
-		A3DGroup.memSetPart(entry, A3DGroup.memResolve(char, Config.A3DMemoryPart))
+		A3DGroup.memSetPart(entry, A3DGroup.memResolve(char, names[1]))
 
 		entry.charConns[1] = char.ChildAdded:Connect(function()
 			if not entry.part and entry.char == char then
-				A3DGroup.memSetPart(entry, A3DGroup.memResolve(char, Config.A3DMemoryPart))
+				A3DGroup.memSetPart(entry, A3DGroup.memResolve(char, names[1]))
 			end
 		end)
 		entry.charConns[2] = char.ChildRemoved:Connect(function(child)
@@ -10042,7 +10181,19 @@ local function aim3DStep(dt)
 	local partRemapped = false
 	if not memoryMode and not Config.A3DFreeDynamic and Config.A3DCursorPart ~= "Selected Part" then
 		local model = part:FindFirstAncestorOfClass("Model")
-		local mapped = model and A3DGroup.memResolve(model, Config.A3DCursorPart)
+		local names = A3DGroup.partNames(Config.A3DCursorPart)
+		local chosen, fallback
+		for _, name in ipairs(names) do
+			local option = name == "Selected Part" and part or (model and A3DGroup.memResolve(model, name))
+			if option and option.Parent then
+				fallback = fallback or option
+				if #names == 1 or make3DCandidate(option, now, cx, cy, true) then
+					chosen = option
+					break
+				end
+			end
+		end
+		local mapped = chosen or fallback
 		if mapped and mapped ~= part and mapped.Parent then
 			part = mapped
 			partRemapped = true
@@ -11327,6 +11478,14 @@ Theme.help = {
 	A3DWallCheckLimitEnabled = "Still allows a target that is only just behind a wall edge, so you do not lose it when it peeks around a corner.",
 	A3DWallCheckLimit = "How many pixels behind a wall edge a target can be and still count as visible.",
 	A3DHealthCheck = "Ignores dead targets, so the assist never wastes time on them.",
+	A3DInvisibleCheck = "Ignores invisible targets: characters whose head and body can't be seen (invisibility powers, ghost modes, hidden admins) and invisible parts. Stops the assist from locking onto someone you can't see.",
+	A3DExtraChecks = "Add extra checks to skip more targets; pick as many as you want. Friend Check: ignores players on your Roblox friends list. ForceField Check: ignores players with spawn protection, since they can't be hurt yet. Seated Check: ignores players sitting in seats or vehicles. None: no extra checks.",
+	A3DSmoothnessAxis = "Pick which axis the slider below changes. Both: sets horizontal and vertical smoothing to the same value. X: only left / right. Y: only up / down.",
+	A3DSmoothnessXY = "Extra smoothing for the axis chosen above. Higher values make that direction calmer.",
+	A3DFlickSmoothnessAxis = "Pick which axis of the snap the slider below changes: Both, only X (left / right) or only Y (up / down).",
+	A3DFlickSmoothnessXY = "Smoothing of the snap for the chosen axis. Higher values give a softer snap.",
+	A3DShotSmoothnessAxis = "Pick which axis of the flick the slider below changes: Both, only X (left / right) or only Y (up / down).",
+	A3DShotSmoothnessXY = "Smoothing of the flick for the chosen axis. Higher values give a softer flick.",
 	A3DTeamCheck = "Ignores your teammates. Bots and NPCs are not affected.",
 	A3DPriority = "Which target is chosen first when several are available. Closest: nearest to you. ScreenCenter: nearest to your crosshair, the most natural feel. You can combine options, for example Closest + Smallest.",
 	A3DCheckCanQuery = "Ignores parts the game's raycasts cannot detect, which are usually decorations or hidden helper parts.",
@@ -12323,7 +12482,7 @@ function Theme.multiCycle(page, text, key, options, opts)
 				current[#current + 1] = opt
 			end
 			Config[key] = table.concat(current, ",")
-			if opts and opts.onChange then opts.onChange(Config[key]) end
+			if opts and opts.onChange then opts.onChange(Config[key], opt, index == nil) end
 			refreshAll()
 			task.defer(function()
 				if field.Parent and field:IsDescendantOf(Screen) and field.Visible then open() end
@@ -12653,14 +12812,40 @@ function Theme.easingEditor(page, opts)
 		t.Parent = parent
 		return t
 	end
-	text(panel, "Strong", Vector2.new(1, 0), UDim2.fromOffset(42, 4), Enum.TextXAlignment.Right)
-	text(panel, "Weak", Vector2.new(1, 1), UDim2.new(0, 42, 1, -16), Enum.TextXAlignment.Right)
-	text(panel, "On target", Vector2.new(0, 1), UDim2.new(0, 46, 1, -2), Enum.TextXAlignment.Left)
+	local strongTag = text(panel, "Strong", Vector2.new(1, 0), UDim2.fromOffset(42, 4), Enum.TextXAlignment.Right)
+	local weakTag = text(panel, "Weak", Vector2.new(1, 1), UDim2.new(0, 42, 1, -16), Enum.TextXAlignment.Right)
+	local nearTag = text(panel, "On target", Vector2.new(0, 1), UDim2.new(0, 46, 1, -2), Enum.TextXAlignment.Left)
 	local farTag = text(panel, "Far", Vector2.new(1, 1), UDim2.new(1, -10, 1, -2), Enum.TextXAlignment.Right)
 	local hint = text(holder, "Drag the dot: up = stronger pull, right = it applies from farther away.", Vector2.new(0, 0), UDim2.fromOffset(0, H + 3), Enum.TextXAlignment.Left)
 	hint.Size = UDim2.new(1, 0, 0, 14)
-	hint.TextTruncate = Enum.TextTruncate.AtEnd
-	Theme.shrinkText(hint, 10)
+	hint.TextWrapped = true
+	local laidOut
+	local function layout()
+		local scale = math.max(WindowScale.Scale, 0.01)
+		local width = math.floor(holder.AbsoluteSize.X / scale + 0.5)
+		if width < 40 then return end
+		local narrow = width < 210
+		local left = narrow and 10 or 46
+		local plotW = width - left - 10
+		local plotH = math.clamp(math.floor(plotW * 0.75 + 0.5), 70, 130)
+		local panelH = plotH + 30
+		local hintH = math.ceil(Theme.textSize(hint, width).Y)
+		local stamp = width .. ":" .. hintH
+		if stamp == laidOut then return end
+		laidOut = stamp
+		panel.Size = UDim2.new(1, 0, 0, panelH)
+		plot.Position = UDim2.fromOffset(left, 10)
+		plot.Size = UDim2.new(1, -(left + 10), 0, plotH)
+		strongTag.Visible = not narrow
+		weakTag.Visible = not narrow
+		nearTag.Position = UDim2.new(0, left, 1, -2)
+		nearTag.Text = narrow and "0" or "On target"
+		hint.Position = UDim2.fromOffset(0, panelH + 3)
+		hint.Size = UDim2.new(1, 0, 0, hintH)
+		holder.Size = UDim2.new(holder.Size.X.Scale, holder.Size.X.Offset, 0, panelH + 5 + hintH)
+	end
+	holder:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+	layout()
 
 	local function place(f, ax, ay, bx, by, w, h)
 		local px, py = ax * w, (1 - ay) * h
@@ -13229,6 +13414,46 @@ function Theme.guide(item)
 		band.Active = false
 		band.Parent = item
 	end
+end
+
+function Theme.soloOption(key, solo)
+	return function(_, opt, added)
+		if not added then return end
+		if opt == solo then
+			Config[key] = solo
+			return
+		end
+		local list = {}
+		for name in string.gmatch(tostring(Config[key] or ""), "[^,]+") do
+			if name ~= solo then list[#list + 1] = name end
+		end
+		if #list > 0 then Config[key] = table.concat(list, ",") end
+	end
+end
+
+function Theme.axisSlider(page, keyX, keyY, axisKey, valueKey, opts)
+	table.insert(page.keys, keyX)
+	table.insert(page.keys, keyY)
+	local last
+	register(function()
+		local axis = Config[axisKey]
+		if last ~= nil and Config[valueKey] ~= last then
+			local v = Config[valueKey]
+			if axis ~= "Y" then Config[keyX] = v end
+			if axis ~= "X" then Config[keyY] = v end
+		end
+		local shown = axis == "Y" and Config[keyY] or Config[keyX]
+		Config[valueKey] = shown
+		last = shown
+	end, page)
+	createCycle(page, "Axis", axisKey, { "Both", "X", "Y" }, {
+		lock = opts and opts.lock, lockText = opts and opts.lockText,
+		desc = "Pick which axis the slider below changes. Both: sets horizontal and vertical smoothing to the same value. X: only left / right. Y: only up / down. Switch axes to give each one its own value.",
+	})
+	createSlider(page, "Smoothing", valueKey, 0, 1, 0.001, {
+		lock = opts and opts.lock, lockText = opts and opts.lockText,
+		desc = "Extra smoothing for the axis chosen above. Higher values make that direction calmer.",
+	})
 end
 
 function Theme.conditional(page, predicate, fn)
@@ -18498,15 +18723,16 @@ do
 		desc = "Memory: follows other players automatically. Select With Cursor: point at a bot or NPC and press the select key to train on it and every target like it.",
 	})
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Memory" end, function()
-		createCycle(p, "Body Part", "A3DMemoryPart", { "Head", "LeftArm", "RightArm", "RightLeg", "LeftLeg", "Torso", "Closest Part" }, {
+		Theme.multiCycle(p, "Body Parts", "A3DMemoryPart", { "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg", "Closest Part" }, {
 			lock = a3dLocked,
-			desc = "Which body part to aim at on players. Head for precision, Torso for consistency, or Closest Part to always aim at whatever part is nearest your cursor.",
+			onChange = Theme.soloOption("A3DMemoryPart", "Closest Part"),
+			desc = "Pick one or more body parts; the number shows their order. The assist aims at part [1] and falls back to the next one when it is hidden or out of reach, for example Head first, then Torso. Closest Part aims at whatever part is nearest your cursor.",
 		})
 	end)
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor (Recommended for Bots)" end, function()
-		createCycle(p, "Body Part", "A3DCursorPart", { "Selected Part", "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }, {
+		Theme.multiCycle(p, "Body Parts", "A3DCursorPart", { "Selected Part", "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }, {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = "Selected Part: aims exactly where you selected. Any other option aims at that body part of the selected target (for example always the Head), whatever you clicked on.",
+			desc = "Pick one or more parts; the number shows their order. The assist aims at part [1] of each target and falls back to the next one when it is hidden. Selected Part is exactly where you selected.",
 		})
 	end)
 
@@ -18758,6 +18984,13 @@ do
 		lock = Theme.only3D, lockText = "3D only", showLocked = true,
 		desc = "Ignores your teammates. Bots and NPCs are not affected.",
 	})
+	createToggle(p, "Invisible Check", "A3DInvisibleCheck", {
+		lock = Theme.only3D, lockText = "3D only", showLocked = true,
+	})
+	Theme.multiCycle(p, "More Checks", "A3DExtraChecks", { "None", "Friend Check", "ForceField Check", "Seated Check" }, {
+		lock = Theme.only3D, lockText = "3D only", showLocked = true,
+		onChange = Theme.soloOption("A3DExtraChecks", "None"),
+	})
 
 	createBanner(p, "Global Mode is active: the closest valid target to the cursor is always used", function() return Config.A3DGlobalMode end)
 	Theme.conditional(p, function() return not Config.A3DGlobalMode end, function()
@@ -18841,8 +19074,7 @@ do
 		desc = "Lets you set different smoothing for horizontal and vertical movement, for example fast side-to-side tracking with steadier up-and-down."
 	})
 	Theme.conditional(p, function() return Config.A3DSmoothnessEnabled end, function()
-		createSlider(p, "Horizontal (X)", "A3DSmoothnessX", 0, 1, 0.001, { desc = "Extra smoothing for left / right movement. Higher = calmer horizontal tracking." })
-		createSlider(p, "Vertical (Y)", "A3DSmoothnessY", 0, 1, 0.001, { desc = "Extra smoothing for up / down movement. Higher = calmer vertical tracking." })
+		Theme.axisSlider(p, "A3DSmoothnessX", "A3DSmoothnessY", "A3DSmoothnessAxis", "A3DSmoothnessXY")
 	end)
 	createSlider(p, "Overall Strength", "A3DStrength", 0, 1, 0.01, { desc = "How strongly the aim follows the target. Lower values give a light, subtle help that feels like your own aim; higher values give a firm, precise lock-on." })
 	do
@@ -18889,8 +19121,7 @@ do
 		desc = "Gives the snap its own horizontal and vertical smoothing, separate from tracking.",
 	})
 	Theme.conditional(p, function() return Config.A3DFlickSmoothnessEnabled end, function()
-		createSlider(p, "Horizontal (X)", "A3DFlickSmoothnessX", 0, 1, 0.001, { lock = off, lockText = NA, desc = "Smooths the left / right part of the snap. Higher = softer horizontal snap." })
-		createSlider(p, "Vertical (Y)", "A3DFlickSmoothnessY", 0, 1, 0.001, { lock = off, lockText = NA, desc = "Smooths the up / down part of the snap. Higher = softer vertical snap." })
+		Theme.axisSlider(p, "A3DFlickSmoothnessX", "A3DFlickSmoothnessY", "A3DFlickSmoothnessAxis", "A3DFlickSmoothnessXY", { lock = off, lockText = NA })
 	end)
 	createSlider(p, "Overall Strength", "A3DFlickStrength", 0, 1, 0.01, { lock = off, lockText = NA, desc = "How strongly the snap pulls toward the target. Lower = a lighter, more natural flick." })
 	createSection(p, "Flick Shake")
@@ -19023,8 +19254,7 @@ do
 		desc = "Gives the flick its own horizontal and vertical smoothing.",
 	})
 	Theme.conditional(p, function() return Config.A3DShotSmoothnessEnabled end, function()
-		createSlider(p, "Horizontal (X)", "A3DShotSmoothnessX", 0, 1, 0.001, { lock = off, lockText = NA, desc = "Smooths the left / right part of the flick." })
-		createSlider(p, "Vertical (Y)", "A3DShotSmoothnessY", 0, 1, 0.001, { lock = off, lockText = NA, desc = "Smooths the up / down part of the flick." })
+		Theme.axisSlider(p, "A3DShotSmoothnessX", "A3DShotSmoothnessY", "A3DShotSmoothnessAxis", "A3DShotSmoothnessXY", { lock = off, lockText = NA })
 	end)
 	createSlider(p, "Overall Strength", "A3DShotStrength", 0, 1, 0.01, { lock = off, lockText = NA, desc = "How strongly the flick pulls toward the target." })
 	createSection(p, "Flick Shake")
@@ -19859,7 +20089,7 @@ do
 	end
 	local function profileJson(all)
 		local tabs, values = {}, {}
-		local function add(k) if Defaults[k] ~= nil and not Theme.globalKeys[k] then local v = encode(Config[k]); if v ~= nil then values[k] = v end end end
+		local function add(k) if Defaults[k] ~= nil and not Theme.globalKeys[k] and not Theme.unsavedKeys[k] then local v = encode(Config[k]); if v ~= nil then values[k] = v end end end
 		for _, c in ipairs(order) do
 			local cat = Categories[c]
 			if cat then for _, name in ipairs(cat.list) do
@@ -19876,7 +20106,9 @@ do
 		local checkOk, check = pcall(function() return http:JSONDecode(json) end)
 		if not checkOk or type(check) ~= "table" or type(check.values) ~= "table" then report("JSON verification failed.", true); return end
 		for k in pairs(state.activation) do
-			local v = decode(check.values[k]); if not compatible(k, v) or v ~= Config[k] then report("Cannot verify " .. k, true); return end
+			if Defaults[k] ~= nil and not Theme.globalKeys[k] and not Theme.unsavedKeys[k] then
+				local v = decode(check.values[k]); if not compatible(k, v) or v ~= Config[k] then report("Cannot verify " .. k, true); return end
+			end
 		end
 		return json
 	end
@@ -19912,7 +20144,7 @@ do
 			local v = decode(encoded)
 			if k == "A3DMode" and (v == "Click" or v == "Flick") then v = "Toggle" end
 			if k == "AimMode" and v == "Click" then v = "Toggle" end
-			if Theme.globalKeys[k] then
+			if Theme.globalKeys[k] or Theme.unsavedKeys[k] then
 			elseif compatible(k, v) then pending[k] = v else table.insert(skipped, tostring(k)) end
 		end
 		releaseTarget3D(); H2D.clearAll(); Flick3DState.resetTrigger(); KeyHeld = false
@@ -20840,7 +21072,7 @@ do
 	local function autoSnapshot()
 		local snap = {}
 		for k, v in pairs(Config) do
-			if Defaults[k] ~= nil and not Theme.liveKeys[k] and not Theme.globalKeys[k] and type(v) ~= "table" then snap[k] = v end
+			if Defaults[k] ~= nil and not Theme.liveKeys[k] and not Theme.globalKeys[k] and not Theme.unsavedKeys[k] and type(v) ~= "table" then snap[k] = v end
 		end
 		auto.snapshot = snap
 	end
