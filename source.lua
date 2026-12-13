@@ -3750,7 +3750,7 @@ task.spawn(function()
 		Screen.Name = Theme.randomName()
 		local overlay = Theme.overlayRef
 		if overlay and overlay.Parent then overlay.Name = Theme.randomName() end
-		task.wait(0.1)
+		task.wait(1)
 	end
 end)
 
@@ -9958,15 +9958,6 @@ function Flick3DState.cancelGunPick()
 	st.identity, st.nextClick = nil, 0
 end
 
-function Flick3DState.beginGunPick()
-	local st = Flick3DState.solara
-	Flick3DState.cancelGunPick()
-	st.previousTool = Flick3DState.heldTool()
-	st.pickingGun = true
-	UIDirty = true
-	Theme.notify("Auto Equip Gun", "Equip the tool you want to use. If you already hold it, choose Use Equipped.", { tag = "TRIGGER" })
-end
-
 function Flick3DState.captureGun(tool)
 	if not Config.A3DTriggerAutoEquip then return end
 	if not tool or tool.Parent ~= LocalPlayer.Character or not tool:IsA("Tool") or not tool.Name:find("%S") then
@@ -9980,47 +9971,10 @@ function Flick3DState.captureGun(tool)
 	Theme.notify("Auto Equip Gun", "Selected " .. tool.Name, { tag = "TRIGGER" })
 end
 
-function Flick3DState.checkGunPick()
-	local st = Flick3DState.solara
-	if not st.pickingGun then return end
-	if not Config.A3DTriggerAutoEquip then
-		Flick3DState.cancelGunPick()
-		return
-	end
-	local tool = Flick3DState.heldTool()
-	if not tool then
-		st.previousTool = nil
-	elseif tool ~= st.previousTool then
-		Flick3DState.captureGun(tool)
-	end
-end
-
-Flick3DState.gunWords = { "gun", "pistol", "rifle", "shotgun", "revolver", "sniper", "glock", "deagle", "uzi", "carbine", "blaster", "launcher", "musket", "minigun", "smg", "lmg", "magnum", "colt", "beretta", "luger", "tommy", "assault", "handgun", "firearm", "railgun", "crossbow" }
-Flick3DState.gunCodes = { "ak", "m4", "m16", "mp5", "mp7", "ar15", "ar", "ump", "p90", "famas", "aug", "scar", "awp", "m9", "m1911", "usp", "g17", "g18", "tec9", "mac10", "m249", "fal", "sks", "svd", "vector", "kar98", "tec", "mac", "mp", "ppsh" }
 function Flick3DState.isGun(tool)
 	if not (tool and tool:IsA("Tool")) then return false end
-	local name = tool.Name:lower()
-	if Config.A3DTriggerGunExact ~= "" and Config.A3DTriggerGunExact == Config.A3DTriggerGunName then
-		return tool.Name == Config.A3DTriggerGunExact
-	end
-	local want = tostring(Config.A3DTriggerGunName or ""):lower():match("^%s*(.-)%s*$")
-	if want ~= "" then return name:find(want, 1, true) ~= nil end
-	for _, word in ipairs(Flick3DState.gunWords) do
-		if name:find(word, 1, true) then return true end
-	end
-	for token in name:gmatch("%w+") do
-		for _, code in ipairs(Flick3DState.gunCodes) do
-			if token == code or (token:sub(1, #code) == code and (code:match("%d$") or token:sub(#code + 1):match("^%d"))) then return true end
-		end
-	end
-	for _, d in ipairs(tool:GetDescendants()) do
-		local n = d.Name:lower()
-		if n:find("ammo", 1, true) or n:find("muzzle", 1, true) or n:find("firepoint", 1, true) or n:find("bullet", 1, true)
-			or n:find("reload", 1, true) or n:find("magazine", 1, true) or n == "shoot" or n == "fire" or n == "gunscript" then
-			return true
-		end
-	end
-	return false
+	local want = Config.A3DTriggerGunExact ~= "" and Config.A3DTriggerGunExact or tostring(Config.A3DTriggerGunName or "")
+	return want ~= "" and tool.Name == want
 end
 function Flick3DState.holdingGun()
 	return Flick3DState.isGun(Flick3DState.heldTool())
@@ -10096,7 +10050,6 @@ function Flick3DState.triggerStep(camera, part, cx, cy, now)
 end
 
 local function aim3DStep(dt)
-	if Flick3DState.solara.pickingGun then Flick3DState.checkGunPick() end
 	if A3DGroup.pp.root and not (Config.A3DMaster and Config.A3DPredictionEnabled and Config.A3DPredictionPing) then
 		A3DGroup.clearPrediction()
 	end
@@ -10897,6 +10850,9 @@ end
 
 local function uiStep()
 	if not UIDirty or not WindowShown then return end
+	local now = clock()
+	if not Theme.snapOnce and now < (Theme.uiNext or 0) then return end
+	Theme.uiNext = now + 1 / 30
 	UIDirty = false
 	Theme.snap = Theme.snapOnce == true
 	Theme.snapOnce = nil
@@ -11653,7 +11609,7 @@ Theme.help = {
 	AvatarKorbloxSide = "Pick the leg that the Korblox preset replaces.",
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
-	AvatarAnimations = "Use the selected avatar's animation set when loading the outfit.",
+	AvatarAnimations = "Use the loaded avatar's animation pack (R15 only). If the game uses its own animations they are always kept, so weapons and game moves keep working.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
 	WWaypointTween = "Move smoothly to the selected waypoint. Turn off for instant travel.",
@@ -11784,8 +11740,8 @@ Theme.help = {
 	A3DTriggerDelay = "Wait this many milliseconds on a new target before the first click. Leaving the area resets the delay.",
 	A3DTriggerRelease = "Set the minimum time between clicks in milliseconds while the target remains eligible.",
 	A3DTriggerSilhouette = "Require overlap with the visible body outline. This replaces the circular trigger area and its size multiplier.",
-	A3DTriggerAutoEquip = "Equip a tool when prompted to save its exact name. Trigger Bot waits during selection and while the chosen tool is missing.",
-	A3DTriggerGunName = "A captured tool uses its full name. Type a different name for partial matching or clear the field for automatic detection.",
+	A3DTriggerAutoEquip = "When a valid target is under your cursor and you are not holding your saved gun, takes it out of your backpack first and then clicks. Hold your gun and press Use Equipped to choose it.",
+	A3DTriggerGunName = "The gun Auto Equip Gun takes out, saved with Use Equipped.",
 	MoveEnabled = "Turn your character toward movement input to reduce the delay when changing direction or strafing.",
 	RespectShiftLock = "Let Shift Lock control your facing direction while it is active.",
 	GroundSpeed = "Adjust how quickly your character turns on the ground.",
@@ -12202,11 +12158,15 @@ end
 
 function Theme.shrinkText(label, minSize)
 	local base = label.TextSize
+	local lastKey
 	local function fit()
 		local scale = math.max(WindowScale.Scale, 0.01)
 		local pad = label:FindFirstChildOfClass("UIPadding")
 		local avail = label.AbsoluteSize.X / scale - (pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0)
 		if avail < 8 then return end
+		local key = label.Text .. "\0" .. math.floor(avail)
+		if key == lastKey then return end
+		lastKey = key
 		local size = base
 		while size > minSize do
 			label.TextSize = size
@@ -16681,6 +16641,9 @@ function Visuals2D.previewStep(dt, shown)
 	if not P then return end
 	if P.panel.Visible ~= shown then P.panel.Visible = shown end
 	if not shown then return end
+	P.acc = (P.acc or 0) + dt
+	if P.acc < 1 / 30 then return end
+	dt, P.acc = P.acc, 0
 	if P.spin and not P.drag then P.angle = (P.angle + dt * 0.6) % (math.pi * 2) end
 
 	local pos = P.center + Vector3.new(math.sin(P.angle) * P.dist, 1.4, -math.cos(P.angle) * P.dist)
@@ -17807,96 +17770,25 @@ function WorldState.avatarPaint(model, colors)
 	end
 end
 
-function WorldState.avatarBackup(char, hum)
-	local rec = { items = {}, parts = {}, from = {}, enums = {}, overlays = {}, hidden = {} }
-	for _, d in ipairs(char:GetChildren()) do
-		if d:IsA("Accoutrement") or d:IsA("Clothing") or d:IsA("ShirtGraphic") or d:IsA("BodyColors") or d:IsA("CharacterMesh") then
-			local copy = WorldState.avatarKeep(d)
-			if copy then rec.items[#rec.items + 1] = copy end
-		end
-	end
-	local head = char:FindFirstChild("Head")
-	local face = head and head:FindFirstChild("face")
-	if face and face:IsA("Decal") then rec.face = face.Texture end
-	local mesh = head and head:FindFirstChildWhichIsA("SpecialMesh")
-	if mesh then rec.headMesh = WorldState.avatarKeep(mesh) end
-	if hum.RigType == Enum.HumanoidRigType.R15 then
-		for _, item in ipairs(Enum.BodyPartR15:GetEnumItems()) do
-			local part = char:FindFirstChild(item.Name)
-			if part and part:IsA("BasePart") then
-				local copy = WorldState.avatarKeep(part)
-				if copy then
-					WorldState.avatarScrub(copy)
-					rec.parts[item.Name] = copy
-					rec.enums[item.Name] = item
-					rec.from[item.Name] = copy
-				end
-			end
-		end
-	end
-	return rec
+WorldState.avatarStockAnims = {
+	["507766666"] = true, ["507766951"] = true, ["507766388"] = true, ["507777826"] = true, ["507767714"] = true,
+	["507765000"] = true, ["507767968"] = true, ["507765644"] = true, ["507784897"] = true, ["507785072"] = true,
+	["180435571"] = true, ["180435792"] = true, ["180426354"] = true, ["125750702"] = true, ["180436148"] = true,
+	["180436334"] = true, ["178130996"] = true, ["182393478"] = true,
+}
+
+function WorldState.avatarHide(rec, inst, prop, value)
+	local ok, old = pcall(function() return inst[prop] end)
+	if not ok or old == value then return end
+	rec.hidden[#rec.hidden + 1] = { inst, prop, old }
+	pcall(function() inst[prop] = value end)
 end
 
-function WorldState.avatarSwap(hum, item, part, isHead)
-	local needs = hum.RequiresNeck
-	if isHead then pcall(function() hum.RequiresNeck = false end) end
-	local ok, done = pcall(hum.ReplaceBodyPartR15, hum, item, part)
-	if isHead and needs then
-		task.delay(0.3, function()
-			local char = hum.Parent
-			local head = char and char:FindFirstChild("Head")
-			if head and head:FindFirstChildWhichIsA("Motor6D") then pcall(function() hum.RequiresNeck = true end) end
-		end)
+function WorldState.avatarUnhide(rec)
+	if rec.model then
+		rec.model:Destroy()
+		rec.model = nil
 	end
-	return ok and done ~= false
-end
-
-function WorldState.avatarJoints(char, part)
-	for _, j in ipairs(part:GetDescendants()) do
-		if j:IsA("JointInstance") then
-			local p0 = j.Part0
-			if p0 and not p0:IsDescendantOf(char) and p0 ~= part and not p0:IsDescendantOf(part) then
-				local match = char:FindFirstChild(p0.Name)
-				if match and match:IsA("BasePart") then j.Part0 = match end
-			end
-		end
-	end
-end
-
-function WorldState.avatarLay(char, target, src, rec)
-	local part = WorldState.avatarKeep(src)
-	if not part then return end
-	WorldState.avatarScrub(part)
-	for _, d in ipairs(part:GetDescendants()) do
-		if d:IsA("JointInstance") or d:IsA("WeldConstraint") then d:Destroy() end
-	end
-	part.Name = "LogicAvatar" .. target.Name
-	part.Size = target.Size
-	part.CFrame = target.CFrame
-	part.Anchored = false
-	part.CanCollide = false
-	part.CanQuery = false
-	part.CanTouch = false
-	part.Massless = true
-	local weld = Instance.new("WeldConstraint")
-	weld.Part0 = target
-	weld.Part1 = part
-	weld.Parent = part
-	part.Parent = char
-	rec.overlays[#rec.overlays + 1] = part
-	rec.hidden[#rec.hidden + 1] = { target, "Transparency", target.Transparency }
-	target.Transparency = 1
-	for _, d in ipairs(target:GetChildren()) do
-		if d:IsA("Decal") then
-			rec.hidden[#rec.hidden + 1] = { d, "Transparency", d.Transparency }
-			d.Transparency = 1
-		end
-	end
-end
-
-function WorldState.avatarUnlay(rec)
-	for _, inst in ipairs(rec.overlays) do inst:Destroy() end
-	table.clear(rec.overlays)
 	for i = #rec.hidden, 1, -1 do
 		local h = rec.hidden[i]
 		pcall(function() h[1][h[2]] = h[3] end)
@@ -17904,29 +17796,9 @@ function WorldState.avatarUnlay(rec)
 	table.clear(rec.hidden)
 end
 
-function WorldState.avatarSetFace(char, texture)
-	local head = char:FindFirstChild("Head")
-	if not head or not texture or head:FindFirstChildOfClass("FaceControls") then return end
-	local decal = head:FindFirstChild("face")
-	if not (decal and decal:IsA("Decal")) then
-		decal = Instance.new("Decal")
-		decal.Name = "face"
-		decal.Face = Enum.NormalId.Front
-		decal.Parent = head
-	end
-	decal.Texture = texture
-	decal.Transparency = 0
-end
-
 function WorldState.avatarAttach(char, acc)
 	local handle = acc:FindFirstChild("Handle")
 	if not (handle and handle:IsA("BasePart")) then return end
-	for _, d in ipairs(handle:GetChildren()) do
-		if d:IsA("JointInstance") or d:IsA("WeldConstraint") then
-			local other = d.Part0 == handle and d.Part1 or d.Part0
-			if other and other:IsDescendantOf(char) and not other:IsDescendantOf(acc) then return end
-		end
-	end
 	local att = handle:FindFirstChildWhichIsA("Attachment")
 	local target
 	if att then
@@ -17942,6 +17814,11 @@ function WorldState.avatarAttach(char, acc)
 	end
 	local base = target and target.Parent or char:FindFirstChild("Head")
 	if not base then return end
+	local old = handle.CFrame
+	local rel = {}
+	for _, d in ipairs(acc:GetDescendants()) do
+		if d:IsA("BasePart") and d ~= handle then rel[d] = old:ToObjectSpace(d.CFrame) end
+	end
 	local weld = Instance.new("Weld")
 	weld.Name = "AccessoryWeld"
 	weld.Part0 = handle
@@ -17950,69 +17827,150 @@ function WorldState.avatarAttach(char, acc)
 		weld.C0 = att.CFrame
 		weld.C1 = target.CFrame
 	else
+		weld.C0 = CFrame.new()
 		weld.C1 = CFrame.new(0, base.Size.Y * 0.5, 0)
 	end
-	handle.Anchored = false
-	handle.CanCollide = false
-	handle.Massless = true
+	handle.CFrame = base.CFrame * weld.C1 * weld.C0:Inverse()
+	for d, offset in pairs(rel) do d.CFrame = handle.CFrame * offset end
 	weld.Parent = handle
 end
 
-function WorldState.avatarGive(char, hum, acc)
-	WorldState.avatarScrub(acc)
-	for _, d in ipairs(acc:GetDescendants()) do
-		if (d:IsA("JointInstance") or d:IsA("WeldConstraint")) and d.Name == "AccessoryWeld" then d:Destroy() end
+function WorldState.avatarLoose(inst)
+	for _, d in ipairs(inst:GetDescendants()) do
+		if d:IsA("BaseScript") then
+			d:Destroy()
+		elseif d:IsA("BasePart") then
+			d.Anchored = false
+			d.CanCollide = false
+			d.CanQuery = false
+			d.CanTouch = false
+			d.Massless = true
+		end
 	end
-	local ok = pcall(hum.AddAccessory, hum, acc)
-	if not ok or acc.Parent ~= char then acc.Parent = char end
-	WorldState.avatarAttach(char, acc)
+	if inst:IsA("BasePart") then
+		inst.Anchored = false
+		inst.CanCollide = false
+		inst.CanQuery = false
+		inst.CanTouch = false
+		inst.Massless = true
+	end
+	return inst
 end
 
-function WorldState.avatarBodyR15(char, hum, look, rec)
-	for name, original in pairs(rec.parts) do
-		local src = look:FindFirstChild(name)
-		if not (src and src:IsA("BasePart")) then src = original end
-		local current = char:FindFirstChild(name)
-		if current and current:IsA("BasePart") and rec.from[name] ~= src then
+function WorldState.avatarSource(char, hum, look)
+	local A = WorldState.avatar
+	if hum.RigType == Enum.HumanoidRigType.R15 then return look end
+	if look ~= A.look then return nil end
+	if not A.r6 and A.desc then A.r6 = WorldState.avatarBuild(A.desc, "R6") end
+	return A.r6
+end
+
+function WorldState.avatarDress(char, hum, look, rec)
+	local r15 = hum.RigType == Enum.HumanoidRigType.R15
+	local source = WorldState.avatarSource(char, hum, look)
+	if not char.Parent then return end
+	local model = Instance.new("Model")
+	model.Name = "LogicAvatar"
+	for _, target in ipairs(char:GetChildren()) do
+		local src = target:IsA("BasePart") and WorldState.avatarLimbs[target.Name] and source and source:FindFirstChild(target.Name)
+		if src and src:IsA("BasePart") then
 			local part = WorldState.avatarKeep(src)
 			if part then
-				WorldState.avatarScrub(part)
-				WorldState.avatarJoints(char, part)
-				part.Name = name
-				part.Anchored = false
-				if WorldState.avatarSwap(hum, rec.enums[name], part, name == "Head") then
-					rec.from[name] = src
+				for _, d in ipairs(part:GetDescendants()) do
+					if d:IsA("JointInstance") or d:IsA("WeldConstraint") or d:IsA("Constraint") then d:Destroy() end
+				end
+				WorldState.avatarLoose(part)
+				if part:IsA("MeshPart") then
+					local k = target.Size.Y / math.max(part.Size.Y, 0.01)
+					if math.abs(k - 1) > 0.01 then pcall(function() part.Size = part.Size * k end) end
 				else
-					part:Destroy()
-					if src ~= original then WorldState.avatarLay(char, current, src, rec) end
+					part.Size = target.Size
+				end
+				part.CFrame = target.CFrame
+				pcall(function() part.CastShadow = target.CastShadow end)
+				local weld = Instance.new("WeldConstraint")
+				weld.Part0 = target
+				weld.Part1 = part
+				weld.Parent = part
+				part.Parent = model
+				WorldState.avatarHide(rec, target, "Transparency", 1)
+				for _, d in ipairs(target:GetChildren()) do
+					if d:IsA("Decal") then WorldState.avatarHide(rec, d, "Transparency", 1) end
 				end
 			end
 		end
 	end
+	if source and not r15 then
+		for _, d in ipairs(source:GetChildren()) do
+			if d:IsA("CharacterMesh") then d:Clone().Parent = model end
+		end
+	end
+	for _, item in ipairs(look:GetChildren()) do
+		if item:IsA("BodyColors") or item:IsA("Clothing") or item:IsA("ShirtGraphic") then
+			local copy = WorldState.avatarKeep(item)
+			if copy then copy.Parent = model end
+		end
+	end
+	for _, d in ipairs(char:GetChildren()) do
+		if d:IsA("Accoutrement") then
+			for _, p in ipairs(d:GetDescendants()) do
+				if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "Transparency", 1) end
+			end
+		end
+	end
+	for _, item in ipairs(look:GetChildren()) do
+		if item:IsA("Accoutrement") then
+			local copy = WorldState.avatarKeep(item)
+			if copy then
+				for _, d in ipairs(copy:GetDescendants()) do
+					if d:IsA("JointInstance") or d:IsA("WeldConstraint") then d:Destroy() end
+				end
+				WorldState.avatarLoose(copy)
+				WorldState.avatarAttach(char, copy)
+				copy.Parent = model
+			end
+		end
+	end
+	local fake = Instance.new("Humanoid")
+	pcall(function()
+		fake.RigType = r15 and Enum.HumanoidRigType.R15 or Enum.HumanoidRigType.R6
+		fake.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+		fake.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+		fake.RequiresNeck = false
+		fake.BreakJointsOnDeath = false
+		fake.EvaluateStateMachine = false
+	end)
+	fake.Parent = model
+	local colors = model:FindFirstChildOfClass("BodyColors")
+	if colors then WorldState.avatarPaint(model, colors) end
+	model.Parent = char
+	rec.model = model
 end
 
-function WorldState.avatarBodyR6(char, look, rec)
+function WorldState.avatarOwnAnims()
 	local A = WorldState.avatar
-	local r6 = A.r6
-	if not r6 and A.desc and look == A.look then
-		r6 = WorldState.avatarBuild(A.desc, "R6")
-		A.r6 = r6
+	if A.ownAnims then return A.ownAnims end
+	local ids = {}
+	local desc = WorldState.avatarDesc(LocalPlayer.UserId)
+	local model = desc and WorldState.avatarBuild(desc, "R15")
+	local animate = model and model:FindFirstChild("Animate")
+	for _, a in ipairs(animate and animate:GetDescendants() or {}) do
+		if a:IsA("Animation") then
+			local n = tostring(a.AnimationId):match("%d+")
+			if n then ids[n] = true end
+		end
 	end
-	if not r6 then return end
-	for _, d in ipairs(r6:GetChildren()) do
-		if d:IsA("CharacterMesh") then d:Clone().Parent = char end
-	end
-	local head, srcHead = char:FindFirstChild("Head"), r6:FindFirstChild("Head")
-	if not (head and srcHead) then return end
-	if srcHead:IsA("MeshPart") then
-		WorldState.avatarLay(char, head, srcHead, rec)
-		return
-	end
-	local mesh = srcHead:FindFirstChildWhichIsA("SpecialMesh")
-	local old = head:FindFirstChildWhichIsA("SpecialMesh")
-	if mesh then
-		if old then old:Destroy() end
-		mesh:Clone().Parent = head
+	if model then model:Destroy() end
+	A.ownAnims = ids
+	return ids
+end
+
+function WorldState.avatarAnimReset(char)
+	local A = WorldState.avatar
+	local saved = A.animOrig and A.animOrig[char]
+	if not saved then return end
+	for anim, id in pairs(saved) do
+		if anim.Parent and anim.AnimationId ~= id then anim.AnimationId = id end
 	end
 end
 
@@ -18031,18 +17989,20 @@ function WorldState.avatarAnimate(char, look)
 	local from = look and look:FindFirstChild("Animate")
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local lookR15 = look ~= nil and look:FindFirstChild("UpperTorso") ~= nil
-	if not from or Config.AvatarAnimations == false or not hum or (hum.RigType == Enum.HumanoidRigType.R15) ~= lookR15 then
-		local restored = false
-		for anim, id in pairs(A.animOrig[char]) do
-			if anim.Parent and anim.AnimationId ~= id then
-				anim.AnimationId = id
-				restored = true
-			end
-		end
-		if restored then WorldState.avatarRestart(char) end
+	if not from or Config.AvatarAnimations == false or not hum or hum.RigType ~= Enum.HumanoidRigType.R15 or not lookR15 then
+		WorldState.avatarAnimReset(char)
 		return false
 	end
-	local changed = false
+	local own = WorldState.avatarOwnAnims()
+	for _, id in pairs(A.animOrig[char]) do
+		local n = tostring(id):match("%d+")
+		if n and not own[n] and not WorldState.avatarStockAnims[n] then
+			WorldState.avatarAnimReset(char)
+			WorldState.avatarStatus("This game uses its own animations, so they were kept.")
+			return false
+		end
+	end
+	if not char.Parent or A.applied[char] == nil then return false end
 	for _, slot in ipairs(from:GetChildren()) do
 		local target = animate:FindFirstChild(slot.Name)
 		if target then
@@ -18054,30 +18014,11 @@ function WorldState.avatarAnimate(char, look)
 				if not (t and t:IsA("Animation")) and #mine == #theirs then t = mine[i] end
 				if t and t:IsA("Animation") and anim.AnimationId ~= "" and t.AnimationId ~= anim.AnimationId then
 					t.AnimationId = anim.AnimationId
-					changed = true
 				end
 			end
 		end
 	end
-	if changed then WorldState.avatarRestart(char) end
 	return true
-end
-
-function WorldState.avatarRestart(char)
-	local animate = char:FindFirstChild("Animate")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local animator = hum and hum:FindFirstChildOfClass("Animator")
-	if animate then
-		if not pcall(function() animate.Enabled = false end) then pcall(function() animate.Disabled = true end) end
-	end
-	if animator then
-		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do pcall(track.Stop, track, 0) end
-	end
-	if animate then
-		task.delay(0.05, function()
-			if animate.Parent and not pcall(function() animate.Enabled = true end) then pcall(function() animate.Disabled = false end) end
-		end)
-	end
 end
 
 function WorldState.avatarEmotes(hum, desc)
@@ -18101,49 +18042,17 @@ function WorldState.avatarWear(char, look)
 	local A = WorldState.avatar
 	local rec = A.applied[char]
 	if not rec then
-		rec = WorldState.avatarBackup(char, hum)
+		rec = { hidden = {} }
 		A.applied[char] = rec
 	end
-	WorldState.avatarUnlay(rec)
-	WorldState.avatarStrip(char)
-	local steps = {
-		function()
-			local colors = look:FindFirstChildOfClass("BodyColors")
-			if colors then colors:Clone().Parent = char end
-			for _, item in ipairs(look:GetChildren()) do
-				if item:IsA("Clothing") or item:IsA("ShirtGraphic") then item:Clone().Parent = char end
-			end
-		end,
-		function()
-			if hum.RigType == Enum.HumanoidRigType.R15 then
-				WorldState.avatarBodyR15(char, hum, look, rec)
-			else
-				WorldState.avatarBodyR6(char, look, rec)
-			end
-		end,
-		function()
-			local face = WorldState.avatarFace(look)
-			if face and not char:FindFirstChild("LogicAvatarHead") then WorldState.avatarSetFace(char, face.Texture) end
-		end,
-		function()
-			for _, item in ipairs(look:GetChildren()) do
-				if item:IsA("Accoutrement") then
-					local copy = WorldState.avatarKeep(item)
-					if copy then WorldState.avatarGive(char, hum, copy) end
-				end
-			end
-		end,
-		function()
-			local colors = char:FindFirstChildOfClass("BodyColors")
-			if colors then WorldState.avatarPaint(char, colors) end
-		end,
-		function() WorldState.avatarAnimate(char, look) end,
-		function() WorldState.avatarEmotes(hum, look == A.look and A.desc or nil) end,
-	}
-	for _, step in ipairs(steps) do
-		local ok, err = pcall(step)
-		if not ok then warn("[Logic] avatar: " .. tostring(err)) end
-	end
+	WorldState.avatarUnhide(rec)
+	local ok, err = pcall(WorldState.avatarDress, char, hum, look, rec)
+	if not ok then warn("[Logic] avatar: " .. tostring(err)) end
+	pcall(WorldState.avatarEmotes, hum, look == A.look and A.desc or nil)
+	task.spawn(function()
+		local okA, errA = pcall(WorldState.avatarAnimate, char, look)
+		if not okA then warn("[Logic] avatar animations: " .. tostring(errA)) end
+	end)
 	return true
 end
 
@@ -18151,57 +18060,15 @@ function WorldState.avatarRestore(char)
 	local A = WorldState.avatar
 	local rec = char and A.applied[char]
 	if not rec then return false end
+	A.applied[char] = nil
+	WorldState.avatarUnhide(rec)
+	WorldState.avatarAnimReset(char)
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	WorldState.avatarUnlay(rec)
-	WorldState.avatarStrip(char)
-	if hum then
-		for name, original in pairs(rec.parts) do
-			if rec.from[name] ~= original and char:FindFirstChild(name) then
-				local part = original:Clone()
-				part.Name = name
-				WorldState.avatarJoints(char, part)
-				if WorldState.avatarSwap(hum, rec.enums[name], part, name == "Head") then
-					rec.from[name] = original
-				else
-					part:Destroy()
-				end
-			end
-		end
-	end
-	for _, item in ipairs(rec.items) do
-		local copy = item:Clone()
-		if copy:IsA("Accoutrement") and hum then
-			WorldState.avatarGive(char, hum, copy)
-		else
-			copy.Parent = char
-		end
-	end
-	local head = char:FindFirstChild("Head")
-	if head and rec.headMesh then
-		local old = head:FindFirstChildWhichIsA("SpecialMesh")
-		if old then old:Destroy() end
-		rec.headMesh:Clone().Parent = head
-	end
-	WorldState.avatarSetFace(char, rec.face)
-	local colors = char:FindFirstChildOfClass("BodyColors")
-	if colors then WorldState.avatarPaint(char, colors) end
-	local saved = A.animOrig and A.animOrig[char]
-	if saved then
-		local changed = false
-		for anim, id in pairs(saved) do
-			if anim.Parent and anim.AnimationId ~= id then
-				anim.AnimationId = id
-				changed = true
-			end
-		end
-		if changed then WorldState.avatarRestart(char) end
-	end
 	local own = hum and hum:FindFirstChildOfClass("HumanoidDescription")
 	if own and A.emoteOrig then
 		if A.emoteOrig[1] then pcall(own.SetEmotes, own, A.emoteOrig[1]) end
 		if A.emoteOrig[2] then pcall(own.SetEquippedEmotes, own, A.emoteOrig[2]) end
 	end
-	A.applied[char] = nil
 	return true
 end
 
@@ -18504,8 +18371,8 @@ function WorldState.avatarDelete(inst)
 		WorldState.avatarStatus("Use Reset To My Avatar to remove everything.")
 		return
 	end
-	if inst:IsA("Humanoid") or inst.Name == "HumanoidRootPart" then
-		WorldState.avatarStatus(inst.Name .. " is needed by the avatar and can't be removed.")
+	if inst:IsA("Humanoid") or inst.Name == "HumanoidRootPart" or WorldState.avatarIsBody(inst) then
+		WorldState.avatarStatus(inst.Name .. " is part of the character and can't be removed.")
 		return
 	end
 	local log = {}
@@ -18547,10 +18414,12 @@ function WorldState.avatarMenu(inst)
 		end })
 	end
 	if inst then
-		table.insert(specs, { "Delete", function()
-			Theme.closeContextMenu()
-			WorldState.avatarDelete(inst)
-		end })
+		if not (inst:IsA("Humanoid") or inst.Name == "HumanoidRootPart" or WorldState.avatarIsBody(inst)) then
+			table.insert(specs, { "Delete", function()
+				Theme.closeContextMenu()
+				WorldState.avatarDelete(inst)
+			end })
+		end
 		table.insert(specs, { "Copy Asset ID", function()
 			Theme.closeContextMenu()
 			local id = inst:GetAttribute("AssetId")
@@ -20337,7 +20206,7 @@ bind(LocalPlayer.CharacterAdded, function(char)
 	local A = WorldState.avatar
 	task.spawn(function()
 		char:WaitForChild("Humanoid", 10)
-		task.wait(0.5)
+		task.wait(1)
 		if not char.Parent then return end
 		if Config.AvatarKeep and A.worn and A.look then WorldState.avatarWear(char, A.look) end
 	end)
@@ -22531,34 +22400,26 @@ do
 	createToggle(p, "Auto Equip Gun", "A3DTriggerAutoEquip", {
 		lock = a3dLocked,
 		onChange = function(on)
-			if on then Flick3DState.beginGunPick() else Flick3DState.cancelGunPick() end
+			Flick3DState.cancelGunPick()
 		end,
 	})
 	Theme.conditional(p, function() return Config.A3DTriggerAutoEquip end, function()
-		createTextBox(p, "Gun Name", "A3DTriggerGunName", {
-			extraKey = "A3DTriggerGunExact",
-			onChange = function()
-				Config.A3DTriggerGunExact = ""
-				Flick3DState.cancelGunPick()
-			end,
-		})
-		local selectTool = createButton(p, "Select Again", Theme.Elem, function()
-			if Flick3DState.solara.pickingGun then
-				Flick3DState.cancelGunPick()
-				refreshAll()
-			else
-				Flick3DState.beginGunPick()
-			end
-		end)
 		createButton(p, "Use Equipped", Theme.Elem, function()
 			Flick3DState.captureGun(Flick3DState.heldTool())
 		end)
+		local gunLabel = Instance.new("TextLabel")
+		gunLabel.Size = UDim2.new(1, 0, 0, 18)
+		gunLabel.BackgroundTransparency = 1
+		gunLabel.TextXAlignment = Enum.TextXAlignment.Left
+		gunLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		Theme.label(gunLabel, 14, Theme.Sub)
+		gunLabel.LayoutOrder = nextOrder(p)
+		gunLabel.Parent = p.frame
 		register(function()
-			selectTool.Text = Flick3DState.solara.pickingGun and "Cancel Selection" or "Select Again"
+			local name = Config.A3DTriggerGunExact ~= "" and Config.A3DTriggerGunExact or Config.A3DTriggerGunName
+			local text = name ~= "" and ("Gun: " .. name) or "Gun: none. Hold your gun and press Use Equipped."
+			if gunLabel.Text ~= text then gunLabel.Text = text end
 		end, p)
-	end)
-	createBanner(p, "Equip a tool to select it. Trigger Bot pauses until you select or cancel.", function()
-		return Config.A3DTriggerAutoEquip and Flick3DState.solara.pickingGun == true
 	end)
 	createSection(p, "Filters")
 	createToggle(p, "Visible Check", "A3DTriggerVisibleCheck", { lock = a3dLocked })
@@ -25180,14 +25041,16 @@ local function updateStatus()
 		isA3DTrackingActive() and "TRACK" or "PAUSED"
 	) or "—"
 	local mov = Config.MoveEnabled and "ON" or "OFF"
+	local text
 	if hintActive then
-		StatusBar.Text = "  " .. H2D.hint
+		text = "  " .. H2D.hint
 	else
-		StatusBar.Text = string.format(
+		text = string.format(
 			"  2D: %s | %s | Targets: %s | Target: %s | 3D: %s | Move: %s",
 			state, mode, count, cur, t3, mov
 		)
 	end
+	if StatusBar.Text ~= text then StatusBar.Text = text end
 end
 
 bind(RunService.RenderStepped, function(dt)
