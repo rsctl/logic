@@ -22528,7 +22528,16 @@ end
 function WorldState.savedPanel(page)
 	local S = WorldState.savedAvatars
 	S.rows = {}
-	Theme.note(page, "Save the avatar you loaded, with its edits and presets. Double-click to wear it again, right-click for more options.", Theme.Sub)
+	local hint = Instance.new("TextLabel")
+	hint.Size = UDim2.new(1, 0, 0, 0)
+	hint.AutomaticSize = Enum.AutomaticSize.Y
+	hint.BackgroundTransparency = 1
+	hint.TextWrapped = true
+	hint.TextXAlignment = Enum.TextXAlignment.Left
+	hint.Text = "Save the avatar you loaded, with its edits and presets. Double-click to wear it again, right-click for more options."
+	Theme.label(hint, 14, Theme.Sub)
+	hint.LayoutOrder = nextOrder(page)
+	hint.Parent = page.frame
 	local holder = Instance.new("Frame")
 	holder.Name = "SavedAvatarsHolder"
 	holder.Size = UDim2.new(1, 0, 0, 170)
