@@ -2250,13 +2250,12 @@ Theme.animState = setmetatable({}, { __mode = "k" })
 Theme.fillTargets = setmetatable({}, { __mode = "k" })
 Theme.fillTweens = setmetatable({}, { __mode = "k" })
 
-function Theme.animOn(key)
-	if Config.UIAnim == false then return false end
-	return key == nil or Config[key] ~= false
+function Theme.animOn()
+	return Config.UIAnim ~= false
 end
 
 function Theme.animTime(t)
-	return t * (Theme.animSpeeds[Config.UIAnimSpeed] or 1)
+	return t
 end
 
 function Theme.tween(obj, t, props, style, direction)
@@ -10698,7 +10697,25 @@ Window.Size = FULL_SIZE
 Window.Position = UDim2.fromOffset(40, 60)
 Window.BackgroundColor3 = Theme.Window
 Window.BorderSizePixel = 0
-Window.Parent = Screen
+Theme.stage = Instance.new("Frame")
+Theme.stage.Name = "WindowStage"
+Theme.stage.BackgroundTransparency = 1
+Theme.stage.BorderSizePixel = 0
+Theme.stage.Active = false
+Theme.stage.AnchorPoint = Vector2.new(0.5, 0.5)
+Theme.stage.Position = UDim2.fromScale(0.5, 0.5)
+Theme.stage.Size = UDim2.fromScale(1, 1)
+Theme.stage.Parent = Screen
+Theme.stageInner = Instance.new("Frame")
+Theme.stageInner.Name = "WindowLayer"
+Theme.stageInner.BackgroundTransparency = 1
+Theme.stageInner.BorderSizePixel = 0
+Theme.stageInner.Active = false
+Theme.stageInner.AnchorPoint = Vector2.new(0.5, 0.5)
+Theme.stageInner.Position = UDim2.fromScale(0.5, 0.5)
+Theme.stageInner.Size = UDim2.fromScale(1, 1)
+Theme.stageInner.Parent = Theme.stage
+Window.Parent = Theme.stageInner
 local WindowScale = Instance.new("UIScale")
 WindowScale.Parent = Window
 Window.Visible = false
@@ -11697,7 +11714,7 @@ Theme.help = {
 	PlayerAliasDisplay = "Override the visible display name. Leave blank to use the alias username.",
 	PlayerAliasDiagnostics = "Print matched interface paths and lookup errors to the developer console for troubleshooting.",
 	AvatarUsername = "Enter a Roblox username to preview the outfit or apply it to your character locally.",
-	AvatarAssetId = "Paste the numeric catalog ID, then choose Add Item to try it on locally.",
+	AvatarAssetId = "Paste the numeric catalog ID and press Add (or Enter) to try it on locally.",
 	AvatarKeep = "Reapply your local avatar changes after each respawn.",
 	AvatarKorbloxSide = "Pick the leg that the Korblox preset replaces.",
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
@@ -11886,7 +11903,6 @@ Theme.actionHelp = {
 }
 
 function Theme.describeAction(button, page, text)
-	if text == "Preview" and page.name == "General Animations" then text = "Animation Preview" end
 	local help = Theme.actionHelp[text]
 	if not help then return end
 	button:SetAttribute("DescText", help)
@@ -13722,6 +13738,68 @@ local function createButton(page, text, color, fn)
 	Theme.describeAction(btn, page, text)
 	btn.MouseButton1Click:Connect(fn)
 	return btn
+end
+
+function Theme.actionRow(page, text, action, fn, opts)
+	local holder = Instance.new("Frame")
+	holder.Size = UDim2.new(1, 0, 0, 18)
+	holder.BackgroundTransparency = 1
+	holder.LayoutOrder = nextOrder(page)
+	holder.Parent = page.frame
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	Theme.label(label, 15)
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextWrapped = false
+	label.TextTruncate = Enum.TextTruncate.AtEnd
+	label.Text = text
+	label.Parent = holder
+	local btn = Instance.new("TextButton")
+	btn.Name = "Action"
+	btn.AnchorPoint = Vector2.new(1, 0)
+	btn.Position = UDim2.new(1, 0, 0, 0)
+	btn.Size = UDim2.fromOffset(58, 18)
+	Theme.label(btn, 14, Theme.Text)
+	btn.TextWrapped = false
+	btn.Text = action
+	btn.Parent = holder
+	Theme.roundButton(btn)
+	if opts and opts.danger then
+		btn.TextColor3 = Color3.fromRGB(235, 176, 180)
+		local stroke = btn:FindFirstChildOfClass("UIStroke")
+		if stroke then stroke.Color = Theme.Off end
+	end
+	local box
+	if opts and opts.key then
+		table.insert(page.keys, opts.key)
+		label.Size = UDim2.new(0.42, 0, 1, 0)
+		box = Instance.new("TextBox")
+		box.AnchorPoint = Vector2.new(1, 0)
+		box.Position = UDim2.new(1, -64, 0, 0)
+		box.Size = UDim2.new(0.58, -64, 1, 0)
+		box.BackgroundColor3 = Theme.Elem
+		box.BorderSizePixel = 0
+		Theme.label(box, 15)
+		box.ClearTextOnFocus = false
+		box.PlaceholderText = opts.placeholder or ""
+		box.PlaceholderColor3 = Theme.Sub
+		box.Parent = holder
+		Instance.new("UICorner", box).CornerRadius = Theme.Corner
+		Theme.border(box, Theme.Border)
+		register(function() if not box:IsFocused() then box.Text = tostring(Config[opts.key]) end end, page)
+		box.FocusLost:Connect(function(enter)
+			Config[opts.key] = box.Text
+			if enter then fn() end
+		end)
+	else
+		label.Size = UDim2.new(1, -66, 1, 0)
+	end
+	btn.MouseButton1Click:Connect(function()
+		if box then Config[opts.key] = box.Text end
+		fn()
+	end)
+	addDesc(page, opts)
+	return btn, box
 end
 
 function Theme.guide(item)
@@ -16718,7 +16796,10 @@ function Visuals2D.createPreview(parent)
 			if inside ~= P.sinking then
 				P.sinking = inside
 				if inside then
-					pcall(cas.BindActionAtPriority, cas, "LogicPreviewZoom", function() return Enum.ContextActionResult.Sink end, false, 3000, Enum.UserInputType.MouseWheel)
+					pcall(cas.BindActionAtPriority, cas, "LogicPreviewZoom", function()
+						if WindowShown and over() then return Enum.ContextActionResult.Sink end
+						return Enum.ContextActionResult.Pass
+					end, false, 3000, Enum.UserInputType.MouseWheel)
 				else
 					pcall(cas.UnbindAction, cas, "LogicPreviewZoom")
 				end
@@ -18054,6 +18135,7 @@ function WorldState.avatarDress(char, hum, look, rec)
 	rec.model = model
 	rec.conns = rec.conns or {}
 	WorldState.avatarWatchSize(char, hum, look, rec, model)
+	WorldState.avatarFirstPerson(char, rec, model)
 	table.insert(rec.conns, char.ChildAdded:Connect(function(child)
 		if rec.model ~= model then return end
 		if child:IsA("Accoutrement") then
@@ -18132,6 +18214,7 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	rec.model = copy
 	rec.conns = rec.conns or {}
 	WorldState.avatarWatchSize(char, hum, look, rec, copy)
+	WorldState.avatarFirstPerson(char, rec, copy)
 	local step
 	step = RunService.Stepped:Connect(function()
 		if not copy.Parent then
@@ -18157,6 +18240,21 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 		end
 	end))
 	return true
+end
+
+function WorldState.avatarFirstPerson(char, rec, model)
+	if char ~= LocalPlayer.Character then return end
+	local inside = false
+	table.insert(rec.conns, RunService.RenderStepped:Connect(function()
+		local head = char:FindFirstChild("Head")
+		local camera = workspace.CurrentCamera
+		local now = head ~= nil and camera ~= nil and (camera.CFrame.Position - head.Position).Magnitude < 1.5
+		if now == inside then return end
+		inside = now
+		for _, d in ipairs(model:GetDescendants()) do
+			if d:IsA("BasePart") or d:IsA("Decal") then d.LocalTransparencyModifier = now and 1 or 0 end
+		end
+	end))
 end
 
 function WorldState.avatarWatchSize(char, hum, look, rec, model)
@@ -19614,7 +19712,10 @@ function WorldState.avatarPanel(page)
 	end)
 	local function sinkWheel(on)
 		if on then
-			pcall(cas.BindActionAtPriority, cas, "LogicAvatarZoom", function() return Enum.ContextActionResult.Sink end, false, 3000, Enum.UserInputType.MouseWheel)
+			pcall(cas.BindActionAtPriority, cas, "LogicAvatarZoom", function()
+				if V.inside and WindowShown and Theme.shownOnScreen(vp) then return Enum.ContextActionResult.Sink end
+				return Enum.ContextActionResult.Pass
+			end, false, 3000, Enum.UserInputType.MouseWheel)
 		else
 			pcall(cas.UnbindAction, cas, "LogicAvatarZoom")
 		end
@@ -21445,7 +21546,8 @@ do
 			while char.Parent and clock() < deadline and not (char:FindFirstChild("Head") and (char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))) do
 				task.wait()
 			end
-			local look = Alias.lookFor(entry.avatarUser)
+			local mine = player == LocalPlayer and WorldState.avatar.look
+			local look = mine and tostring(mine:GetAttribute("User") or ""):lower() == entry.avatarUser:lower() and mine or Alias.lookFor(entry.avatarUser)
 			if not look then
 				Alias.note(session, "Avatar of @" .. entry.avatarUser .. " could not be loaded.")
 				return
@@ -21458,6 +21560,18 @@ do
 			WorldState.avatarUnhide(rec)
 			local ok, err = pcall(WorldState.avatarDress, char, hum, look, rec)
 			if not ok then warn("[Larp Tool] avatar: " .. tostring(err)) end
+			if player == LocalPlayer and A.look ~= look then
+				A.look, A.desc, A.r6, A.worn = look, A.descOf and A.descOf[look] or A.desc, nil, true
+				A.selected = nil
+				A.open[look] = true
+				session.look = look
+				Config.AvatarUsername = entry.avatarUser
+				refreshAll()
+				pcall(WorldState.avatarView)
+				pcall(WorldState.avatarExplorer)
+			elseif player == LocalPlayer then
+				session.look = look
+			end
 			if hum.RigType ~= Enum.HumanoidRigType.R15 then return end
 			if not char:FindFirstChild("Animate") then char:WaitForChild("Animate", 5) end
 			if Alias.sessions[session.key] ~= session or not char.Parent then return end
@@ -21491,6 +21605,7 @@ do
 			local char = player.Character
 			if char and WorldState.avatar.applied[char] then WorldState.avatarRestore(char) end
 			if char then WorldState.avatarShadowStop(char) end
+			if session.look and WorldState.avatar.look == session.look then WorldState.avatar.worn = false end
 		end
 	end
 
@@ -23667,8 +23782,8 @@ do
 	})
 
 	createSection(p, "Saved Avatars")
-	createButton(p, "Save Current Avatar", Theme.Elem, function() WorldState.savedAdd() end)
 	WorldState.savedPanel(p)
+	Theme.actionRow(p, "Current Avatar", "Save", function() WorldState.savedAdd() end)
 
 	createSection(p, "Model")
 	local hint = Instance.new("TextLabel")
@@ -23730,20 +23845,15 @@ do
 	WorldState.avatarExplorer()
 	createButton(p, "Undo Action", Theme.Elem, function() WorldState.avatarUndo() end)
 
-	createSection(p, "Add Item")
-	createTextBox(p, "Asset ID", "AvatarAssetId")
-	createButton(p, "Add Item", Theme.Elem, WorldState.avatarAdd)
-
-	createSection(p, "Presets")
-	createButton(p, "Headless Head", Theme.Elem, function() WorldState.avatarPreset("Headless") end)
-	createCycle(p, "Korblox Side", "AvatarKorbloxSide", { "Right", "Left" })
-	createButton(p, "Korblox Leg", Theme.Elem, function()
-		WorldState.avatarPreset(Config.AvatarKorbloxSide == "Left" and "KorbloxLeft" or "KorbloxRight")
-	end)
+	createSection(p, "Add Items")
+	Theme.actionRow(p, "Asset ID", "Add", WorldState.avatarAdd, { key = "AvatarAssetId", placeholder = "Catalog ID" })
+	Theme.actionRow(p, "Headless Head", "Add", function() WorldState.avatarPreset("Headless") end)
+	Theme.actionRow(p, "Korblox Right Leg", "Add", function() WorldState.avatarPreset("KorbloxRight") end)
+	Theme.actionRow(p, "Korblox Left Leg", "Add", function() WorldState.avatarPreset("KorbloxLeft") end)
 
 	createSection(p, "Options")
 	createToggle(p, "Keep On Respawn", "AvatarKeep")
-	createButton(p, "Reset To My Avatar", Theme.Off, WorldState.avatarReset)
+	Theme.actionRow(p, "My Own Avatar", "Reset", WorldState.avatarReset, { danger = true })
 	local status = Instance.new("TextLabel")
 	status.Size = UDim2.new(1, 0, 0, 0)
 	status.AutomaticSize = Enum.AutomaticSize.Y
@@ -24651,7 +24761,7 @@ register(function()
 end)
 
 newSidebarGroups(SET, {
-	{ key = "General", title = "General", open = true, seq = { "Interface", "Animations", "Performance" } },
+	{ key = "General", title = "General", open = true, seq = { "Interface", "Performance" } },
 	{ key = "Profiles", title = "Configs", open = true, seq = { "Manage", "Included Tabs" },
 		label = { Manage = "Manage", ["Included Tabs"] = "Included Tabs" } },
 	{ key = "Maintenance", title = "Maintenance", open = true, seq = { "Script" }, label = { Script = "Reset / Unload" } },
@@ -25046,35 +25156,13 @@ do
 end
 
 do
-	local p = newPage(SET, "General Animations")
-	Theme.settingsHeader(p, "Animations", "Pick which parts of Logic move. Every animation is short and subtle, and you can turn any of them off.")
-	local root = p
-	local left, right = Theme.groupColumns(root)
-	local off = { lock = function() return Config.UIAnim == false end, lockText = "[ALL OFF]", showLocked = true }
-	local general = Theme.groupBox(root, left, "General")
-	createToggle(general, "Animations", "UIAnim")
-	createCycle(general, "Speed", "UIAnimSpeed", { "Fast", "Normal", "Relaxed" }, off)
-	createButton(general, "Preview", Theme.Elem, function()
-		if Theme.winAnim then return end
-		Theme.windowToggle(false)
-		task.delay(Theme.animTime(0.45), function() Theme.windowToggle(true) end)
-	end)
-	local startup = Theme.groupBox(root, left, "Startup")
-	createToggle(startup, "Login Window", "UIAnimLogin", off)
-	createToggle(startup, "Loading Screen", "UIAnimLoading", off)
-	local window = Theme.groupBox(root, left, "Window")
-	createToggle(window, "Open & Close", "UIAnimWindow", off)
-	createToggle(window, "Minimize", "UIAnimMinimize", off)
-	local popups = Theme.groupBox(root, right, "Popups")
-	createToggle(popups, "Menus & Descriptions", "UIAnimMenu", off)
-	createToggle(popups, "Notifications", "UIAnimNotify", off)
-	register(Theme.prefsSave)
-end
-
-do
 	local p = newPage(SET, "General Performance")
 	Theme.settingsHeader(p, "Performance", "Choose how often the visuals refresh. Aiming, detection and movement always run at full speed.")
 	local box = Theme.groupBox(p, p, "Resources")
+	createToggle(box, "Animations", "UIAnim", {
+		onChange = Theme.prefsSave,
+		desc = "Smooth open, close and menu animations. Turn it off for instant panels on slow PCs.",
+	})
 	createCycle(box, "CPU Profile", "CPUMode", { "Auto", "Low CPU", "Medium CPU", "High CPU" }, {
 		desc = "Auto (default): watches your FPS and lowers how often visuals refresh only when the game starts to struggle, then raises it again when there's room, so you always get the smoothest result without tuning anything. Low / Medium / High: fixed refresh rates for slower or faster PCs. Aiming, detection and movement always run at full speed.",
 	})
@@ -26808,11 +26896,121 @@ function Theme.windowToggle(show)
 	UIDirty = true
 	if show then Theme.snapOnce = true end
 	Theme.winAnim = true
-	local function done() Theme.winAnim = false end
+	Theme.windowShutter(show, function() Theme.winAnim = false end)
+end
+
+function Theme.windowShutter(show, done)
+	local stage, inner = Theme.stage, Theme.stageInner
+	Theme.animCancel(Window)
+	if not (stage and inner and Window.Parent == inner and Theme.animOn()) or (not show and not Window.Visible) then
+		Window.Visible = show
+		done()
+		return
+	end
+	Window.Visible = true
+	local origin, screen = Screen.AbsolutePosition, Screen.AbsoluteSize
+	local tp, ts = Window.AbsolutePosition, Window.AbsoluteSize
+	local x0, y0, x1, y1 = tp.X - 2, tp.Y - 2, tp.X + ts.X + 2, tp.Y + ts.Y + 2
+	for _, child in ipairs(Window:GetChildren()) do
+		if child:IsA("GuiObject") and child.Visible then
+			local cp, cs = child.AbsolutePosition, child.AbsoluteSize
+			x0, y0 = math.min(x0, cp.X), math.min(y0, cp.Y)
+			x1, y1 = math.max(x1, cp.X + cs.X), math.max(y1, cp.Y + cs.Y)
+		end
+	end
+	local W, H = math.floor(x1 - x0 + 0.5), math.floor(y1 - y0 + 0.5)
+	local cx, cy = (x0 + x1) / 2 - origin.X, (y0 + y1) / 2 - origin.Y
+	inner.Size = UDim2.fromOffset(screen.X, screen.Y)
+	inner.Position = UDim2.new(0.5, screen.X / 2 - cx, 0.5, screen.Y / 2 - cy)
+	stage.Position = UDim2.fromOffset(cx, cy)
+	stage.ClipsDescendants = true
+	local center = UDim2.fromOffset(cx, cy)
+	local lines = {}
+	for i = 1, 2 do
+		local line = Instance.new("Frame")
+		line.Name = "ShutterLine"
+		line.AnchorPoint = Vector2.new(0.5, 0.5)
+		line.BackgroundColor3 = Color3.new(1, 1, 1)
+		line.BorderSizePixel = 0
+		line.Active = false
+		line.ZIndex = 400
+		local gradient = Instance.new("UIGradient")
+		gradient.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Theme.SliderBottom),
+			ColorSequenceKeypoint.new(0.5, Theme.Text),
+			ColorSequenceKeypoint.new(1, Theme.SliderBottom),
+		})
+		gradient.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		gradient.Parent = line
+		line.Parent = Screen
+		lines[i] = line
+	end
+	local st = { tweens = {} }
+	st.finish = function(cancelled)
+		for _, line in ipairs(lines) do line:Destroy() end
+		stage.ClipsDescendants = false
+		stage.Position = UDim2.fromScale(0.5, 0.5)
+		stage.Size = UDim2.fromScale(1, 1)
+		inner.Position = UDim2.fromScale(0.5, 0.5)
+		inner.Size = UDim2.fromScale(1, 1)
+		if cancelled then return end
+		if not show then Window.Visible = false end
+		done()
+	end
+	Theme.animState[Window] = st
+	local function play(obj, t, props, style, direction)
+		local tw = TweenService:Create(obj, TweenInfo.new(t, style, direction or Enum.EasingDirection.Out), props)
+		table.insert(st.tweens, tw)
+		tw:Play()
+		return tw
+	end
+	local function after(tw, fn)
+		tw.Completed:Connect(function(state)
+			if state == Enum.PlaybackState.Completed and Theme.animState[Window] == st then fn() end
+		end)
+	end
+	local function finish()
+		Theme.animState[Window] = nil
+		st.finish(false)
+	end
 	if show then
-		Theme.animShow(Window, "UIAnimWindow", { time = 0.24, rise = 6, scale = 1, style = Enum.EasingStyle.Quart, done = done })
+		stage.Size = UDim2.fromOffset(0, 2)
+		for _, line in ipairs(lines) do
+			line.Position = center
+			line.Size = UDim2.fromOffset(0, 1)
+			line.BackgroundTransparency = 0
+		end
+		local first = play(stage, 0.09, { Size = UDim2.fromOffset(W, 2) }, Enum.EasingStyle.Quad)
+		for _, line in ipairs(lines) do play(line, 0.09, { Size = UDim2.fromOffset(W, 1) }, Enum.EasingStyle.Quad) end
+		after(first, function()
+			local open = play(stage, 0.24, { Size = UDim2.fromOffset(W, H) }, Enum.EasingStyle.Quint)
+			play(lines[1], 0.24, { Position = center - UDim2.fromOffset(0, H / 2), BackgroundTransparency = 1 }, Enum.EasingStyle.Quint)
+			play(lines[2], 0.24, { Position = center + UDim2.fromOffset(0, H / 2), BackgroundTransparency = 1 }, Enum.EasingStyle.Quint)
+			after(open, finish)
+		end)
 	else
-		Theme.animHide(Window, "UIAnimWindow", { time = 0.14, rise = 4, scale = 1, done = done })
+		stage.Size = UDim2.fromOffset(W, H)
+		lines[1].Position = center - UDim2.fromOffset(0, H / 2)
+		lines[2].Position = center + UDim2.fromOffset(0, H / 2)
+		for _, line in ipairs(lines) do
+			line.Size = UDim2.fromOffset(W, 1)
+			line.BackgroundTransparency = 0.7
+		end
+		local fold = play(stage, 0.14, { Size = UDim2.fromOffset(W, 2) }, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
+		for _, line in ipairs(lines) do
+			play(line, 0.14, { Position = center, BackgroundTransparency = 0 }, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
+		end
+		after(fold, function()
+			local close = play(stage, 0.08, { Size = UDim2.fromOffset(0, 2) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			for _, line in ipairs(lines) do
+				play(line, 0.08, { Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 0.4 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			end
+			after(close, finish)
+		end)
 	end
 end
 
