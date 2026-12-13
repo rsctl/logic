@@ -515,6 +515,8 @@ local Config = {
 	PlayerAliasNametag = true,
 	AvatarUsername = "",
 	AvatarAssetId = "",
+	AvatarWorn = "",
+	AvatarSaved = "",
 	AvatarKeep = true,
 	AvatarEmotes = true,
 	AvatarAnimations = true,
@@ -640,13 +642,13 @@ function Flick3DState.solaraClick()
 		if ok and not active then return false end
 	end
 	if type(mouse1click) ~= "function" then
-		if not st.warned then st.warned = true; warn("[Logic] Solara mouse1click() unavailable") end
+		if not st.warned then st.warned = true end
 		return false
 	end
 	st.syntheticUntil = clock() + 0.12
 	local ok, err = pcall(mouse1click)
 	if ok then st.lastClick = clock() end
-	if not ok and not st.warned then st.warned = true; warn("[Logic] mouse1click: " .. tostring(err)) end
+	if not ok and not st.warned then st.warned = true end
 	return ok
 end
 function Flick3DState.resetTrigger()
@@ -662,7 +664,7 @@ function Flick3DState.syntheticInput(input)
 end
 
 local function bind(signal, fn)
-	local c = signal:Connect(fn)
+	local c = signal:Connect(function(...) pcall(fn, ...) end)
 	table.insert(Connections, c)
 	return c
 end
@@ -702,12 +704,10 @@ local function moveCursor(dx, dy)
 		local ok, err = pcall(f, dx, dy)
 		if not ok and not warnedMove then
 			warnedMove = true
-			warn("[AimAssist] mousemoverel failed: " .. tostring(err))
 		end
 		return ok
 	elseif not warnedMove then
 		warnedMove = true
-		warn("[AimAssist] mousemoverel is missing or is not a function")
 	end
 	return false
 end
@@ -3494,13 +3494,11 @@ do
                         Auth.invalidReason = "License suspended permanently."
                         pcall(Theme.alert, "suspended", "Your Logic license was suspended.")
                         Auth.invalid = true
-                        warn("[Logic Auth] License suspended. A new license is required.")
                         break
                     elseif statusCode == 403 or (heartbeatData and heartbeatData.error == "session_ended") then
                         Auth.invalidReason = "Application session ended."
                         pcall(Theme.alert, "ended", "Your Logic session ended.")
                         Auth.invalid = true
-                        warn("[Logic Auth] Session ended by the server.")
                         break
                     elseif heartbeatData and heartbeatData.state == "active" and heartbeatData.authorized == true then
                         Auth.lastServerOk = os.clock()
@@ -3508,7 +3506,6 @@ do
                         Auth.invalidReason = "Authentication server timeout."
                         pcall(Theme.alert, "timeout", "Logic could not reach its server for too long, so it was unloaded to stay safe.")
                         Auth.invalid = true
-                        warn("[Logic Auth] Server heartbeat timed out; unloading protected features.")
                         break
                     end
                 end
@@ -3544,7 +3541,6 @@ do
                             text = text .. (reason and (": " .. reason .. ".") or ".")
                         end
                         Auth.invalidReason = text
-                        warn("[Logic Auth] " .. text)
                         if state == "deleted" then
                             Auth.wipe = true
                             pcall(Theme.alert, state, "Your Logic account was deleted.", nil,
@@ -3651,7 +3647,6 @@ do
                 local savedName = type(data.username) == "string" and string.lower(data.username) or username
                 gate.saved = { username = savedName, remember = rememberToken }
                 if not writeSavedLogin(savedName, rememberToken) then
-                    warn("[Logic Auth] This executor cannot save files; the login will not be remembered.")
                 end
             elseif not viaRemember and not gate.rememberMe then
                 gate.saved = nil
@@ -4782,7 +4777,6 @@ function H2D.cacheStart()
 	if H2D.cacheOn then return end
 	local pg = H2D.resolvePlayerGui()
 	if not pg then
-		warn("[AimAssist] PlayerGui cache could not start: LocalPlayer has no PlayerGui instance")
 		return
 	end
 	H2D.playerGui = pg
@@ -10165,7 +10159,6 @@ local function aim3DStep(dt)
 	if type(worldToViewport) ~= "function" then
 		if not A3DCameraMethodWarned then
 			A3DCameraMethodWarned = true
-			warn("[AimAssist] 3D preview paused: CurrentCamera.WorldToViewportPoint is unavailable")
 		end
 		setA3DMarker(false)
 		return isA3DTrackingActive()
@@ -10179,7 +10172,6 @@ local function aim3DStep(dt)
 		or type(moveCursor) ~= "function") then
 		if not A3DDependencyWarned then
 			A3DDependencyWarned = true
-			warn("[AimAssist] 3D preview paused: a required helper function is unavailable")
 		end
 		setA3DMarker(false)
 		return isA3DTrackingActive()
@@ -11712,7 +11704,6 @@ Theme.help = {
 	PlayerAliasTarget = "Leave blank for yourself. For someone else, enter a server username or an unambiguous display name.",
 	PlayerAliasUsername = "Enter the Roblox account that should supply the alias, thumbnail and avatar inspection details.",
 	PlayerAliasDisplay = "Override the visible display name. Leave blank to use the alias username.",
-	PlayerAliasDiagnostics = "Print matched interface paths and lookup errors to the developer console for troubleshooting.",
 	AvatarUsername = "Enter a Roblox username to preview the outfit or apply it to your character locally.",
 	AvatarAssetId = "Paste the numeric catalog ID and press Add (or Enter) to try it on locally.",
 	AvatarKeep = "Reapply your local avatar changes after each respawn.",
@@ -12681,7 +12672,6 @@ local function createCycle(page, text, key, options, opts)
 	arrow.Parent = field
 
 	if type(options) ~= "table" or #options == 0 then
-		warn("[AimAssist] Lista de opciones vacía para config:", key)
 		field.Text = "[no options]"
 		field.Active = false
 		return
@@ -15708,7 +15698,6 @@ function Visuals2D.updateEntities(camera, S)
 				end
 				if not Visuals2D.warned then
 					Visuals2D.warned = true
-					warn("[Logic Visuals] ESP error: " .. tostring(err))
 				end
 			end
 		else
@@ -16581,7 +16570,6 @@ function Visuals2D.updateVisuals2D(fullUpdate)
 	if fullUpdate ~= false or not Config.VRadar then radarOk, radarError = pcall(Visuals2D.radarStep, camera) end
 	if not radarOk and not Visuals2D.radarWarned then
 		Visuals2D.radarWarned = true
-		warn("[Logic Visuals] radar error: " .. tostring(radarError))
 	end
 end
 
@@ -16832,7 +16820,6 @@ function Visuals2D.previewStep(dt, shown)
 	local ok, err = pcall(Visuals2D.drawEntity, P.player, P.cam, P.S)
 	if not ok and not P.warned then
 		P.warned = true
-		warn("[Logic Visuals] ESP preview error: " .. tostring(err))
 	end
 end
 
@@ -17042,7 +17029,6 @@ function WorldState.updateWorldStep(dt)
 	local okX, errX = pcall(WorldState.xrayStep)
 	if not okX and not WorldState.xrayWarned then
 		WorldState.xrayWarned = true
-		warn("[Logic X-Ray] " .. tostring(errX))
 	end
 	if not WorldState.freecam.active then return end
 	local camera = workspace.CurrentCamera
@@ -18063,6 +18049,7 @@ function WorldState.avatarDress(char, hum, look, rec)
 	if r15 and not rec.fit and Config.AvatarKeepProportions == false and source and WorldState.avatarDressRig(char, hum, source, look, rec) then return end
 	local model = Instance.new("Model")
 	model.Name = "LogicAvatar"
+	local scales = {}
 	for _, target in ipairs(char:GetChildren()) do
 		local src = target:IsA("BasePart") and WorldState.avatarLimbs[target.Name] and source and source:FindFirstChild(target.Name)
 		if src and src:IsA("BasePart") then
@@ -18072,8 +18059,20 @@ function WorldState.avatarDress(char, hum, look, rec)
 					if d:IsA("JointInstance") or d:IsA("WeldConstraint") or d:IsA("Constraint") then d:Destroy() end
 				end
 				WorldState.avatarLoose(part)
-				WorldState.avatarFitPart(part, target)
-				part.CFrame = target.CFrame
+				if r15 then
+					local k, anchor = WorldState.avatarPartScale(src, target)
+					WorldState.avatarScalePart(part, k)
+					scales[part.Name] = k
+					local mine, theirs = anchor and target:FindFirstChild(anchor), anchor and part:FindFirstChild(anchor)
+					if mine and theirs then
+						part.CFrame = target.CFrame * mine.CFrame * theirs.CFrame:Inverse()
+					else
+						part.CFrame = target.CFrame
+					end
+				else
+					WorldState.avatarFitPart(part, target)
+					part.CFrame = target.CFrame
+				end
 				pcall(function() part.CastShadow = target.CastShadow end)
 				local weld = Instance.new("WeldConstraint")
 				weld.Part0 = target
@@ -18113,8 +18112,17 @@ function WorldState.avatarDress(char, hum, look, rec)
 					if d:IsA("JointInstance") or d:IsA("WeldConstraint") then d:Destroy() end
 				end
 				WorldState.avatarLoose(copy)
-				if source and r15 then WorldState.avatarScaleAccessory(copy, WorldState.avatarAccessoryRatio(char, source, copy)) end
-				WorldState.avatarAttach(char, copy)
+				local handle = copy:FindFirstChild("Handle")
+				local att = handle and handle:FindFirstChildWhichIsA("Attachment")
+				local host
+				for _, part in ipairs(att and model:GetChildren() or {}) do
+					if part:IsA("BasePart") and part:FindFirstChild(att.Name) then
+						host = part
+						break
+					end
+				end
+				if host and r15 then WorldState.avatarScaleAccessory(copy, scales[host.Name] or 1) end
+				WorldState.avatarAttach(host and model or char, copy)
 				copy.Parent = model
 			end
 		end
@@ -18282,7 +18290,6 @@ function WorldState.avatarRedress(char, look)
 	if not (rec and hum) then return end
 	WorldState.avatarUnhide(rec)
 	local ok, err = pcall(WorldState.avatarDress, char, hum, look, rec)
-	if not ok then warn("[Logic] avatar: " .. tostring(err)) end
 end
 
 WorldState.avatarMoveSlots = { idle = true, walk = true, run = true, jump = true, fall = true, climb = true, swim = true, swimidle = true }
@@ -18578,6 +18585,48 @@ function WorldState.avatarShadow(char, set)
 	return true
 end
 
+function WorldState.avatarPartScale(src, target)
+	local anchor
+	for _, m in ipairs(target:GetChildren()) do
+		if m:IsA("Motor6D") and m.Part1 == target then
+			anchor = m.Name .. "RigAttachment"
+			break
+		end
+	end
+	local a1 = anchor and src:FindFirstChild(anchor)
+	local a2 = anchor and target:FindFirstChild(anchor)
+	if not (a1 and a2 and a1:IsA("Attachment") and a2:IsA("Attachment")) then anchor, a1, a2 = nil, nil, nil end
+	local best, k = 0.05, nil
+	if anchor then
+		for _, b1 in ipairs(src:GetChildren()) do
+			if b1:IsA("Attachment") and b1.Name ~= anchor and b1.Name:find("RigAttachment", 1, true) then
+				local b2 = target:FindFirstChild(b1.Name)
+				if b2 and b2:IsA("Attachment") then
+					local ds = (b1.Position - a1.Position).Magnitude
+					if ds > best then best, k = ds, (b2.Position - a2.Position).Magnitude / ds end
+				end
+			end
+		end
+	end
+	if not k then
+		local a, b = target.Size, src.Size
+		k = (b.X > 0 and b.Y > 0 and b.Z > 0) and (a.X / b.X + a.Y / b.Y + a.Z / b.Z) / 3 or 1
+	end
+	return math.clamp(k, 0.4, 2.5), anchor
+end
+
+function WorldState.avatarScalePart(part, k)
+	if math.abs(k - 1) < 0.001 then return end
+	if not part:IsA("MeshPart") then
+		local mesh = part:FindFirstChildWhichIsA("SpecialMesh")
+		if mesh and mesh.MeshType == Enum.MeshType.FileMesh then pcall(function() mesh.Scale = mesh.Scale * k end) end
+	end
+	pcall(function() part.Size = part.Size * k end)
+	for _, att in ipairs(part:GetChildren()) do
+		if att:IsA("Attachment") then pcall(function() att.Position = att.Position * k end) end
+	end
+end
+
 function WorldState.avatarFitPart(part, target)
 	if not (part:IsA("BasePart") and target:IsA("BasePart")) then return end
 	local from, to = part.Size, target.Size
@@ -18604,23 +18653,6 @@ function WorldState.avatarScaleAccessory(acc, k)
 			pcall(function() d.Position = d.Position * k end)
 		end
 	end
-end
-
-function WorldState.avatarAccessoryRatio(char, source, acc)
-	local handle = acc:FindFirstChild("Handle")
-	local att = handle and handle:FindFirstChildWhichIsA("Attachment")
-	if not (att and source) then return 1 end
-	for _, part in ipairs(char:GetChildren()) do
-		if part:IsA("BasePart") and part:FindFirstChild(att.Name) then
-			local theirs = source:FindFirstChild(part.Name)
-			if theirs and theirs:IsA("BasePart") then
-				local a, b = part.Size, theirs.Size
-				if b.X > 0 and b.Y > 0 and b.Z > 0 then return (a.X / b.X + a.Y / b.Y + a.Z / b.Z) / 3 end
-			end
-			return 1
-		end
-	end
-	return 1
 end
 
 function WorldState.avatarEmotes(hum, desc)
@@ -18725,12 +18757,10 @@ function WorldState.avatarWear(char, look)
 	end
 	WorldState.avatarUnhide(rec)
 	local ok, err = pcall(WorldState.avatarDress, char, hum, look, rec)
-	if not ok then warn("[Logic] avatar: " .. tostring(err)) end
 	pcall(WorldState.avatarEmotes, hum, look == A.look and A.desc or nil)
 	task.spawn(function()
 		if not char:FindFirstChild("Animate") then char:WaitForChild("Animate", 5) end
 		local okA, errA = pcall(WorldState.avatarAnimate, char, look)
-		if not okA then warn("[Logic] avatar animations: " .. tostring(errA)) end
 	end)
 	return true
 end
@@ -18762,10 +18792,12 @@ function WorldState.avatarCommit(label, log, focus)
 	local A = WorldState.avatar
 	table.insert(A.undo, { label = label, log = log, focus = focus })
 	while #A.undo > 50 do table.remove(A.undo, 1) end
+	task.defer(function() if WorldState.avatarRecord then WorldState.avatarRecord() end end)
 end
 
 function WorldState.avatarRewear()
 	local A = WorldState.avatar
+	task.defer(function() if WorldState.avatarRecord then WorldState.avatarRecord() end end)
 	if A.worn and A.look then
 		WorldState.avatarWear(LocalPlayer.Character, A.look)
 	else
@@ -19196,36 +19228,26 @@ function WorldState.avatarFitPreview(model)
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (hum and hum.RigType == Enum.HumanoidRigType.R15 and char:FindFirstChild("UpperTorso")) then return false end
-	local mine = {}
-	for _, m in ipairs(char:GetDescendants()) do
-		if m:IsA("Motor6D") and m.Part0 and m.Part1 and not m:FindFirstAncestor("LogicAvatar") then mine[m.Name .. "|" .. m.Part1.Name] = m end
-	end
-	local ratios = {}
+	local scales = {}
 	for _, part in ipairs(model:GetChildren()) do
-		local target = part:IsA("BasePart") and (WorldState.avatarLimbs[part.Name] or part.Name == "HumanoidRootPart") and char:FindFirstChild(part.Name)
-		if target and target:IsA("BasePart") then
-			local a, b = target.Size, part.Size
-			if b.X > 0 and b.Y > 0 and b.Z > 0 then ratios[part.Name] = (a.X / b.X + a.Y / b.Y + a.Z / b.Z) / 3 end
-			WorldState.avatarFitPart(part, target)
-			for _, att in ipairs(part:GetChildren()) do
-				local twin = att:IsA("Attachment") and target:FindFirstChild(att.Name)
-				if twin and twin:IsA("Attachment") then att.CFrame = twin.CFrame end
-			end
-		end
+		local target = part:IsA("BasePart") and WorldState.avatarLimbs[part.Name] and char:FindFirstChild(part.Name)
+		if target and target:IsA("BasePart") then scales[part] = (WorldState.avatarPartScale(part, target)) end
 	end
 	for _, j in ipairs(model:GetDescendants()) do
-		if j:IsA("Motor6D") and j.Part1 and not j:FindFirstAncestorWhichIsA("Accoutrement") then
-			local src = mine[j.Name .. "|" .. j.Part1.Name]
-			if src then j.C0, j.C1 = src.C0, src.C1 end
+		if j:IsA("Motor6D") and not j:FindFirstAncestorWhichIsA("Accoutrement") then
+			local k0, k1 = j.Part0 and scales[j.Part0], j.Part1 and scales[j.Part1]
+			if k0 then j.C0 = CFrame.new(j.C0.Position * k0) * j.C0.Rotation end
+			if k1 then j.C1 = CFrame.new(j.C1.Position * k1) * j.C1.Rotation end
 		end
 	end
+	for part, k in pairs(scales) do WorldState.avatarScalePart(part, k) end
 	for _, acc in ipairs(model:GetChildren()) do
 		local handle = acc:IsA("Accoutrement") and acc:FindFirstChild("Handle")
 		local att = handle and handle:FindFirstChildWhichIsA("Attachment")
 		if att then
-			for _, part in ipairs(model:GetChildren()) do
-				if part:IsA("BasePart") and part:FindFirstChild(att.Name) then
-					WorldState.avatarScaleAccessory(acc, ratios[part.Name] or 1)
+			for part, k in pairs(scales) do
+				if part:FindFirstChild(att.Name) then
+					WorldState.avatarScaleAccessory(acc, k)
 					break
 				end
 			end
@@ -20213,7 +20235,6 @@ do
 					item[record.property] = record.original
 				end
 			end)
-			if not ok then warn("[Larp Tool] Could not restore a UI element.") end
 		end
 
 		function session.cleanup()
@@ -20255,7 +20276,6 @@ do
 			end
 			if reported[message] then return end
 			reported[message] = true
-			warn("[Larp Tool] " .. message)
 		end
 
 		local function original(item, property)
@@ -21063,7 +21083,6 @@ do
 			W.queued = false
 			if not next(W.sessions) then return end
 			local ok, err = pcall(Alias.wearScan)
-			if not ok and Config.PlayerAliasDiagnostics then warn("[Larp Tool] Currently Wearing: " .. tostring(err)) end
 		end)
 	end
 
@@ -21559,7 +21578,6 @@ do
 			rec.fit = true
 			WorldState.avatarUnhide(rec)
 			local ok, err = pcall(WorldState.avatarDress, char, hum, look, rec)
-			if not ok then warn("[Larp Tool] avatar: " .. tostring(err)) end
 			if player == LocalPlayer and A.look ~= look then
 				A.look, A.desc, A.r6, A.worn = look, A.descOf and A.descOf[look] or A.desc, nil, true
 				A.selected = nil
@@ -21577,13 +21595,11 @@ do
 			if Alias.sessions[session.key] ~= session or not char.Parent then return end
 			if player == LocalPlayer then
 				local okA, errA = pcall(WorldState.avatarAnimate, char, look, true)
-				if not okA then warn("[Larp Tool] animations: " .. tostring(errA)) end
 			else
 				local desc = A.descOf and A.descOf[look]
 				local okSet, set = pcall(WorldState.avatarAnimSet, look, desc)
 				if okSet and Alias.sessions[session.key] == session and char.Parent then
 					local okS, errS = pcall(WorldState.avatarShadow, char, set)
-					if not okS then warn("[Larp Tool] animations: " .. tostring(errS)) end
 				end
 			end
 		end
@@ -22354,6 +22370,7 @@ WorldState.avatarSaveColors = { "HeadColor", "TorsoColor", "LeftArmColor", "Righ
 function WorldState.savedWrite()
 	local S = WorldState.savedAvatars
 	if type(writefile) ~= "function" or Auth.wipe then return end
+	WorldState.savedMirror()
 	local ok, raw = pcall(function() return game:GetService("HttpService"):JSONEncode(S.list) end)
 	if not ok then return end
 	pcall(makefolder, "Logic")
@@ -22389,6 +22406,11 @@ function WorldState.avatarSnapshot(look, desc)
 			if id then present[id] = true else untagged = true end
 		end
 	end
+	local okE, emotes = pcall(desc.GetEmotes, desc)
+	if okE and type(emotes) == "table" then data.emotes = emotes end
+	local okQ, equipped = pcall(desc.GetEquippedEmotes, desc)
+	if okQ and type(equipped) == "table" then data.equipped = equipped end
+	data.options = { emotes = Config.AvatarEmotes, animations = Config.AvatarAnimations, proportions = Config.AvatarKeepProportions }
 	local ok, list = pcall(desc.GetAccessories, desc, true)
 	for _, entry in ipairs(ok and type(list) == "table" and list or {}) do
 		if type(entry.AssetId) == "number" and (present[entry.AssetId] or untagged) then
@@ -22421,7 +22443,75 @@ function WorldState.avatarFromSnapshot(data)
 		end
 	end
 	pcall(desc.SetAccessories, desc, list, true)
+	if type(data.emotes) == "table" then pcall(desc.SetEmotes, desc, data.emotes) end
+	if type(data.equipped) == "table" then pcall(desc.SetEquippedEmotes, desc, data.equipped) end
 	return desc
+end
+
+function WorldState.avatarRecord()
+	local A = WorldState.avatar
+	local value = ""
+	if A.worn and A.look and A.desc then
+		local ok, raw = pcall(function()
+			return game:GetService("HttpService"):JSONEncode({
+				name = tostring(A.look:GetAttribute("User") or A.look.Name), desc = WorldState.avatarSnapshot(A.look, A.desc),
+			})
+		end)
+		if ok then value = raw end
+	end
+	A.recorded = value
+	Config.AvatarWorn = value
+end
+
+function WorldState.avatarRecallWorn()
+	local A = WorldState.avatar
+	local value = tostring(Config.AvatarWorn or "")
+	if value == (A.recorded or "") then return end
+	A.recorded = value
+	if value == "" then
+		if A.worn then
+			A.worn = false
+			WorldState.avatarRestore(LocalPlayer.Character)
+			WorldState.avatarView()
+			WorldState.avatarExplorer()
+		end
+		return
+	end
+	local ok, data = pcall(function() return game:GetService("HttpService"):JSONDecode(value) end)
+	if ok and type(data) == "table" and type(data.desc) == "table" then
+		WorldState.savedApply({ name = tostring(data.name or "Avatar"), user = data.name, desc = data.desc }, true, true)
+	end
+end
+
+function WorldState.savedMirror()
+	local S = WorldState.savedAvatars
+	local ok, raw = pcall(function() return game:GetService("HttpService"):JSONEncode(S.list) end)
+	if not ok then return end
+	S.mirror = raw
+	Config.AvatarSaved = raw
+end
+
+function WorldState.savedRecall()
+	local S = WorldState.savedAvatars
+	local value = tostring(Config.AvatarSaved or "")
+	if value == "" or value == S.mirror then return end
+	S.mirror = value
+	local ok, list = pcall(function() return game:GetService("HttpService"):JSONDecode(value) end)
+	if not ok or type(list) ~= "table" then return end
+	local known = {}
+	for _, e in ipairs(S.list) do known[tostring(e.id or e.name)] = true end
+	local added = false
+	for _, e in ipairs(list) do
+		if type(e) == "table" and type(e.name) == "string" and type(e.desc) == "table" and not known[tostring(e.id or e.name)] then
+			table.insert(S.list, e)
+			known[tostring(e.id or e.name)] = true
+			added = true
+		end
+	end
+	if added then
+		WorldState.savedWrite()
+		WorldState.savedRender()
+	end
 end
 
 function WorldState.savedAdd()
@@ -22442,7 +22532,10 @@ function WorldState.savedAdd()
 		name = base .. " #" .. n
 	end
 	local okId, id = pcall(Players.GetUserIdFromNameAsync, Players, user)
-	table.insert(S.list, { name = name, user = user, userId = okId and id or nil, desc = WorldState.avatarSnapshot(look, desc) })
+	table.insert(S.list, {
+		id = tostring(os.time()) .. "-" .. tostring(math.random(1000, 9999)),
+		name = name, user = user, userId = okId and id or nil, desc = WorldState.avatarSnapshot(look, desc),
+	})
 	S.selected = #S.list
 	WorldState.savedWrite()
 	WorldState.savedRender()
@@ -22450,10 +22543,19 @@ function WorldState.savedAdd()
 end
 
 function WorldState.savedLoad(index, wear)
-	local S = WorldState.savedAvatars
-	local entry = S.list[index]
-	if not entry then return end
+	local entry = WorldState.savedAvatars.list[index]
+	if entry then WorldState.savedApply(entry, wear) end
+end
+
+function WorldState.savedApply(entry, wear, quiet)
 	local A = WorldState.avatar
+	local options = type(entry.desc.options) == "table" and entry.desc.options or nil
+	if options then
+		if type(options.emotes) == "boolean" then Config.AvatarEmotes = options.emotes end
+		if type(options.animations) == "boolean" then Config.AvatarAnimations = options.animations end
+		if type(options.proportions) == "boolean" then Config.AvatarKeepProportions = options.proportions end
+		task.defer(refreshAll)
+	end
 	WorldState.avatarStatus("Loading " .. entry.name .. "...")
 	task.spawn(function()
 		local desc = WorldState.avatarFromSnapshot(entry.desc)
@@ -22462,6 +22564,8 @@ function WorldState.savedLoad(index, wear)
 			WorldState.avatarStatus("Roblox could not build " .. entry.name .. ".")
 			return
 		end
+		A.descOf = A.descOf or setmetatable({}, { __mode = "k" })
+		A.descOf[look] = desc
 		look.Name = entry.user or entry.name
 		look:SetAttribute("User", entry.user or entry.name)
 		for _, d in ipairs(look:GetDescendants()) do
@@ -22702,6 +22806,7 @@ function WorldState.savedPanel(page)
 end
 
 WorldState.savedRead()
+WorldState.savedMirror()
 
 
 function WorldState.clickTeleport()
@@ -23784,6 +23889,12 @@ do
 	createSection(p, "Saved Avatars")
 	WorldState.savedPanel(p)
 	Theme.actionRow(p, "Current Avatar", "Save", function() WorldState.savedAdd() end)
+	table.insert(p.keys, "AvatarWorn")
+	table.insert(p.keys, "AvatarSaved")
+	register(function()
+		WorldState.avatarRecallWorn()
+		WorldState.savedRecall()
+	end)
 
 	createSection(p, "Model")
 	local hint = Instance.new("TextLabel")
@@ -25124,7 +25235,6 @@ do
 
 	createSection(p, "Status")
 	alias.status = Theme.note(p, "Off", Theme.Text)
-	createToggle(p, "Log UI Paths", "PlayerAliasDiagnostics")
 	register(alias.sync)
 	alias.updateStatus()
 end
@@ -25504,7 +25614,6 @@ do
 			end end
 		end
 		refreshAll()
-		if #skipped > 0 then warn("[Logic Configs] Rejected: " .. table.concat(skipped, ", ")) end
 		report(("Loaded %d settings%s. 3D: %s / %s"):format(count, #skipped > 0 and ("; skipped " .. #skipped) or "", tostring(Config.A3DTrackKey.Name), Config.A3DMode), #skipped > 0)
 	end
 	function Theme.resetToDefault(keys)
@@ -27198,7 +27307,6 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 				H2D.hint = nil
 			end
 		else
-			warn("[AimAssist] 2D Hitbox Selection error: " .. tostring(resP))
 			H2D.clearAll()
 		end
 		refreshAll()
@@ -27385,7 +27493,6 @@ bind(RunService.RenderStepped, function(dt)
 		local okV, errV = pcall(Visuals2D.updateVisuals2D, Perf.visualDue)
 		if not okV and not Visuals2D.loopWarned then
 			Visuals2D.loopWarned = true
-			warn("[Logic Visuals] update error: " .. tostring(errV))
 		end
 	end
 	WorldState.updateWorldStep(dt)
@@ -27399,7 +27506,6 @@ bind(RunService.RenderStepped, function(dt)
 		if not okH then
 			if not H2D.warned then
 				H2D.warned = true
-				warn("[AimAssist] 2D Hitbox Selection runtime error: " .. tostring(errH))
 			end
 			H2D.clearAll()
 		end
@@ -27410,7 +27516,6 @@ bind(RunService.RenderStepped, function(dt)
 		local okHover, errHover = pcall(H2D.hoverStep, Camera)
 		if not okHover and not H2D.hoverWarned then
 			H2D.hoverWarned = true
-			warn("[Logic] Hover highlight error: " .. tostring(errHover))
 		end
 	end
 
@@ -27421,7 +27526,6 @@ bind(RunService.RenderStepped, function(dt)
 	if not aim3DOk then
 		if not A3DFrameErrorWarned then
 			A3DFrameErrorWarned = true
-			warn("[AimAssist] 3D Aim runtime error: " .. tostring(aim3DControlsCursor))
 		end
 		setA3DMarker(false)
 		A3DTrackActive = false
@@ -27510,5 +27614,5 @@ end)
 
 end
 
-xpcall(buildUI, function(err) warn("[Logic] " .. tostring(err) .. "\n" .. debug.traceback()) end)
+xpcall(buildUI, function() end)
 if not pcall(Theme.bootFinish) then pcall(Theme.windowToggle, true) end
