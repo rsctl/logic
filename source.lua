@@ -12011,12 +12011,13 @@ local function createBanner(page, text, showWhen)
 	l.TextYAlignment = Enum.TextYAlignment.Center
 	Theme.label(l, 14, Theme.Sub)
 	local bar = Instance.new("Frame")
-	bar.Size = UDim2.new(0, 2, 1, 0)
+	bar.Position = UDim2.new(0, -12, 0, -3)
+	bar.Size = UDim2.new(0, 2, 1, 6)
 	bar.BackgroundColor3 = Theme.Section
 	bar.BorderSizePixel = 0
 	bar.Parent = l
 	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft = UDim.new(0, 14)
+	pad.PaddingLeft = UDim.new(0, 12)
 	pad.PaddingRight = UDim.new(0, 6)
 	pad.PaddingTop = UDim.new(0, 3)
 	pad.PaddingBottom = UDim.new(0, 3)
