@@ -18029,9 +18029,25 @@ function WorldState.avatarRestore(char)
 	return true
 end
 
+function WorldState.avatarSet(log, inst, key, value)
+	if log then table.insert(log, { inst, key, inst[key] }) end
+	inst[key] = value
+end
+
+function WorldState.avatarCommit(label, log, focus)
+	if not log or #log == 0 then return end
+	local A = WorldState.avatar
+	table.insert(A.undo, { label = label, log = log, focus = focus })
+	while #A.undo > 50 do table.remove(A.undo, 1) end
+end
+
 function WorldState.avatarRewear()
 	local A = WorldState.avatar
-	if A.worn and A.look then WorldState.avatarWear(LocalPlayer.Character, A.look) end
+	if A.worn and A.look then
+		WorldState.avatarWear(LocalPlayer.Character, A.look)
+	else
+		WorldState.avatarRestore(LocalPlayer.Character)
+	end
 	WorldState.avatarView()
 	WorldState.avatarExplorer()
 end
@@ -18045,12 +18061,14 @@ function WorldState.avatarCopy(wear)
 	local A = WorldState.avatar
 	local current = A.look and A.look:GetAttribute("User")
 	if wear ~= false and current and tostring(current):lower() == name:lower() then
-		A.worn = true
+		local log = {}
+		WorldState.avatarSet(log, A, "worn", true)
 		if WorldState.avatarWear(LocalPlayer.Character, A.look) then
 			WorldState.avatarStatus("Wearing " .. A.look.Name .. "'s avatar.")
 		else
 			WorldState.avatarStatus("Saved. It will be applied when you spawn.")
 		end
+		WorldState.avatarCommit("Wear " .. A.look.Name, log)
 		WorldState.avatarView()
 		WorldState.avatarExplorer()
 		return
@@ -18067,17 +18085,22 @@ function WorldState.avatarCopy(wear)
 			WorldState.avatarStatus("Could not load the avatar of " .. name .. ".")
 			return
 		end
-		A.look, A.desc, A.r6, A.selected, A.undo = look, desc, nil, nil, {}
+		local log = {}
+		WorldState.avatarSet(log, A, "look", look)
+		WorldState.avatarSet(log, A, "desc", desc)
+		WorldState.avatarSet(log, A, "r6", nil)
+		WorldState.avatarSet(log, A, "worn", wear ~= false)
+		A.selected = nil
 		A.open[look] = true
+		WorldState.avatarCommit((wear ~= false and "Load " or "Preview ") .. name, log)
 		if wear ~= false then
-			A.worn = true
 			if WorldState.avatarWear(LocalPlayer.Character, look) then
 				WorldState.avatarStatus("Wearing " .. name .. "'s avatar.")
 			else
 				WorldState.avatarStatus("Saved. It will be applied when you spawn.")
 			end
 		else
-			A.worn = false
+			WorldState.avatarRestore(LocalPlayer.Character)
 			WorldState.avatarStatus("Previewing " .. name .. ". Press Load Avatar to wear it.")
 		end
 		WorldState.avatarView()
@@ -18085,40 +18108,47 @@ function WorldState.avatarCopy(wear)
 	end)
 end
 
-function WorldState.avatarEdit()
+function WorldState.avatarEdit(log)
 	local A = WorldState.avatar
 	if A.look then return A.look end
 	if not A.own then
 		A.own, A.ownDesc = WorldState.avatarFetch(LocalPlayer.UserId, LocalPlayer.Name)
 	end
 	if A.own then
-		A.look, A.desc, A.r6, A.worn = A.own, A.ownDesc, A.ownR6, true
-		A.own, A.ownDesc, A.ownR6 = nil, nil, nil
-		A.open[A.look] = true
+		local own, ownDesc, ownR6 = A.own, A.ownDesc, A.ownR6
+		WorldState.avatarSet(log, A, "look", own)
+		WorldState.avatarSet(log, A, "desc", ownDesc)
+		WorldState.avatarSet(log, A, "r6", ownR6)
+		WorldState.avatarSet(log, A, "worn", true)
+		WorldState.avatarSet(log, A, "own", nil)
+		WorldState.avatarSet(log, A, "ownDesc", nil)
+		WorldState.avatarSet(log, A, "ownR6", nil)
+		A.open[own] = true
 	end
 	return A.look
 end
 
-function WorldState.avatarFit(look, part)
+function WorldState.avatarFit(look, part, log)
+	local set = WorldState.avatarSet
 	local old = look:FindFirstChild(part.Name)
 	if old and old:IsA("BasePart") then
 		for _, d in ipairs(old:GetChildren()) do
 			if d:IsA("JointInstance") and not part:FindFirstChild(d.Name) then
-				d.Parent = part
-				if d.Part1 == old then d.Part1 = part end
-				if d.Part0 == old then d.Part0 = part end
+				set(log, d, "Parent", part)
+				if d.Part1 == old then set(log, d, "Part1", part) end
+				if d.Part0 == old then set(log, d, "Part0", part) end
 			end
 		end
 		for _, d in ipairs(look:GetDescendants()) do
 			if d:IsA("JointInstance") and not d:IsDescendantOf(old) then
-				if d.Part0 == old then d.Part0 = part end
-				if d.Part1 == old then d.Part1 = part end
+				if d.Part0 == old then set(log, d, "Part0", part) end
+				if d.Part1 == old then set(log, d, "Part1", part) end
 			end
 		end
 		part.CFrame = old.CFrame
-		old:Destroy()
+		set(log, old, "Parent", nil)
 	end
-	part.Parent = look
+	set(log, part, "Parent", look)
 	for _, att in ipairs(part:GetChildren()) do
 		if att:IsA("Attachment") and att.Name:find("RigAttachment", 1, true) then
 			for _, other in ipairs(look:GetChildren()) do
@@ -18135,42 +18165,46 @@ end
 function WorldState.avatarPut(id)
 	WorldState.avatarStatus("Loading item " .. id .. "...")
 	task.spawn(function()
+		local set = WorldState.avatarSet
+		local log = {}
 		local objects = WorldState.loadAsset(id)
-		local look = WorldState.avatarEdit()
+		local look = WorldState.avatarEdit(log)
 		if not objects or not look then
 			WorldState.avatarStatus("Item " .. id .. " could not be loaded.")
 			return
 		end
 		local added = 0
+		local first
 		local function take(inst)
 			inst = inst:Clone()
 			inst:SetAttribute("AssetId", tonumber(id))
+			first = first or inst
 			return WorldState.avatarScrub(inst)
 		end
 		local function walk(obj)
 			if obj:IsA("Accoutrement") then
-				take(obj).Parent = look
+				set(log, take(obj), "Parent", look)
 				added += 1
 			elseif obj:IsA("Clothing") or obj:IsA("ShirtGraphic") then
 				local old = look:FindFirstChildOfClass(obj.ClassName)
-				if old then old:Destroy() end
-				take(obj).Parent = look
+				if old then set(log, old, "Parent", nil) end
+				set(log, take(obj), "Parent", look)
 				added += 1
 			elseif obj:IsA("Decal") and obj.Name:lower() == "face" then
 				local head = look:FindFirstChild("Head")
 				if head then
 					local old = WorldState.avatarFace(look)
-					if old then old:Destroy() end
+					if old then set(log, old, "Parent", nil) end
 					local f = take(obj)
 					f.Name = "face"
 					f.Face = Enum.NormalId.Front
-					f.Parent = head
+					set(log, f, "Parent", head)
 					added += 1
 				end
 			elseif obj:IsA("Folder") and obj.Name == "R15ArtistIntent" then
 				for _, part in ipairs(obj:GetChildren()) do
 					if part:IsA("BasePart") and WorldState.avatarLimbs[part.Name] then
-						WorldState.avatarFit(look, take(part))
+						WorldState.avatarFit(look, take(part), log)
 						added += 1
 					end
 				end
@@ -18187,7 +18221,7 @@ function WorldState.avatarPut(id)
 				if folder then
 					for _, part in ipairs(folder:GetChildren()) do
 						if part:IsA("BasePart") and WorldState.avatarLimbs[part.Name] then
-							WorldState.avatarFit(look, take(part))
+							WorldState.avatarFit(look, take(part), log)
 							added += 1
 						end
 					end
@@ -18195,9 +18229,11 @@ function WorldState.avatarPut(id)
 			end
 		end
 		if added == 0 then
+			WorldState.avatarCommit("Edit avatar", log)
 			WorldState.avatarStatus("Item " .. id .. " is not something you can wear.")
 			return
 		end
+		WorldState.avatarCommit("Add item " .. id, log, first)
 		WorldState.avatarRewear()
 		WorldState.avatarStatus("Added item " .. id .. ".")
 	end)
@@ -18224,8 +18260,10 @@ function WorldState.avatarPreset(key)
 	WorldState.avatarStatus("Applying " .. P.name .. "...")
 	task.spawn(function()
 		local A = WorldState.avatar
-		local look = WorldState.avatarEdit()
+		local log = {}
+		local look = WorldState.avatarEdit(log)
 		if not look or not A.desc then
+			WorldState.avatarCommit("Edit avatar", log)
 			WorldState.avatarStatus("Load an avatar first; this one has no description to change.")
 			return
 		end
@@ -18233,10 +18271,12 @@ function WorldState.avatarPreset(key)
 		desc[P.field] = P.id
 		local temp = WorldState.avatarBuild(desc, "R15")
 		if not temp then
+			WorldState.avatarCommit("Edit avatar", log)
 			WorldState.avatarStatus("Roblox could not build " .. P.name .. ".")
 			return
 		end
 		local tempBase, lookBase = temp:FindFirstChild(P.base), look:FindFirstChild(P.base)
+		local first
 		for _, name in ipairs(P.parts) do
 			local src = temp:FindFirstChild(name)
 			if src and src:IsA("BasePart") then
@@ -18249,13 +18289,15 @@ function WorldState.avatarPreset(key)
 						if match and match:IsA("BasePart") then j.Part0 = match end
 					end
 				end
-				WorldState.avatarFit(look, copy)
+				WorldState.avatarFit(look, copy, log)
 				if tempBase and lookBase then copy.CFrame = lookBase.CFrame * tempBase.CFrame:ToObjectSpace(src.CFrame) end
+				first = first or copy
 			end
 		end
 		temp:Destroy()
-		A.desc = desc
-		A.r6 = nil
+		WorldState.avatarSet(log, A, "desc", desc)
+		WorldState.avatarSet(log, A, "r6", nil)
+		WorldState.avatarCommit(P.name, log, first)
 		WorldState.avatarRewear()
 		WorldState.avatarStatus("Applied " .. P.name .. ".")
 	end)
@@ -18263,9 +18305,15 @@ end
 
 function WorldState.avatarReset()
 	local A = WorldState.avatar
-	A.look, A.desc, A.r6, A.worn, A.selected, A.undo = nil, nil, nil, false, nil, {}
+	local log = {}
+	WorldState.avatarSet(log, A, "look", nil)
+	WorldState.avatarSet(log, A, "desc", nil)
+	WorldState.avatarSet(log, A, "r6", nil)
+	WorldState.avatarSet(log, A, "worn", false)
+	A.selected = nil
+	WorldState.avatarCommit("Reset To My Avatar", log)
 	if WorldState.avatarRestore(LocalPlayer.Character) then
-		WorldState.avatarStatus("Your own avatar is back.")
+		WorldState.avatarStatus("Your own avatar is back. Ctrl+Z brings the loaded one back.")
 	else
 		WorldState.avatarStatus("You are already wearing your own avatar.")
 	end
@@ -18284,39 +18332,40 @@ function WorldState.avatarDelete(inst)
 		WorldState.avatarStatus(inst.Name .. " is needed by the avatar and can't be removed.")
 		return
 	end
-	if not A.look then WorldState.avatarEdit() end
+	local log = {}
+	if not A.look then WorldState.avatarEdit(log) end
 	local name = inst.Name
-	table.insert(A.undo, { inst = inst, parent = inst.Parent, look = A.look })
-	inst.Parent = nil
+	WorldState.avatarSet(log, inst, "Parent", nil)
+	WorldState.avatarCommit("Remove " .. name, log, inst)
 	A.selected = nil
 	WorldState.avatarRewear()
-	WorldState.avatarStatus("Removed " .. name .. ". Press Ctrl+Z or right-click > Undo Remove to bring it back.")
+	WorldState.avatarStatus("Removed " .. name .. ". Ctrl+Z or right-click > Undo Action brings it back.")
 end
 
 function WorldState.avatarUndo()
 	local A = WorldState.avatar
-	local entry
-	while #A.undo > 0 do
-		entry = table.remove(A.undo)
-		if entry.look == A.look and entry.parent and (entry.parent == A.look or entry.parent:IsDescendantOf(A.look)) then break end
-		entry = nil
-	end
+	local entry = table.remove(A.undo)
 	if not entry then
 		WorldState.avatarStatus("Nothing to undo.")
 		return
 	end
-	entry.inst.Parent = entry.parent
-	A.selected = entry.inst
+	for i = #entry.log, 1, -1 do
+		local e = entry.log[i]
+		pcall(function() e[1][e[2]] = e[3] end)
+	end
+	A.selected = nil
+	if A.look then A.open[A.look] = true end
 	WorldState.avatarRewear()
-	WorldState.avatarReveal(entry.inst)
-	WorldState.avatarStatus("Restored " .. entry.inst.Name .. ".")
+	local focus = entry.focus
+	if focus and focus.Parent and (A.look and focus:IsDescendantOf(A.look)) then WorldState.avatarSelect(focus, true) end
+	WorldState.avatarStatus("Undid: " .. entry.label .. "." .. (#A.undo > 0 and ("  Next: " .. A.undo[#A.undo].label) or ""))
 end
 
 function WorldState.avatarMenu(inst)
 	local specs = {}
 	local A = WorldState.avatar
 	if #A.undo > 0 then
-		table.insert(specs, { "Undo Remove", function()
+		table.insert(specs, { "Undo Action", function()
 			Theme.closeContextMenu()
 			WorldState.avatarUndo()
 		end })
@@ -20637,7 +20686,7 @@ do
 		end
 	end)
 	WorldState.avatarExplorer()
-	createButton(p, "Undo Remove", Theme.Elem, function() WorldState.avatarUndo() end)
+	createButton(p, "Undo Action", Theme.Elem, function() WorldState.avatarUndo() end)
 
 	createSection(p, "Add Item")
 	createTextBox(p, "Asset ID", "AvatarAssetId")
