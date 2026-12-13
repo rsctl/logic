@@ -251,6 +251,14 @@ local Config = {
 	A3DPredictionY = 1.00,
 	A3DPredictionPing = false,
 	A3DPredictionScale = 1.00,
+	A3DPredMyPing = true,
+	A3DPredServer = true,
+	A3DPredAccel = true,
+	A3DPredLocal = false,
+	A3DPredLocalScale = 1.00,
+	A3DPredDistance = false,
+	A3DPredBulletSpeed = 0,
+	A3DPredWindow = 0.20,
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
 	A3DLimitHold = 0,
@@ -297,6 +305,14 @@ local Config = {
 	A3DFlickRoundOutput = true,
 	A3DShotEnabled = false,
 	A3DShotKey = Enum.KeyCode.Unknown,
+	A3DSpinEnabled = false,
+	A3DSpinActivation = "Keybind",
+	A3DSpinKey = Enum.KeyCode.Unknown,
+	A3DSpinDirection = "Right",
+	A3DSpinDuration = 0.35,
+	A3DSpinMouseSpeed = 2500,
+	A3DSpinCooldown = 0.5,
+	A3DSpinOnlyAiming = true,
 	A3DShotConfirm = true,
 	A3DShotLatency = 0,
 	A3DShotTimeout = 2,
@@ -631,7 +647,7 @@ local PickJob = nil
 local Connections = {}
 
 local Flick3DState = {
-	flick3DPending = false, flick3DStarted = 0, flick3DTarget = nil,
+	flick3DPending = false, flick3DStarted = 0, flick3DTarget = nil, injected = {},
 }
 
 Flick3DState.solara = { syntheticUntil = 0, warned = false, held = false,
@@ -706,6 +722,11 @@ local function moveCursor(dx, dy)
 		local ok, err = pcall(f, dx, dy)
 		if not ok and not warnedMove then
 			warnedMove = true
+		end
+		if ok and dx ~= 0 then
+			local log = Flick3DState.injected
+			log[#log + 1] = { clock(), dx }
+			if #log > 48 then table.remove(log, 1) end
 		end
 		return ok
 	elseif not warnedMove then
@@ -9225,6 +9246,103 @@ function A3DGroup.currentPing(now)
 	return G.pingValue
 end
 
+function A3DGroup.serverDelay(now)
+	local G = A3DGroup
+	if G.serverNext and now < G.serverNext then return G.serverValue or 0 end
+	G.serverNext = now + 0.5
+	local ok, value = pcall(function()
+		return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	local extra = 0
+	if ok and type(value) == "number" and value > 0 and value < 3000 then
+		extra = math.clamp(value / 1000 - (G.pingValue or 0), 0, 0.2) * 0.5
+	end
+	G.serverValue = (G.serverValue or extra) + (extra - (G.serverValue or extra)) * 0.5
+	return G.serverValue
+end
+
+A3DGroup.spin = { active = false, next = 0, flick = {}, done = 0, carry = 0 }
+
+function A3DGroup.spinReady()
+	if not (Config.A3DMaster and Config.A3DSpinEnabled) then return false end
+	if UserInputService:GetFocusedTextBox() then return false end
+	if Config.A3DSpinOnlyAiming ~= false then
+		local ok, active = pcall(isA3DTrackingActive)
+		if not (ok and active) then return false end
+	end
+	return true
+end
+
+function A3DGroup.spinStart(dir)
+	local S = A3DGroup.spin
+	local now = clock()
+	if S.active or now < S.next or not A3DGroup.spinReady() then return false end
+	S.active, S.start, S.done, S.carry = true, now, 0, 0
+	S.dir = dir < 0 and -1 or 1
+	S.duration = math.clamp(Config.A3DSpinDuration or 0.35, 0.1, 2)
+	return true
+end
+
+function A3DGroup.spinStop()
+	local S = A3DGroup.spin
+	if not S.active then return end
+	S.active = false
+	S.next = clock() + math.clamp(Config.A3DSpinCooldown or 0.5, 0.1, 5)
+	table.clear(S.flick)
+end
+
+function A3DGroup.spinStep()
+	local S = A3DGroup.spin
+	if not S.active then return end
+	if not (Config.A3DMaster and Config.A3DSpinEnabled) then
+		A3DGroup.spinStop()
+		return
+	end
+	local now = clock()
+	local f = math.clamp((now - S.start) / S.duration, 0, 1)
+	local eased = f < 0.5 and 2 * f * f or 1 - (2 - 2 * f) ^ 2 / 2
+	local goal = math.pi * 2 * eased
+	local delta = goal - S.done
+	S.done = goal
+	if Config.A3DTrackingMethod == "Camera" then
+		local camera = workspace.CurrentCamera
+		if camera and delta ~= 0 then
+			local cf = camera.CFrame
+			camera.CFrame = CFrame.new(cf.Position) * CFrame.fromAxisAngle(Vector3.yAxis, -delta * S.dir) * cf.Rotation
+		end
+	else
+		local okSens, sens = pcall(function() return UserSettings():GetService("UserGameSettings").MouseSensitivity end)
+		if not (okSens and type(sens) == "number" and sens > 0) then sens = 1 end
+		local px = delta / (math.rad(0.5) * sens) + S.carry
+		local whole = px >= 0 and math.floor(px + 0.5) or math.ceil(px - 0.5)
+		S.carry = px - whole
+		if whole ~= 0 then moveCursor(whole * S.dir, 0) end
+	end
+	if f >= 1 then A3DGroup.spinStop() end
+end
+
+function A3DGroup.spinMouse(dx)
+	local S = A3DGroup.spin
+	if S.active or not (Config.A3DSpinEnabled and Config.A3DSpinActivation == "Mouse X") then return end
+	local now = clock()
+	if now < S.next then return end
+	local F = S.flick
+	F[#F + 1] = { now, dx }
+	while #F > 0 and now - F[1][1] > 0.06 do table.remove(F, 1) end
+	local sum = 0
+	for _, e in ipairs(F) do sum += e[2] end
+	local injected = 0
+	for _, e in ipairs(Flick3DState.injected) do
+		if now - e[1] <= 0.12 then injected += e[2] end
+	end
+	if injected ~= 0 and (injected > 0) == (sum > 0) then
+		sum = sum > 0 and math.max(0, sum - injected) or math.min(0, sum - injected)
+	end
+	if math.abs(sum) / 0.06 >= math.max(200, Config.A3DSpinMouseSpeed or 2500) then
+		if A3DGroup.spinStart(sum) then table.clear(F) end
+	end
+end
+
 function A3DGroup.predictionDivisors()
 	local xDiv = math.max(0.01, Config.A3DPredictionX or 1)
 	local yDiv = math.max(0.01, Config.A3DPredictionY or 1)
@@ -9312,7 +9430,15 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		hist[n + 1] = { t = now, p = position }
 		n += 1
 	end
-	while n > 3 and now - hist[1].t > 0.2 do
+	if not st.changePos or (position - st.changePos).Magnitude > 1e-3 then
+		if st.changeAt and now > st.changeAt then
+			local gap = math.min(now - st.changeAt, 0.25)
+			st.interval = st.interval and (st.interval + (gap - st.interval) * 0.2) or gap
+		end
+		st.changePos, st.changeAt = position, now
+	end
+	local window = math.clamp(Config.A3DPredWindow or 0.2, 0.08, 0.5)
+	while n > 3 and now - hist[1].t > window do
 		table.remove(hist, 1)
 		n -= 1
 	end
@@ -9362,16 +9488,45 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local ping = G.currentPing(now)
 	local frame = Flick3DState.frameDt or 1 / 60
 	st.frame += (frame - st.frame) * (1 - math.exp(-math.max(dt, 0) * 12))
+	local flat = Vector3.new(velocity.X, 0, velocity.Z)
+	if st.vel and dt > 1e-3 then
+		local raw = (flat - st.vel) / dt
+		if raw.Magnitude > 250 then raw = raw.Unit * 250 end
+		st.acc = (st.acc or Vector3.zero):Lerp(raw, 1 - math.exp(-dt * 8))
+	end
+	st.vel = flat
 	local scale = math.clamp(Config.A3DPredictionScale or 1, 0, 3)
-	local horizon = math.clamp((base or 0) + ping * 0.5 + 0.04 + st.frame * 0.5, 0, 0.3) * scale
+	local server = 0
+	if Config.A3DPredServer ~= false then
+		server = G.serverDelay(now) + math.min(st.interval or st.frame, 0.2) * 0.5
+	end
+	local travel = 0
+	local speed = Config.A3DPredBulletSpeed or 0
+	if Config.A3DPredDistance and speed > 0 then travel = math.min(distance / speed, 1.5) end
+	local own = Config.A3DPredMyPing ~= false and ping * 0.5 or 0
+	local horizon = math.clamp((base or 0) + own + server + 0.04 + st.frame * 0.5 + travel, 0, 0.3 + travel) * scale
 	local confidence = math.clamp(quality / (1 + G.pingJitter * 5), 0, 1)
 	local goal = Vector3.zero
 	local t = 0
-	if planar >= 0.5 or airborne then
-		t = math.min(horizon * (0.5 + 0.5 * confidence), math.clamp(distance * 0.18, 0.5, 8) / math.max(planar, 0.01))
+	if planar >= 0.5 or airborne or (Config.A3DPredAccel ~= false and st.acc and st.acc.Magnitude > 4) then
+		local cap = math.clamp(distance * 0.18, 0.5, 8) + planar * travel
+		t = math.min(horizon * (0.5 + 0.5 * confidence), cap / math.max(planar, 0.01))
 		local y = 0
 		if airborne then y = math.clamp(velocity.Y * t - 0.5 * workspace.Gravity * t * t, -6, 6) end
 		goal = Vector3.new(velocity.X * t, y, velocity.Z * t)
+		if Config.A3DPredAccel ~= false and st.acc then
+			local bend = st.acc * (0.5 * t * t * confidence)
+			if bend.Magnitude > 4 then bend = bend.Unit * 4 end
+			goal += bend
+		end
+	end
+	if Config.A3DPredLocal then
+		local char = LocalPlayer.Character
+		local mine = char and char:FindFirstChild("HumanoidRootPart")
+		local move = mine and mine.AssemblyLinearVelocity
+		if move and move.Magnitude < 300 then
+			goal -= move * (st.frame * 1.5 * math.clamp(Config.A3DPredLocalScale or 1, 0, 3))
+		end
 	end
 	local offset = st.offset
 	local reverse = goal:Dot(offset) < 0
@@ -9379,7 +9534,8 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	offset = offset:Lerp(goal, alpha)
 	st.offset = offset
 	info.lead, info.speed, info.distance, info.time = t, planar, distance, now
-	info.confidence = confidence
+	info.confidence, info.server, info.travel = confidence, server, travel
+	info.accel = st.acc and st.acc.Magnitude or 0
 	return offset
 end
 
@@ -11713,8 +11869,8 @@ Theme.help = {
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
 	AvatarAnimations = "Use the replacement R15 movement pack on the visual copy. Game animations, death and ragdoll take priority. Shared with Larp Tool.",
-	AvatarKeepProportions = "Match the original in-game body and joint positions, including mixed R15 packages. Turn off to use the loaded proportions.",
-	PlayerAliasKeepProportions = "On: the loaded avatar takes the body proportions of the player you replace, so it lines up with their character. Off: it keeps the proportions of the user you loaded.",
+	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Turn off to use the loaded user's own scales.",
+	PlayerAliasKeepProportions = "On: the loaded avatar is rebuilt with the body scales of the player you replace, the way Roblox scales avatars, with no stretching. Off: it keeps the scales of the user you loaded.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
 	WWaypointTween = "Move smoothly to the selected waypoint. Turn off for instant travel.",
@@ -11825,6 +11981,22 @@ Theme.help = {
 	A3DPredictionY = "Divide the manual vertical prediction by this value. Raise it to reduce overshoot on jumps.",
 	A3DPredictionPing = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It ignores small jitter, follows direction changes quickly and only leads vertically while the target is in the air.",
 	A3DPredictionScale = "Multiplies the automatic lead. Lower it if you aim ahead of targets in this game, raise it if you stay behind them. 1 is the default estimate.",
+	A3DPredMyPing = "Adds your own network delay to the lead, so the aim covers the time your input needs to reach the server.",
+	A3DPredServer = "Adds the server processing time and how often the target's position is replicated to you, so it leads by how old the target's position really is.",
+	A3DPredAccel = "Uses how fast the target speeds up, slows down or turns, not only its current speed, so the lead bends with strafes and stops.",
+	A3DPredWindow = "How much recent target movement is used to measure its speed. Short reacts faster to direction changes; long is steadier.",
+	A3DPredLocal = "Compensates your own movement, so walking or strafing while you aim doesn't drag the aim behind the target.",
+	A3DPredLocalScale = "How much of your own movement is compensated. 1 is the default estimate.",
+	A3DPredDistance = "Adds the time a projectile needs to reach the target at its current distance. Leave off for instant (hitscan) weapons.",
+	A3DPredBulletSpeed = "Projectile speed of your weapon in studs per second. 0 means instant (hitscan) and adds no travel time.",
+	A3DSpinEnabled = "Does a full 360 turn while you aim, then the aim picks the target back up. Uses the same Tracking Method as the aim (Camera or Mouse Move).",
+	A3DSpinActivation = "Keybind: press the Spin Key. Mouse X: flick your mouse sideways fast enough and it spins in that direction.",
+	A3DSpinKey = "The key or mouse button that starts a 360 spin.",
+	A3DSpinDirection = "Which way the keybind spin turns.",
+	A3DSpinMouseSpeed = "How fast you have to move the mouse sideways (pixels per second) to start a spin. Raise it if it spins by accident.",
+	A3DSpinDuration = "How long one full turn takes. It speeds up and slows down smoothly.",
+	A3DSpinCooldown = "Minimum time between two spins.",
+	A3DSpinOnlyAiming = "Only spins while the Aim Assist is active. Turn off to spin at any time.",
 	A3DShotEnabled = "Press once for a single move and click. Flick Shot uses its own timing and smoothing without replacing normal tracking.",
 	A3DFlickAnyPart = "Click as soon as any visible part of the target is reached. Turn off to wait for the chosen aim point.",
 	A3DShotFinishRadius = "Set the allowed distance from the aim point in pixels. A tighter radius may delay the click.",
@@ -13274,8 +13446,8 @@ local MouseBindNames = {
 	[Enum.UserInputType.MouseButton3] = "Middle Click",
 }
 
-Theme.keySide = { ToggleKey = "2D", HitboxKey = "2D", A3DTrackKey = "3D", A3DKey = "3D", A3DShotKey = "3D" }
-Theme.keyNames = { ToggleKey = "2D Aim Assist", HitboxKey = "2D Select Key", A3DTrackKey = "3D Aim Assist", A3DKey = "3D Select Key", A3DShotKey = "3D Flick Shot" }
+Theme.keySide = { ToggleKey = "2D", HitboxKey = "2D", A3DTrackKey = "3D", A3DKey = "3D", A3DShotKey = "3D", A3DSpinKey = "3D" }
+Theme.keyNames = { ToggleKey = "2D Aim Assist", HitboxKey = "2D Select Key", A3DTrackKey = "3D Aim Assist", A3DKey = "3D Select Key", A3DShotKey = "3D Flick Shot", A3DSpinKey = "3D 360 Spin" }
 function Theme.keyConflict(key, value)
 	local side = Theme.keySide[key]
 	if not side or value == nil or value == Enum.KeyCode.Unknown then return nil end
@@ -18178,6 +18350,128 @@ function WorldState.avatarDress(char, hum, look, rec)
 	end)
 end
 
+WorldState.avatarScaleFields = {
+	{ "HeightScale", "BodyHeightScale" }, { "WidthScale", "BodyWidthScale" }, { "DepthScale", "BodyDepthScale" },
+	{ "HeadScale", "HeadScale" }, { "BodyTypeScale", "BodyTypeScale" }, { "ProportionScale", "BodyProportionScale" },
+}
+
+function WorldState.avatarScalesOf(hum)
+	local out, found = {}, false
+	for _, pair in ipairs(WorldState.avatarScaleFields) do
+		local value = hum:FindFirstChild(pair[2])
+		if value and value:IsA("NumberValue") then
+			out[pair[1]] = value.Value
+			found = true
+		end
+	end
+	if not found then
+		local desc = hum:FindFirstChildOfClass("HumanoidDescription")
+		if not desc then
+			local ok, applied = pcall(hum.GetAppliedDescription, hum)
+			desc = ok and applied or nil
+		end
+		for _, pair in ipairs(WorldState.avatarScaleFields) do
+			local ok, value = pcall(function() return desc and desc[pair[1]] end)
+			if ok and type(value) == "number" then
+				out[pair[1]] = value
+				found = true
+			end
+		end
+	end
+	return found and out or nil
+end
+
+function WorldState.avatarDonor(look, hum)
+	local A = WorldState.avatar
+	local desc = (look == A.look and A.desc) or (A.descOf and A.descOf[look])
+	local scales = desc and hum and WorldState.avatarScalesOf(hum)
+	if not scales then return nil end
+	local key, bodies = {}, {}
+	for _, pair in ipairs(WorldState.avatarScaleFields) do key[#key + 1] = string.format("%.3f", scales[pair[1]] or -1) end
+	for _, part in ipairs(look:GetChildren()) do
+		local field = part:IsA("BasePart") and WorldState.avatarDescPart[part.Name]
+		local id = field and part:GetAttribute("AssetId")
+		if type(id) == "number" and id ~= 0 then bodies[field] = id end
+	end
+	for _, field in ipairs({ "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }) do key[#key + 1] = tostring(bodies[field] or 0) end
+	key = table.concat(key, ",")
+	local same = true
+	for _, pair in ipairs(WorldState.avatarScaleFields) do
+		local ok, value = pcall(function() return desc[pair[1]] end)
+		if ok and type(value) == "number" and scales[pair[1]] and math.abs(value - scales[pair[1]]) > 0.0005 then same = false end
+	end
+	if same then return nil end
+	A.donors = A.donors or setmetatable({}, { __mode = "k" })
+	local cache = A.donors[desc]
+	if cache and cache.key == key then return cache.model end
+	local copy = desc:Clone()
+	for field, value in pairs(scales) do pcall(function() copy[field] = value end) end
+	for field, id in pairs(bodies) do pcall(function() copy[field] = id end) end
+	local model = WorldState.avatarBuild(copy, "R15")
+	if not model then return nil end
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("BaseScript") then pcall(function() d.Disabled = true end) end
+	end
+	pcall(WorldState.avatarTag, model, copy)
+	A.donors[desc] = { key = key, model = model }
+	return model
+end
+
+function WorldState.avatarAdopt(model, donor)
+	local function copyAttachments(from, to)
+		for _, att in ipairs(to:GetChildren()) do
+			local twin = att:IsA("Attachment") and from:FindFirstChild(att.Name)
+			if twin and twin:IsA("Attachment") then att.CFrame = twin.CFrame end
+		end
+	end
+	local function copyMesh(from, to)
+		local a, b = from:FindFirstChildWhichIsA("SpecialMesh"), to:FindFirstChildWhichIsA("SpecialMesh")
+		if a and b then
+			b.Scale = a.Scale
+			b.Offset = a.Offset
+		end
+	end
+	for _, part in ipairs(model:GetChildren()) do
+		local twin = part:IsA("BasePart") and (WorldState.avatarLimbs[part.Name] or part.Name == "HumanoidRootPart") and donor:FindFirstChild(part.Name)
+		if twin and twin:IsA("BasePart") and part:IsA("MeshPart") and twin:IsA("MeshPart") then
+			local ok, same = pcall(function() return part.MeshId == twin.MeshId end)
+			if ok and not same then twin = nil end
+		end
+		if twin and twin:IsA("BasePart") then
+			pcall(function() part.Size = twin.Size end)
+			copyAttachments(twin, part)
+			copyMesh(twin, part)
+		end
+	end
+	for _, acc in ipairs(model:GetChildren()) do
+		if acc:IsA("Accoutrement") then
+			local id = acc:GetAttribute("AssetId")
+			local twin
+			for _, other in ipairs(donor:GetChildren()) do
+				if other:IsA("Accoutrement") and ((id ~= nil and other:GetAttribute("AssetId") == id) or (id == nil and other.Name == acc.Name)) then
+					twin = other
+					break
+				end
+			end
+			local mine, theirs = acc:FindFirstChild("Handle"), twin and twin:FindFirstChild("Handle")
+			if mine and theirs and mine:IsA("BasePart") and theirs:IsA("BasePart") then
+				pcall(function() mine.Size = theirs.Size end)
+				copyAttachments(theirs, mine)
+				copyMesh(theirs, mine)
+			end
+		end
+	end
+	for _, j in ipairs(model:GetDescendants()) do
+		if j:IsA("Motor6D") and j.Part0 and j.Part1 and not j:FindFirstAncestorWhichIsA("Accoutrement") then
+			local name = j.Name .. "RigAttachment"
+			local a0, a1 = j.Part0:FindFirstChild(name), j.Part1:FindFirstChild(name)
+			if a0 and a1 and a0:IsA("Attachment") and a1:IsA("Attachment") then j.C0, j.C1 = a0.CFrame, a1.CFrame end
+		end
+	end
+	local h1, h2 = model:FindFirstChildOfClass("Humanoid"), donor:FindFirstChildOfClass("Humanoid")
+	if h1 and h2 then pcall(function() h1.HipHeight = h2.HipHeight end) end
+end
+
 function WorldState.avatarDressRig(char, hum, source, look, rec)
 	local root = char:FindFirstChild("HumanoidRootPart")
 	if not (root and root:IsA("BasePart")) then return false end
@@ -18188,6 +18482,17 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 		if copy then copy:Destroy() end
 		return false
 	end
+	local keep
+	if rec.owner then keep = Config.PlayerAliasKeepProportions ~= false else keep = Config.AvatarKeepProportions ~= false end
+	local donor
+	if keep then
+		local okDonor, built = pcall(WorldState.avatarDonor, look, hum)
+		if okDonor then donor = built end
+		if WorldState.avatar.applied[char] ~= rec or not char.Parent then
+			copy:Destroy()
+			return true
+		end
+	end
 	rec.model = copy
 	copy.Name = "LogicAvatar"
 	WorldState.avatarLoose(copy)
@@ -18197,8 +18502,8 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	copyHum.RequiresNeck = false
 	copyHum.BreakJointsOnDeath = false
 	copyHum.AutomaticScalingEnabled = false
-	local fit
-	if rec.owner then fit = Config.PlayerAliasKeepProportions ~= false else fit = Config.AvatarKeepProportions ~= false end
+	if donor then WorldState.avatarAdopt(copy, donor) end
+	local fit = false
 	local links = WorldState.avatarLayout(copy, char, fit)
 	if not links then
 		rec.model = nil
@@ -19446,11 +19751,15 @@ function WorldState.avatarSolve(model)
 	end
 end
 
-function WorldState.avatarFitPreview(model)
+function WorldState.avatarFitPreview(model, look)
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (hum and hum.RigType == Enum.HumanoidRigType.R15 and char:FindFirstChild("UpperTorso")) then return false end
-	return WorldState.avatarLayout(model, char, Config.AvatarKeepProportions ~= false) ~= nil
+	if Config.AvatarKeepProportions == false then return false end
+	local donor = WorldState.avatarDonor(look, hum)
+	if not donor then return false end
+	WorldState.avatarAdopt(model, donor)
+	return true
 end
 
 function WorldState.avatarPreviewStop()
@@ -19576,7 +19885,7 @@ function WorldState.avatarRig(look, rig)
 	end
 	WorldState.avatarScrub(model)
 	if rig ~= "R6" and model:FindFirstChild("UpperTorso") then
-		pcall(WorldState.avatarFitPreview, model)
+		pcall(WorldState.avatarFitPreview, model, look)
 	end
 	pcall(WorldState.avatarSolve, model)
 	for _, d in ipairs(model:GetDescendants()) do
@@ -21540,6 +21849,8 @@ do
 		friend = { "rbxasset://textures/ui/PlayerList/FriendIcon@3x.png", "rbxasset://textures/ui/PlayerList/FriendIcon.png", "rbxasset://textures/ui/icon_friends_16.png" },
 		shedletsky = { "rbxassetid://105897927" },
 	}
+	Alias.badgeGlyphs = { premium = "premium", developer = "hammer-code", friend = "two-people" }
+	Alias.badgeFont = "rbxasset://LuaPackages/Packages/_Index/BuilderIcons/BuilderIcons/BuilderIcons.json"
 	Alias.badgeKinds = { { "premium", "Premium" }, { "developer", "Developer" }, { "friend", "Friend" }, { "shedletsky", "Shedletsky" } }
 
 	function Alias.badgeImage(kind)
@@ -21599,7 +21910,18 @@ do
 		local mark = session.badges[label]
 		if mark and mark.Parent == label then return end
 		local image = session.badgeImage
-		if image then
+		local glyph = Alias.badgeGlyphs[session.badge or ""]
+		local okFont, face = false, nil
+		if glyph then okFont, face = pcall(function() return Font.new(Alias.badgeFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal) end) end
+		if glyph and okFont and face then
+			mark = Instance.new("TextLabel")
+			mark.FontFace = face
+			mark.Text = glyph
+			mark.TextScaled = true
+			mark.RichText = false
+			mark.TextColor3 = label.TextColor3
+			mark.TextTransparency = label.TextTransparency
+		elseif image then
 			mark = Instance.new("ImageLabel")
 			mark.Image = image
 			mark.ScaleType = Enum.ScaleType.Fit
@@ -21652,53 +21974,131 @@ do
 		model:PivotTo(CFrame.lookAt(at, Vector3.new(root.Position.X, y, root.Position.Z)))
 	end
 
-	function Alias.fakeRow(fake)
-		if fake.row and fake.row.Parent then return end
+	function Alias.fakeTexts(clone, fake)
 		local me = LocalPlayer
-		local label
-		for _, d in ipairs(Gui:GetDescendants()) do
-			if d:IsA("TextLabel") and (d.Text == me.DisplayName or d.Text == me.Name) and d.Name ~= "LocalAliasBadge" and Alias.inPlayerList(d) then
-				label = d
-				break
-			end
-		end
-		if not label then return end
-		local row, node = nil, label
-		for _ = 1, 8 do
-			local parent = node.Parent
-			if not parent or parent == Gui then break end
-			if parent:FindFirstChildWhichIsA("UIListLayout") or parent:IsA("ScrollingFrame") then
-				row = node
-				break
-			end
-			node = parent
-		end
-		if not (row and row:IsA("GuiObject")) then return end
-		local clone = WorldState.avatarKeep(row)
-		if not clone then return end
+		local session = Alias.sessions["p" .. me.UserId]
+		local shown = session and session.display
+		local face = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.userId) .. "&w=150&h=150"
 		for _, d in ipairs(clone:GetDescendants()) do
-			if d:IsA("TextLabel") or d:IsA("TextButton") then
-				local text = d.Text
-				if text == me.DisplayName then
+			if d.Parent == nil then
+			elseif d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+				local text, name = d.Text, d.Name
+				local family = ""
+				pcall(function() family = d.FontFace.Family end)
+				if family:find("BuilderIcons", 1, true) then
+					d.TextTransparency = 1
+				elseif name == "PlayerName" or name == "DisplayNameLabel" or text == me.DisplayName or (shown and text == shown) then
 					d.Text = fake.display
+				elseif name == "NameLabel" or text == "@" .. me.Name then
+					d.Text = "@" .. fake.name
 				elseif text == me.Name then
 					d.Text = fake.name
-				elseif text == "@" .. me.Name then
-					d.Text = "@" .. fake.name
 				elseif text:match("^%-?[%d,%.]+[KkMmBb]?$") then
 					d.Text = "0"
 				end
 			elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
-				local size = d.AbsoluteSize
-				if size.X <= 36 and size.Y <= 36 then d.ImageTransparency = 1 end
-			elseif d:IsA("BaseScript") then
+				local image = d.Image
+				if image:find("rbxthumb", 1, true) then
+					d.Image = (image:gsub("id=%d+", "id=" .. tostring(fake.userId)))
+				elseif image:find(tostring(me.UserId), 1, true) or image:lower():find("thumbnail", 1, true) then
+					d.Image = face
+				else
+					local size = d.AbsoluteSize
+					if size.X <= 36 and size.Y <= 36 then d.ImageTransparency = 1 end
+				end
+			elseif d:IsA("BaseScript") or d.Name == "LocalAliasBadge" then
 				d:Destroy()
 			end
 		end
-		clone.Name = "LocalFakePlayer"
-		pcall(function() clone.LayoutOrder = row.LayoutOrder + (table.find(Alias.fakes, fake) or 1) end)
-		clone.Parent = row.Parent
-		fake.row = clone
+	end
+
+	function Alias.fakeFind(area)
+		local me = LocalPlayer
+		if area == "list" then
+			local row = Gui:FindFirstChild("PlayerEntry_" .. tostring(me.UserId), true)
+			if row and row:IsA("GuiObject") then return row end
+			local root = Gui:FindFirstChild("PlayerList")
+			for _, d in ipairs(root and root:GetDescendants() or {}) do
+				if d:IsA("TextLabel") and (d.Name == "PlayerName" or d.Text == me.DisplayName or d.Text == me.Name) and d.Name ~= "LocalAliasBadge" then
+					local node = d
+					for _ = 1, 10 do
+						local parent = node.Parent
+						if not parent or parent == root then break end
+						if parent:FindFirstChildWhichIsA("UIListLayout") or parent:IsA("ScrollingFrame") then
+							if node:IsA("GuiObject") and node.Name ~= "LocalFakePlayer" then return node end
+							break
+						end
+						node = parent
+					end
+				end
+			end
+			return nil
+		end
+		local robloxGui = Gui:FindFirstChild("RobloxGui")
+		if not robloxGui then return nil end
+		local row = robloxGui:FindFirstChild("PlayerLabel" .. me.Name, true)
+		if row and row:IsA("GuiObject") then return row end
+		local okOpen, open = pcall(function() return game:GetService("GuiService").MenuIsOpen end)
+		if not (okOpen and open) then return nil end
+		local shield = robloxGui:FindFirstChild("SettingsClippingShield") or robloxGui
+		for _, d in ipairs(shield:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Text == "@" .. me.Name and d.Visible then
+				local node = d
+				for _ = 1, 10 do
+					local parent = node.Parent
+					if not parent or parent == shield then break end
+					if parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
+						if node:IsA("GuiObject") and node.Name ~= "LocalFakeLabel" then return node end
+						break
+					end
+					node = parent
+				end
+			end
+		end
+		return nil
+	end
+
+	function Alias.fakeSlot(row, clone, fake)
+		local parent = row.Parent
+		local index = table.find(Alias.fakes, fake) or 1
+		clone.Visible = row.Visible
+		if parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
+			pcall(function() clone.LayoutOrder = 100000 + index end)
+			return
+		end
+		local ys = {}
+		for _, sib in ipairs(parent:GetChildren()) do
+			if sib:IsA("GuiObject") and sib.Name:sub(1, 11) == "PlayerLabel" then table.insert(ys, sib.Position.Y.Offset) end
+		end
+		table.sort(ys)
+		local step = row.Size.Y.Offset + 4
+		if #ys >= 2 and ys[2] - ys[1] > 0 then step = ys[2] - ys[1] end
+		local y = (ys[#ys] or row.Position.Y.Offset) + step * index
+		clone.Position = UDim2.new(row.Position.X.Scale, row.Position.X.Offset, 0, y)
+		local size = parent.Size
+		if parent:IsA("GuiObject") and size.Y.Scale == 0 and size.Y.Offset < y + row.Size.Y.Offset + 5 then
+			parent.Size = UDim2.new(size.X.Scale, size.X.Offset, 0, y + row.Size.Y.Offset + 5)
+		end
+	end
+
+	function Alias.fakeRow(fake)
+		for _, spec in ipairs({ { "list", "row", "LocalFakePlayer" }, { "menu", "menuRow", "LocalFakeLabel" } }) do
+			local okFind, row = pcall(Alias.fakeFind, spec[1])
+			if okFind and row and row.Parent then
+				local clone = fake[spec[2]]
+				if not (clone and clone.Parent == row.Parent) then
+					if clone then pcall(function() clone:Destroy() end) end
+					clone = WorldState.avatarKeep(row)
+					if clone then
+						pcall(Alias.fakeTexts, clone, fake)
+						clone.Name = spec[3]
+						clone.Parent = row.Parent
+						fake[spec[2]] = clone
+					end
+				end
+				if clone then pcall(Alias.fakeSlot, row, clone, fake) end
+			end
+		end
 	end
 
 	function Alias.fakeRemove(fake)
@@ -21707,6 +22107,7 @@ do
 		if fake.track then pcall(function() fake.track:Stop(0) end) end
 		if fake.model then pcall(function() fake.model:Destroy() end) end
 		if fake.row then pcall(function() fake.row:Destroy() end) end
+		if fake.menuRow then pcall(function() fake.menuRow:Destroy() end) end
 		Alias.fakeRender()
 	end
 
@@ -21719,7 +22120,7 @@ do
 					if fake.model and not fake.model.Parent then fake.model.Parent = workspace end
 					pcall(Alias.fakeRow, fake)
 				end
-				task.wait(1.5)
+				task.wait(0.5)
 			end
 			Alias.fakeLooping = false
 		end)
@@ -21731,7 +22132,22 @@ do
 			Theme.notify("Larp Tool", "Type a Roblox username to add a fake player.")
 			return
 		end
+		Theme.notify("Larp Tool", "Adding @" .. value .. "...")
 		task.spawn(function()
+			local okRun, err = pcall(Alias.fakeBuild, value)
+			if not okRun then Theme.notify("Larp Tool", "Could not add @" .. value .. ": " .. tostring(err):gsub("^.-:%d+: ", "")) end
+		end)
+	end
+
+	function Alias.fakeBuild(value)
+		do
+			for _, fake in ipairs(Alias.fakes) do
+				if fake.name:lower() == value:lower() then
+					Alias.fakePlace(fake)
+					Theme.notify("Larp Tool", fake.display .. " is already added. Brought it to you.")
+					return
+				end
+			end
 			local id, exact, display = Alias.resolve(value)
 			if not id then
 				Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
@@ -21797,7 +22213,7 @@ do
 			Alias.fakeLoop()
 			Alias.fakeRender()
 			Theme.notify("Larp Tool", "Added " .. fake.display .. " (@" .. exact .. ").")
-		end)
+		end
 	end
 
 	function Alias.fakeRender()
@@ -21848,13 +22264,24 @@ do
 	function Alias.fakePanel(page)
 		Theme.actionRow(page, "Username", "Add", function() Alias.fakeAdd(Config.PlayerAliasFakeName) end,
 			{ key = "PlayerAliasFakeName", placeholder = "Roblox username" })
-		local holder = Instance.new("Frame")
+		local holder = Instance.new("ScrollingFrame")
 		holder.Name = "FakePlayers"
-		holder.Size = UDim2.new(1, 0, 0, 0)
-		holder.AutomaticSize = Enum.AutomaticSize.Y
-		holder.BackgroundTransparency = 1
+		holder.Size = UDim2.new(1, 0, 0, 150)
+		holder.CanvasSize = UDim2.new()
+		holder.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		holder.ScrollingDirection = Enum.ScrollingDirection.Y
+		holder.ScrollBarThickness = 3
+		holder.ScrollBarImageColor3 = Theme.Accent
+		holder.BackgroundColor3 = Theme.Well
+		holder.BorderSizePixel = 0
 		holder.LayoutOrder = nextOrder(page)
 		holder.Parent = page.frame
+		Instance.new("UICorner", holder).CornerRadius = Theme.Corner
+		Theme.border(holder, Theme.Border)
+		local pad = Instance.new("UIPadding")
+		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 4), UDim.new(0, 4)
+		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 6), UDim.new(0, 8)
+		pad.Parent = holder
 		local layout = Instance.new("UIListLayout")
 		layout.SortOrder = Enum.SortOrder.LayoutOrder
 		layout.Padding = UDim.new(0, 2)
@@ -22251,7 +22678,7 @@ do
 		entry.note = nil
 		if entry.username or (entry.display or "") ~= "" or entry.icons then
 			task.spawn(function()
-				if session.badge then session.badgeImage = Alias.badgeImage(session.badge) end
+				if session.badge and not Alias.badgeGlyphs[session.badge] then session.badgeImage = Alias.badgeImage(session.badge) end
 				if Alias.sessions[key] ~= session then return end
 				local ok, err = pcall(start, session)
 				if not ok then Alias.fail(session, "Could not start Larp Tool. " .. tostring(err)) end
@@ -24051,15 +24478,15 @@ local AIM = "Aim"
 local A3D = "Aim"
 Theme.smoothSub = {
 	seq = { "General", "Selection", "Targets", "Smoothing",
-		"Smoothing General", "Smoothing Flick", "Smoothing Adjustment", "Smoothing Prediction" },
+		"Smoothing General", "Smoothing Flick", "Smoothing Adjustment" },
 	parent = { ["Smoothing General"] = "Smoothing", ["Smoothing Flick"] = "Smoothing",
-		["Smoothing Adjustment"] = "Smoothing", ["Smoothing Prediction"] = "Smoothing" },
+		["Smoothing Adjustment"] = "Smoothing" },
 	label = { ["Smoothing General"] = "General", ["Smoothing Flick"] = "Initial Flick",
-		["Smoothing Adjustment"] = "Flick Adjustment", ["Smoothing Prediction"] = "Prediction" },
+		["Smoothing Adjustment"] = "Flick Adjustment" },
 	expander = { Smoothing = true },
 }
 newSidebarGroups("Aim", {
-	{ key = "3D", title = "Aim Assist", open = true, seq = { "General", "Selection", "Targets", "Smoothing", "Smoothing General", "Smoothing Flick", "Smoothing Adjustment", "Smoothing Prediction", "Flick Shot", "Trigger Bot" }, parent = Theme.smoothSub.parent,
+	{ key = "3D", title = "Aim Assist", open = true, seq = { "General", "Selection", "Targets", "Smoothing", "Smoothing General", "Smoothing Flick", "Smoothing Adjustment", "Prediction", "Flick Shot", "Trigger Bot", "360 Spin" }, parent = Theme.smoothSub.parent,
 		label = Theme.smoothSub.label, expander = Theme.smoothSub.expander },
 })
 local MOVE = "Misc"
@@ -25208,7 +25635,7 @@ do
 		createToggle(p, "Show Trigger Radius", "A3DLimitShow", { lock = a3dLocked, desc = "Draws the correction area around the target so you can see and fine-tune it." })
 	end)
 
-	local p = newPage(A3D, "3D Smoothing Prediction")
+	local p = newPage(A3D, "3D Prediction")
 	createSection(p, "Prediction")
 	createToggle(p, "Enabled", "A3DPredictionEnabled", {
 		desc = "Aims slightly ahead of moving targets, so you stay on them instead of always lagging behind.",
@@ -25231,6 +25658,18 @@ do
 		})
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
 			createSlider(p, "Lead Scale", "A3DPredictionScale", 0, 3, 0.05)
+			createToggle(p, "Your Ping", "A3DPredMyPing")
+			createToggle(p, "Server Delay", "A3DPredServer")
+			createToggle(p, "Target Acceleration", "A3DPredAccel")
+			createSlider(p, "Target Motion Window (s)", "A3DPredWindow", 0.08, 0.5, 0.01)
+			createToggle(p, "Your Movement", "A3DPredLocal")
+			createSlider(p, "Your Movement Scale", "A3DPredLocalScale", 0, 3, 0.05, {
+				lock = function() return not Config.A3DPredLocal end, lockText = NA,
+			})
+			createToggle(p, "Distance / Travel Time", "A3DPredDistance")
+			createSlider(p, "Projectile Speed (st/s)", "A3DPredBulletSpeed", 0, 3000, 10, {
+				lock = function() return not Config.A3DPredDistance end, lockText = NA,
+			})
 		end)
 		do
 			local info = Instance.new("TextLabel")
@@ -25255,7 +25694,10 @@ do
 					info.Text = string.format("Ping %d ms  |  Waiting for a 3D target", math.floor(ping * 1000 + 0.5))
 					return
 				end
-				info.Text = string.format("Ping %d ms  |  Lead %d ms  |  %.0f st/s  |  %.0f st", math.floor(ping * 1000 + 0.5), math.floor(d.lead * 1000 + 0.5), d.speed, d.distance)
+				local text = string.format("Ping %d ms  |  Server %d ms  |  Lead %d ms  |  %.0f st/s  |  %.0f st", math.floor(ping * 1000 + 0.5), math.floor((d.server or 0) * 1000 + 0.5), math.floor(d.lead * 1000 + 0.5), d.speed, d.distance)
+				if (d.travel or 0) > 0 then text = text .. string.format("  |  Travel %d ms", math.floor(d.travel * 1000 + 0.5)) end
+				if (d.accel or 0) > 0.5 then text = text .. string.format("  |  Accel %.0f st/s2", d.accel) end
+				info.Text = text
 			end
 			register(update, p)
 
@@ -25267,6 +25709,28 @@ do
 			end)
 		end
 	end)
+end
+
+do
+	local p = newPage(A3D, "3D 360 Spin")
+	local function off() return not Config.A3DSpinEnabled end
+	createSection(p, "Activation")
+	createToggle(p, "Enabled", "A3DSpinEnabled", { lock = a3dLocked })
+	createCycle(p, "Activation", "A3DSpinActivation", { "Keybind", "Mouse X" }, { lock = off, lockText = NA })
+	createKeybind(p, "Spin Key", "A3DSpinKey", {
+		mouse = true,
+		lock = function() return off() or Config.A3DSpinActivation == "Mouse X" end, lockText = NA,
+	})
+	createCycle(p, "Direction", "A3DSpinDirection", { "Right", "Left" }, {
+		lock = function() return off() or Config.A3DSpinActivation == "Mouse X" end, lockText = NA,
+	})
+	createSlider(p, "Mouse X Speed (px/s)", "A3DSpinMouseSpeed", 500, 10000, 50, {
+		lock = function() return off() or Config.A3DSpinActivation ~= "Mouse X" end, lockText = NA,
+	})
+	createSection(p, "Spin")
+	createSlider(p, "Spin Time (s)", "A3DSpinDuration", 0.1, 2, 0.01, { lock = off, lockText = NA })
+	createSlider(p, "Cooldown (s)", "A3DSpinCooldown", 0.1, 5, 0.05, { lock = off, lockText = NA })
+	createToggle(p, "Only While Aiming", "A3DSpinOnlyAiming", { lock = off, lockText = NA })
 end
 
 do
@@ -25942,7 +26406,7 @@ do
 	alias.buildList(p)
 
 	createSection(p, "Fake Players")
-	Theme.note(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and a row is added to the player list.", Theme.Sub)
+	Theme.note(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and a row is added to the player list (Tab) and to the People list of the Roblox menu (Esc).", Theme.Sub)
 	alias.fakePanel(p)
 
 	createSection(p, "Status")
@@ -28042,6 +28506,10 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 			and not pointerOverWindow() and inputIs(input, Config.A3DShotKey) then
 			Flick3DState.toggleShot()
 		end
+		if Config.A3DSpinEnabled and Config.A3DSpinActivation ~= "Mouse X" and Config.A3DSpinKey ~= Enum.KeyCode.Unknown
+			and not mouseBlocked and not pointerOverWindow() and inputIs(input, Config.A3DSpinKey) then
+			A3DGroup.spinStart(Config.A3DSpinDirection == "Left" and -1 or 1)
+		end
 	end
 
 	local toggleHit = inputIs(input, Config.ToggleKey)
@@ -28122,6 +28590,13 @@ local function updateStatus()
 	end
 	if StatusBar.Text ~= text then StatusBar.Text = text end
 end
+
+bind(UserInputService.InputChanged, function(input)
+	if Config.A3DSpinEnabled and Config.A3DSpinActivation == "Mouse X" and input.UserInputType == Enum.UserInputType.MouseMovement
+		and Auth.authorized and not Theme.pointerOverUI() then
+		A3DGroup.spinMouse(input.Delta.X)
+	end
+end)
 
 bind(RunService.Stepped, function()
 	if next(WorldState.avatar.applied) or (WorldState.playerAlias and #WorldState.playerAlias.fakes > 0) then
@@ -28227,6 +28702,13 @@ bind(RunService.RenderStepped, function(dt)
 		end
 	end
 
+	if A3DGroup.spin.active then
+		pcall(A3DGroup.spinStep)
+		if A3DGroup.spin.active then
+			Current = nil
+			return
+		end
+	end
 	local aim3DOk, aim3DControlsCursor = pcall(aim3DStep, dt)
 	if Flick3DState.solara.frame ~= FrameId or not aim3DOk then
 		Flick3DState.solara.identity, Flick3DState.solara.nextClick = nil, 0
