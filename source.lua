@@ -521,6 +521,8 @@ local Config = {
 	AvatarEmotes = true,
 	AvatarAnimations = true,
 	AvatarKeepProportions = true,
+	PlayerAliasKeepProportions = true,
+	PlayerAliasFakeName = "",
 	AvatarKorbloxSide = "Right",
 	AvatarViewRig = "R6",
 	WFreecamLockCharacter = false,
@@ -11711,7 +11713,8 @@ Theme.help = {
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
 	AvatarAnimations = "Use the replacement R15 movement pack on the visual copy. Game animations, death and ragdoll take priority. Shared with Larp Tool.",
-	AvatarKeepProportions = "Match the original in-game body and joint positions, including mixed R15 packages. Turn off to use the loaded proportions. Shared with Larp Tool.",
+	AvatarKeepProportions = "Match the original in-game body and joint positions, including mixed R15 packages. Turn off to use the loaded proportions.",
+	PlayerAliasKeepProportions = "On: the loaded avatar takes the body proportions of the player you replace, so it lines up with their character. Off: it keeps the proportions of the user you loaded.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
 	WWaypointTween = "Move smoothly to the selected waypoint. Turn off for instant travel.",
@@ -18194,7 +18197,8 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	copyHum.RequiresNeck = false
 	copyHum.BreakJointsOnDeath = false
 	copyHum.AutomaticScalingEnabled = false
-	local fit = Config.AvatarKeepProportions ~= false
+	local fit
+	if rec.owner then fit = Config.PlayerAliasKeepProportions ~= false else fit = Config.AvatarKeepProportions ~= false end
 	local links = WorldState.avatarLayout(copy, char, fit)
 	if not links then
 		rec.model = nil
@@ -18277,13 +18281,27 @@ end
 function WorldState.avatarPose(rig, animated, physical)
 	local root = rig.root.Parent and rig.root.CFrame or rig.copy.CFrame
 	rig.copy.CFrame = physical and root or root * rig.lift
-	if rig.animated ~= animated then
-		rig.animated = animated
+	if animated and not rig.physics then
+		local moved = false
+		for _, link in ipairs(rig.links) do
+			local t = link.motor.Transform
+			if t.Position.Magnitude > 0.0001 or t.UpVector.Y < 0.99999 or t.LookVector.Z > -0.99999 then
+				moved = true
+				break
+			end
+		end
+		rig.still = moved and 0 or (rig.still or 0) + 1
+		if rig.still > 45 then rig.physics = true end
+	end
+	local loose = animated and rig.physics == true
+	if rig.loose ~= loose then
+		rig.loose = loose
 		for _, link in ipairs(rig.links) do
 			link.motor.Enabled = true
-			link.part.Anchored = true
+			link.part.Anchored = not loose
 		end
 	end
+	if loose then return end
 	for _, link in ipairs(rig.links) do
 		local p, actual = link.part, link.target
 		if not actual.Parent then
@@ -18368,6 +18386,28 @@ function WorldState.avatarFrame(char, rec)
 		if not ok then WorldState.avatarShadowStop(char) else animate = playing == true end
 	end
 	WorldState.avatarPose(rig, animate, physical)
+end
+
+function WorldState.avatarNoCollide()
+	for _, rec in pairs(WorldState.avatar.applied) do
+		local model = rec.model
+		if model then
+			if rec.partsOf ~= model or rec.partsCount ~= #model:GetChildren() then
+				rec.partsOf, rec.partsCount, rec.parts = model, #model:GetChildren(), {}
+				for _, d in ipairs(model:GetDescendants()) do
+					if d:IsA("BasePart") then table.insert(rec.parts, d) end
+				end
+			end
+			for _, part in ipairs(rec.parts) do
+				if part.CanCollide then part.CanCollide = false end
+			end
+		end
+	end
+	for _, fake in ipairs(WorldState.playerAlias and WorldState.playerAlias.fakes or {}) do
+		for _, part in ipairs(fake.parts or {}) do
+			if part.CanCollide then part.CanCollide = false end
+		end
+	end
 end
 
 function WorldState.avatarStep()
@@ -18954,8 +18994,9 @@ function WorldState.avatarRefreshOptions()
 	local A = WorldState.avatar
 	local nextFit = Config.AvatarKeepProportions ~= false
 	local nextAnimations = Config.AvatarAnimations ~= false
-	if A.lastFit == nextFit and A.lastAnimations == nextAnimations then return end
-	A.lastFit, A.lastAnimations = nextFit, nextAnimations
+	local nextLarp = Config.PlayerAliasKeepProportions ~= false
+	if A.lastFit == nextFit and A.lastAnimations == nextAnimations and A.lastLarpFit == nextLarp then return end
+	A.lastFit, A.lastAnimations, A.lastLarpFit = nextFit, nextAnimations, nextLarp
 	for char, rec in pairs(A.applied) do
 		if char.Parent and rec.model then WorldState.avatarRedress(char, rec.look) end
 	end
@@ -20233,6 +20274,7 @@ do
 	end
 
 	function Alias.stopAll()
+		for _, fake in ipairs(table.clone(Alias.fakes or {})) do pcall(Alias.fakeRemove, fake) end
 		table.clear(Alias.pending)
 		for key in pairs(Alias.sessions) do Alias.stop(key) end
 	end
@@ -21492,30 +21534,83 @@ do
 		end)
 	end
 
-	Alias.badgeImages = { shedletsky = "rbxassetid://105897927" }
+	Alias.badgeChoices = {
+		premium = { "rbxasset://textures/ui/PlayerList/PremiumIcon@3x.png", "rbxasset://textures/ui/PlayerList/PremiumIcon.png" },
+		developer = { "rbxasset://textures/ui/PlayerList/developer@3x.png", "rbxasset://textures/ui/PlayerList/developer.png", "rbxasset://textures/ui/icon_placeowner.png" },
+		friend = { "rbxasset://textures/ui/PlayerList/FriendIcon@3x.png", "rbxasset://textures/ui/PlayerList/FriendIcon.png", "rbxasset://textures/ui/icon_friends_16.png" },
+		shedletsky = { "rbxassetid://105897927" },
+	}
+	Alias.badgeKinds = { { "premium", "Premium" }, { "developer", "Developer" }, { "friend", "Friend" }, { "shedletsky", "Shedletsky" } }
+
+	function Alias.badgeImage(kind)
+		Alias.badgeCache = Alias.badgeCache or {}
+		local cached = Alias.badgeCache[kind]
+		if cached ~= nil then return cached end
+		local list = Alias.badgeChoices[kind] or {}
+		local found, checked = nil, false
+		local provider = game:GetService("ContentProvider")
+		for _, url in ipairs(list) do
+			local ok = false
+			local ran = pcall(function()
+				provider:PreloadAsync({ url }, function(_, status) ok = status == Enum.AssetFetchStatus.Success end)
+			end)
+			checked = checked or ran
+			if ok then
+				found = url
+				break
+			end
+		end
+		if not found and not checked then found = list[1] end
+		Alias.badgeCache[kind] = found or false
+		return Alias.badgeCache[kind]
+	end
+
+	function Alias.iconsOf(entry)
+		local icons = entry and entry.icons or {}
+		if icons.list == nil then
+			if icons.shedletsky then icons.list = "shedletsky" elseif icons.premium then icons.list = "premium" end
+			icons.premium, icons.shedletsky = nil, nil
+		end
+		return icons
+	end
 
 	function Alias.decorate(entry, player, base)
-		local icons = entry.icons or {}
+		local icons = Alias.iconsOf(entry)
 		local display = base
 		if icons.verified and not display:find("\238\128\128", 1, true) then display = display .. utf8.char(0xE000) end
-		local badge = icons.shedletsky and "shedletsky" or (icons.premium and "premium") or nil
-		return display, badge
+		return display, icons.list
+	end
+
+	function Alias.inPlayerList(inst)
+		local node, listed = inst.Parent, false
+		while node and node ~= Gui do
+			local name = node.Name:lower()
+			if name:find("dropdown", 1, true) or name:find("context", 1, true) or name:find("profile", 1, true)
+				or name:find("inspect", 1, true) or name:find("card", 1, true) then return false end
+			if name:find("playerlist", 1, true) or name:find("leaderboard", 1, true) then listed = true end
+			node = node.Parent
+		end
+		return listed
 	end
 
 	function Alias.badgeFor(session, label)
+		if not Alias.inPlayerList(label) then return end
 		session.badges = session.badges or {}
 		local mark = session.badges[label]
 		if mark and mark.Parent == label then return end
-		if session.badge == "premium" then
+		local image = session.badgeImage
+		if image then
+			mark = Instance.new("ImageLabel")
+			mark.Image = image
+			mark.ScaleType = Enum.ScaleType.Fit
+		elseif session.badge == "premium" then
 			mark = Instance.new("TextLabel")
 			mark.Text = utf8.char(0xE001)
 			mark.TextScaled = true
 			mark.Font = label.Font
 			mark.TextColor3 = label.TextColor3
 		else
-			mark = Instance.new("ImageLabel")
-			mark.Image = Alias.badgeImages[session.badge] or ""
-			mark.ScaleType = Enum.ScaleType.Fit
+			return
 		end
 		mark.Name = "LocalAliasBadge"
 		mark.BackgroundTransparency = 1
@@ -21527,6 +21622,253 @@ do
 		mark.ZIndex = label.ZIndex + 1
 		mark.Parent = label
 		session.badges[label] = mark
+	end
+
+	Alias.fakes = {}
+
+	function Alias.fakeParts(fake)
+		fake.parts = {}
+		for _, d in ipairs(fake.model:GetDescendants()) do
+			if d:IsA("BasePart") then table.insert(fake.parts, d) end
+		end
+	end
+
+	function Alias.fakePlace(fake)
+		local char = LocalPlayer.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local model, hrp, hum = fake.model, fake.root, fake.hum
+		if not (root and model and model.Parent and hrp) then return end
+		local index = table.find(Alias.fakes, fake) or 1
+		local side = ((index - 1) % 5 - 2) * 3.5
+		local base = root.CFrame * CFrame.new(side, 0, -7)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { char, model, workspace.CurrentCamera }
+		local hit = workspace:Raycast(base.Position + Vector3.new(0, 8, 0), Vector3.new(0, -60, 0), params)
+		local mine = char:FindFirstChildOfClass("Humanoid")
+		local floor = hit and hit.Position.Y or (root.Position.Y - ((mine and mine.HipHeight or 2) + root.Size.Y / 2))
+		local y = floor + (hum.HipHeight > 0 and hum.HipHeight or 2) + hrp.Size.Y / 2
+		local at = Vector3.new(base.Position.X, y, base.Position.Z)
+		model:PivotTo(CFrame.lookAt(at, Vector3.new(root.Position.X, y, root.Position.Z)))
+	end
+
+	function Alias.fakeRow(fake)
+		if fake.row and fake.row.Parent then return end
+		local me = LocalPlayer
+		local label
+		for _, d in ipairs(Gui:GetDescendants()) do
+			if d:IsA("TextLabel") and (d.Text == me.DisplayName or d.Text == me.Name) and d.Name ~= "LocalAliasBadge" and Alias.inPlayerList(d) then
+				label = d
+				break
+			end
+		end
+		if not label then return end
+		local row, node = nil, label
+		for _ = 1, 8 do
+			local parent = node.Parent
+			if not parent or parent == Gui then break end
+			if parent:FindFirstChildWhichIsA("UIListLayout") or parent:IsA("ScrollingFrame") then
+				row = node
+				break
+			end
+			node = parent
+		end
+		if not (row and row:IsA("GuiObject")) then return end
+		local clone = WorldState.avatarKeep(row)
+		if not clone then return end
+		for _, d in ipairs(clone:GetDescendants()) do
+			if d:IsA("TextLabel") or d:IsA("TextButton") then
+				local text = d.Text
+				if text == me.DisplayName then
+					d.Text = fake.display
+				elseif text == me.Name then
+					d.Text = fake.name
+				elseif text == "@" .. me.Name then
+					d.Text = "@" .. fake.name
+				elseif text:match("^%-?[%d,%.]+[KkMmBb]?$") then
+					d.Text = "0"
+				end
+			elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
+				local size = d.AbsoluteSize
+				if size.X <= 36 and size.Y <= 36 then d.ImageTransparency = 1 end
+			elseif d:IsA("BaseScript") then
+				d:Destroy()
+			end
+		end
+		clone.Name = "LocalFakePlayer"
+		pcall(function() clone.LayoutOrder = row.LayoutOrder + (table.find(Alias.fakes, fake) or 1) end)
+		clone.Parent = row.Parent
+		fake.row = clone
+	end
+
+	function Alias.fakeRemove(fake)
+		local index = table.find(Alias.fakes, fake)
+		if index then table.remove(Alias.fakes, index) end
+		if fake.track then pcall(function() fake.track:Stop(0) end) end
+		if fake.model then pcall(function() fake.model:Destroy() end) end
+		if fake.row then pcall(function() fake.row:Destroy() end) end
+		Alias.fakeRender()
+	end
+
+	function Alias.fakeLoop()
+		if Alias.fakeLooping then return end
+		Alias.fakeLooping = true
+		task.spawn(function()
+			while #Alias.fakes > 0 and not WorldState.avatar.closed do
+				for _, fake in ipairs(table.clone(Alias.fakes)) do
+					if fake.model and not fake.model.Parent then fake.model.Parent = workspace end
+					pcall(Alias.fakeRow, fake)
+				end
+				task.wait(1.5)
+			end
+			Alias.fakeLooping = false
+		end)
+	end
+
+	function Alias.fakeAdd(text)
+		local value = tostring(text or ""):gsub("[%c]", ""):match("^%s*@?(.-)%s*$")
+		if not value:match("^[%w_]+$") then
+			Theme.notify("Larp Tool", "Type a Roblox username to add a fake player.")
+			return
+		end
+		task.spawn(function()
+			local id, exact, display = Alias.resolve(value)
+			if not id then
+				Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
+				return
+			end
+			local look = Alias.lookFor(exact)
+			if not look then
+				Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
+				return
+			end
+			local model = WorldState.avatarKeep(look)
+			if not model then return end
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			local hrp = model:FindFirstChild("HumanoidRootPart")
+			if not (hum and hrp) then
+				model:Destroy()
+				return
+			end
+			for _, d in ipairs(model:GetDescendants()) do
+				if d:IsA("BaseScript") then
+					d:Destroy()
+				elseif d:IsA("BasePart") then
+					d.Anchored = d == hrp
+					d.CanCollide = false
+					d.CanTouch = false
+					d.CanQuery = d ~= hrp
+					d.Massless = d ~= hrp
+				end
+			end
+			hrp.Transparency = 1
+			model.PrimaryPart = hrp
+			model.Name = exact
+			pcall(function()
+				hum.DisplayName = display or exact
+				hum.EvaluateStateMachine = false
+				hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
+				hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.DisplayWhenDamaged
+				hum.BreakJointsOnDeath = false
+			end)
+			local fake = { name = exact, display = display or exact, userId = id, model = model, hum = hum, root = hrp }
+			table.insert(Alias.fakes, fake)
+			model.Parent = workspace
+			Alias.fakeParts(fake)
+			Alias.fakePlace(fake)
+			local A = WorldState.avatar
+			local okSet, set = pcall(WorldState.avatarAnimSet, look, A.descOf and A.descOf[look])
+			local idle = okSet and type(set) == "table" and set.idle and set.idle[1] and set.idle[1].id
+				or "http://www.roblox.com/asset/?id=507766666"
+			local animator = hum:FindFirstChildOfClass("Animator")
+			if not animator then
+				animator = Instance.new("Animator")
+				animator.Parent = hum
+			end
+			local anim = Instance.new("Animation")
+			anim.AnimationId = idle
+			local okTrack, track = pcall(animator.LoadAnimation, animator, anim)
+			if okTrack and track then
+				track.Looped = true
+				track:Play(0.2)
+				fake.track = track
+			end
+			pcall(Alias.fakeRow, fake)
+			Alias.fakeLoop()
+			Alias.fakeRender()
+			Theme.notify("Larp Tool", "Added " .. fake.display .. " (@" .. exact .. ").")
+		end)
+	end
+
+	function Alias.fakeRender()
+		local F = Alias.fakeList
+		if not F then return end
+		for _, child in ipairs(F.holder:GetChildren()) do
+			if child:IsA("Frame") then child:Destroy() end
+		end
+		F.empty.Visible = #Alias.fakes == 0
+		for i, fake in ipairs(Alias.fakes) do
+			local row = Instance.new("Frame")
+			row.Size = UDim2.new(1, 0, 0, 24)
+			row.BackgroundTransparency = 1
+			row.LayoutOrder = i
+			row.Parent = F.holder
+			local icon = Instance.new("ImageLabel")
+			icon.Size = UDim2.fromOffset(22, 22)
+			icon.Position = UDim2.fromOffset(0, 1)
+			icon.BackgroundColor3 = Theme.Well
+			icon.BorderSizePixel = 0
+			icon.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.userId) .. "&w=48&h=48"
+			icon.Parent = row
+			Instance.new("UICorner", icon).CornerRadius = UDim.new(1, 0)
+			local label = Instance.new("TextLabel")
+			label.Position = UDim2.fromOffset(28, 0)
+			label.Size = UDim2.new(1, -160, 1, 0)
+			label.BackgroundTransparency = 1
+			label.TextXAlignment = Enum.TextXAlignment.Left
+			label.TextTruncate = Enum.TextTruncate.AtEnd
+			label.Text = fake.display .. "  @" .. fake.name
+			Theme.label(label, 14, Theme.Text)
+			label.Parent = row
+			for n, spec in ipairs({ { "Bring", function() Alias.fakePlace(fake) end }, { "Remove", function() Alias.fakeRemove(fake) end } }) do
+				local btn = Instance.new("TextButton")
+				btn.AnchorPoint = Vector2.new(1, 0)
+				btn.Position = UDim2.new(1, n == 1 and -64 or 0, 0, 3)
+				btn.Size = UDim2.fromOffset(58, 18)
+				Theme.label(btn, 14, Theme.Text)
+				btn.TextWrapped = false
+				btn.Text = spec[1]
+				btn.Parent = row
+				Theme.roundButton(btn)
+				btn.MouseButton1Click:Connect(spec[2])
+			end
+		end
+	end
+
+	function Alias.fakePanel(page)
+		Theme.actionRow(page, "Username", "Add", function() Alias.fakeAdd(Config.PlayerAliasFakeName) end,
+			{ key = "PlayerAliasFakeName", placeholder = "Roblox username" })
+		local holder = Instance.new("Frame")
+		holder.Name = "FakePlayers"
+		holder.Size = UDim2.new(1, 0, 0, 0)
+		holder.AutomaticSize = Enum.AutomaticSize.Y
+		holder.BackgroundTransparency = 1
+		holder.LayoutOrder = nextOrder(page)
+		holder.Parent = page.frame
+		local layout = Instance.new("UIListLayout")
+		layout.SortOrder = Enum.SortOrder.LayoutOrder
+		layout.Padding = UDim.new(0, 2)
+		layout.Parent = holder
+		local empty = Instance.new("TextLabel")
+		empty.Size = UDim2.new(1, 0, 0, 18)
+		empty.BackgroundTransparency = 1
+		empty.TextXAlignment = Enum.TextXAlignment.Left
+		empty.Text = "No fake players yet."
+		Theme.label(empty, 14, Theme.Sub)
+		empty.LayoutOrder = 0
+		empty.Parent = holder
+		Alias.fakeList = { holder = holder, empty = empty }
+		Alias.fakeRender()
 	end
 
 	function Alias.chatSwap(text, from, to)
@@ -21909,6 +22251,7 @@ do
 		entry.note = nil
 		if entry.username or (entry.display or "") ~= "" or entry.icons then
 			task.spawn(function()
+				if session.badge then session.badgeImage = Alias.badgeImage(session.badge) end
 				if Alias.sessions[key] ~= session then return end
 				local ok, err = pcall(start, session)
 				if not ok then Alias.fail(session, "Could not start Larp Tool. " .. tostring(err)) end
@@ -22041,11 +22384,26 @@ do
 				Alias.prompt(player, kind)
 			end }
 		end
+		local function setIcons(change)
+			local e = Alias.entries[player.UserId] or {}
+			e.icons = Alias.iconsOf(e)
+			change(e.icons)
+			if not e.icons.verified and not e.icons.list then e.icons = nil end
+			if not (e.username or (e.display or "") ~= "" or e.avatarUser or e.icons) then
+				Alias.entries[player.UserId] = nil
+			else
+				Alias.entries[player.UserId] = e
+			end
+			Alias.enable(player)
+		end
+		local icons = Alias.iconsOf(entry)
 		local specs = {
+			{ header = "Replace" },
 			item("Replace With User...", "replace"),
 			item("Set Display Name...", "display"),
 			item("Change Username...", "username"),
 			item("Change Character...", "character"),
+			"-",
 			{ "Copy Username", function()
 				Theme.closeContextMenu()
 				local copy = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
@@ -22063,27 +22421,25 @@ do
 				Alias.pending[player.UserId] = nil
 				Alias.entries[player.UserId] = nil
 				Alias.apply(player)
-			end })
+			end, danger = true })
 		end
 		table.insert(specs, "-")
-		local icons = entry and entry.icons or {}
-		for _, spec in ipairs({ { "verified", "Verified Badge" }, { "premium", "Premium Icon" }, { "shedletsky", "Shedletsky Icon" } }) do
-			local key, label = spec[1], spec[2]
-			table.insert(specs, { (icons[key] and "Remove " or "Add ") .. label, function()
+		table.insert(specs, { header = "Badges" })
+		table.insert(specs, { "Verified Badge", function()
+			Theme.closeContextMenu()
+			setIcons(function(t) t.verified = not t.verified or nil end)
+		end, check = icons.verified == true })
+		table.insert(specs, "-")
+		table.insert(specs, { header = "Player List Icon" })
+		table.insert(specs, { "None", function()
+			Theme.closeContextMenu()
+			setIcons(function(t) t.list = nil end)
+		end, check = icons.list == nil })
+		for _, kind in ipairs(Alias.badgeKinds) do
+			table.insert(specs, { kind[2], function()
 				Theme.closeContextMenu()
-				local e = Alias.entries[player.UserId] or {}
-				e.icons = e.icons or {}
-				e.icons[key] = not e.icons[key] or nil
-				if key == "premium" and e.icons.premium then e.icons.shedletsky = nil end
-				if key == "shedletsky" and e.icons.shedletsky then e.icons.premium = nil end
-				if not next(e.icons) then e.icons = nil end
-				if not (e.username or (e.display or "") ~= "" or e.avatarUser or e.icons) then
-					Alias.entries[player.UserId] = nil
-				else
-					Alias.entries[player.UserId] = e
-				end
-				Alias.enable(player)
-			end })
+				setIcons(function(t) t.list = kind[1] end)
+			end, check = icons.list == kind[1] })
 		end
 		Theme.contextMenu(Theme.screenPoint(), player.DisplayName .. " (@" .. player.Name .. ")", specs)
 	end
@@ -25438,7 +25794,7 @@ function Theme.contextMenu(at, title, specs)
 	Theme.activeMenu = blocker
 	local box = Instance.new("TextButton")
 	box.Position = UDim2.fromOffset(at.X + 2, at.Y + 2)
-	box.Size = UDim2.fromOffset(160, 0); box.AutomaticSize = Enum.AutomaticSize.Y
+	box.Size = UDim2.fromOffset(180, 0); box.AutomaticSize = Enum.AutomaticSize.Y
 	box.BackgroundColor3 = Theme.Body; box.BorderSizePixel = 0
 	box.Text = ""; box.AutoButtonColor = false; box.Selectable = false
 	box.ZIndex = 151
@@ -25463,14 +25819,36 @@ function Theme.contextMenu(at, title, specs)
 	Theme.label(head, 13, Theme.Sub); head.ZIndex = 152; head.LayoutOrder = 0; head.Parent = box
 	for order, spec in ipairs(specs) do
 		if spec == "-" then
+			local gap = Instance.new("Frame")
+			gap.Name = "Separator"
+			gap.Size = UDim2.new(1, 0, 0, 5)
+			gap.BackgroundTransparency = 1
+			gap.ZIndex = 152
+			gap.LayoutOrder = order
+			gap.Parent = box
 			local line = Instance.new("Frame")
-			line.Name = "Separator"
-			line.Size = UDim2.new(1, 0, 0, 1)
+			line.AnchorPoint = Vector2.new(0, 0.5)
+			line.Position = UDim2.new(0, 2, 0.5, 0)
+			line.Size = UDim2.new(1, -4, 0, 1)
 			line.BackgroundColor3 = Theme.Border
 			line.BorderSizePixel = 0
 			line.ZIndex = 152
-			line.LayoutOrder = order
-			line.Parent = box
+			line.Parent = gap
+			continue
+		end
+		if type(spec) == "table" and spec.header then
+			local label = Instance.new("TextLabel")
+			label.Size = UDim2.new(1, 0, 0, 14)
+			label.BackgroundTransparency = 1
+			label.Text = string.upper(spec.header)
+			label.TextXAlignment = Enum.TextXAlignment.Left
+			Theme.label(label, 11, Theme.Sub)
+			label.ZIndex = 152
+			label.LayoutOrder = order
+			label.Parent = box
+			local labelPad = Instance.new("UIPadding")
+			labelPad.PaddingLeft = UDim.new(0, 3)
+			labelPad.Parent = label
 			continue
 		end
 		local item = Instance.new("TextButton")
@@ -25483,6 +25861,19 @@ function Theme.contextMenu(at, title, specs)
 		Instance.new("UICorner", item).CornerRadius = Theme.Corner
 		local itemPad = Instance.new("UIPadding"); itemPad.PaddingLeft = UDim.new(0, 6); itemPad.Parent = item
 		local stroke = Theme.border(item, Theme.Border)
+		if spec.danger then item.TextColor3 = Color3.fromRGB(235, 176, 180) end
+		if spec.check ~= nil then
+			local mark = Instance.new("Frame")
+			mark.AnchorPoint = Vector2.new(1, 0.5)
+			mark.Position = UDim2.new(1, -6, 0.5, 0)
+			mark.Size = UDim2.fromOffset(8, 8)
+			mark.BackgroundColor3 = spec.check and Theme.Accent or Theme.Elem
+			mark.BorderSizePixel = 0
+			mark.ZIndex = 153
+			mark.Parent = item
+			Instance.new("UICorner", mark).CornerRadius = UDim.new(1, 0)
+			Theme.border(mark, spec.check and Theme.Accent or Theme.Border)
+		end
 		item.MouseEnter:Connect(function() stroke.Color = Theme.Hover end)
 		item.MouseLeave:Connect(function() stroke.Color = Theme.Border end)
 		item.MouseButton1Click:Connect(function() spec[2](item) end)
@@ -25542,13 +25933,17 @@ do
 		if not enabled then table.clear(alias.pending) end
 		alias.sync()
 	end })
-	createToggle(p, "Keep My Proportions", "AvatarKeepProportions", { onChange = WorldState.avatarRefreshOptions })
+	createToggle(p, "Keep Proportions", "PlayerAliasKeepProportions", { onChange = WorldState.avatarRefreshOptions })
 	createToggle(p, "Load Animations", "AvatarAnimations", { onChange = WorldState.avatarRefreshOptions })
-	Theme.note(p, "Shared with Avatar. Each replacement fits the original character in this game.", Theme.Sub)
+	WorldState.avatar.lastLarpFit = Config.PlayerAliasKeepProportions ~= false
 
 	createSection(p, "Server Players")
-	Theme.note(p, "Click a player to replace them with another user. Replace With User updates the overhead name, profile, pictures and avatar on this device. Right-click for Set Display Name, Change Username (exact text), Change Character, Copy Username and Clear. Only you see these changes.", Theme.Sub)
+	Theme.note(p, "Click a player to replace them with another user. Right-click for names, badges and the player list icon. Only you see these changes.", Theme.Sub)
 	alias.buildList(p)
+
+	createSection(p, "Fake Players")
+	Theme.note(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and a row is added to the player list.", Theme.Sub)
+	alias.fakePanel(p)
 
 	createSection(p, "Status")
 	alias.status = Theme.note(p, "Off", Theme.Text)
@@ -27727,6 +28122,12 @@ local function updateStatus()
 	end
 	if StatusBar.Text ~= text then StatusBar.Text = text end
 end
+
+bind(RunService.Stepped, function()
+	if next(WorldState.avatar.applied) or (WorldState.playerAlias and #WorldState.playerAlias.fakes > 0) then
+		WorldState.avatarNoCollide()
+	end
+end)
 
 bind(RunService.RenderStepped, function(dt)
 	if Auth.invalid then
