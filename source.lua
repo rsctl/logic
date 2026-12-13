@@ -503,6 +503,11 @@ local Config = {
 	WXRayWallColor = Color3.fromRGB(150, 160, 175),
 	WXRayLabels = true,
 	MAntiAFK = false,
+	PlayerAliasEnabled = false,
+	PlayerAliasTarget = "",
+	PlayerAliasUsername = "pwatonli",
+	PlayerAliasDisplay = "",
+	PlayerAliasDiagnostics = false,
 	AvatarUsername = "",
 	AvatarAssetId = "",
 	AvatarKeep = true,
@@ -11506,6 +11511,11 @@ Theme.help = {
 	UIAnimMenu = "Right-click menus, option descriptions, the color picker and dialogs settle into place from a touch larger, like a lens focusing.",
 	UIAnimNotify = "Notifications slide in while their top line draws across, broadcasts drop in from the top and alerts settle into place. Off: they simply appear and disappear.",
 	VESPMode = "Always: the ESP shows whenever Enabled is ticked, no key needed. Toggle: your key switches every ESP drawing on and off. Hold: the ESP only shows while you hold the key.",
+	PlayerAliasEnabled = "Show the alias in the player list, People and Examine Avatar on this device. Turn it off to restore the original names and images.",
+	PlayerAliasTarget = "Leave this blank for yourself. To select another player in this server, enter their username or a unique display name.",
+	PlayerAliasUsername = "The replacement Roblox username supplies the @name, avatar and Examine Avatar items.",
+	PlayerAliasDisplay = "Leave this blank to use the replacement username as the display name.",
+	PlayerAliasDiagnostics = "Log matching CoreGui paths and errors to the developer console.",
 	AvatarUsername = "Type any Roblox username. Preview shows that avatar in the Avatar View without wearing it; Load Avatar puts the whole character on you: head, face, body parts, body colors, clothes and accessories, plus emotes and animations if those boxes are on. Only you can see the change.",
 	AvatarAssetId = "Paste the ID of a catalog item (the number in its web link) and press Add Item to wear it: hats, hair, accessories, shirts, pants or faces. Only you can see it.",
 	AvatarKeep = "Puts your custom avatar back on automatically every time you respawn.",
@@ -19145,7 +19155,940 @@ function WorldState.avatarExplorer()
 	add(look, 0)
 end
 
+do
+	local Alias = {}
+	WorldState.playerAlias = Alias
+
+	function Alias.stop()
+		local session = Alias.current
+		Alias.current = nil
+		if session and session.cleanup then session.cleanup() end
+	end
+
+	function Alias.fail(session, message)
+		if Alias.current ~= session then return end
+		Alias.stop()
+		Config.PlayerAliasEnabled = false
+		Alias.status.Text = message
+		refreshAll()
+		Theme.notify("Player Alias", message)
+	end
+
+	local function normalize(value)
+		return (value:match("^%s*(.-)%s*$"):gsub("^@", "")):lower()
+	end
+
+	local function start(session)
+		local environment = shared
+		if type(getgenv) == "function" then
+			local ok, value = pcall(getgenv)
+			if ok and type(value) == "table" then environment = value end
+		end
+		local standalone = type(environment) == "table" and environment.__PlayerAliasSession_v1
+		if type(standalone) == "table" and type(standalone.stop) == "function" then standalone.stop() end
+		local byName, byId, byDisplay = {}, {}, {}
+
+		local function indexPlayers(departing)
+			byName, byId, byDisplay = {}, {}, {}
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= departing then
+					byName[player.Name:lower()] = player
+					byId[tostring(player.UserId)] = player
+					local display = player.DisplayName:lower()
+					if byDisplay[display] == nil then
+						byDisplay[display] = player
+					else
+						byDisplay[display] = false
+					end
+				end
+			end
+		end
+
+		indexPlayers()
+		local function findPlayer(query)
+			local search = normalize(query)
+			if search == "" then return Players.LocalPlayer, "Local player unavailable." end
+			local best, tied
+			local rank = 0
+			for name, player in pairs(byName) do
+				local display = player.DisplayName:lower()
+				if name == search then return player end
+				local score = 0
+				if display == search then
+					score = 2
+				elseif name:sub(1, #search) == search or display:sub(1, #search) == search then
+					score = 1
+				end
+				if score > rank then
+					best, rank, tied = player, score, false
+				elseif score == rank and score > 0 then
+					tied = true
+				end
+			end
+			if tied then return nil, "Multiple matches. Enter the exact username." end
+			if not best then return nil, "Player not found in this server." end
+			return best
+		end
+
+		local target, reason = findPlayer(session.target)
+		if not target then return Alias.fail(session, reason) end
+		local replacedName = session.username:match("^%s*(.-)%s*$"):gsub("^@", "")
+		local replacedDisplay = session.display:match("^%s*(.-)%s*$")
+		if replacedName == "" then return Alias.fail(session, "Enter a replacement username.") end
+		if replacedDisplay == "" then replacedDisplay = replacedName end
+		if not replacedName:match("^[%w_]+$") then
+			return Alias.fail(session, "Use a Roblox username without spaces or symbols.")
+		end
+		if replacedDisplay:find("[<>%c]") then
+			return Alias.fail(session, "Use plain text for the display name.")
+		end
+		session.summary = "@" .. target.Name .. " → " .. replacedDisplay .. " (@" .. replacedName .. ")"
+		Alias.status.Text = session.summary
+
+		local owned = {}
+		local function connect(signal, callback)
+			local connection = bind(signal, callback)
+			owned[connection] = #Connections
+			return connection
+		end
+
+		local function disconnect(connection)
+			local index = owned[connection]
+			if not index then return end
+			owned[connection] = nil
+			connection:Disconnect()
+			if Connections[index] == connection then
+				local last = table.remove(Connections)
+				if last ~= connection then
+					Connections[index] = last
+					if owned[last] then owned[last] = index end
+				end
+			end
+		end
+
+		local tracked = {}
+		local observers = {}
+		local function active()
+			return Alias.current == session
+		end
+
+		local inspecting = {}
+		local function stopInspect(item)
+			local signals = inspecting[item]
+			if not signals then return end
+			inspecting[item] = nil
+			for _, connection in ipairs(signals) do disconnect(connection) end
+		end
+
+		local function unpin(record)
+			local pin = record.pin
+			if not pin then return end
+			record.pin = nil
+			for _, signal in ipairs(pin.signals) do disconnect(signal) end
+			if pin.padding then
+				pcall(function()
+					if pin.created == pin.padding then
+						pin.padding:Destroy()
+					elseif pin.padding.PaddingLeft == pin.applied then
+						pin.padding.PaddingLeft = pin.original
+					end
+				end)
+			end
+		end
+
+		local function release(item)
+			local record = tracked[item]
+			if not record then return end
+			tracked[item] = nil
+			unpin(record)
+			if record.transparencyChanged then disconnect(record.transparencyChanged) end
+			if record.overlay then pcall(function() record.overlay:Destroy() end) end
+			local ok = pcall(function()
+				if item[record.property] == record.alias then
+					item[record.property] = record.original
+				end
+			end)
+			if not ok then warn("[Player Alias] Could not restore a UI element.") end
+		end
+
+		function session.cleanup()
+			for connection in pairs(owned) do disconnect(connection) end
+			for item in pairs(tracked) do release(item) end
+		end
+
+		local schedule, reindex
+		connect(Players.PlayerAdded, function()
+			if not active() then return end
+			indexPlayers()
+			if reindex then reindex() end
+		end)
+		connect(Players.PlayerRemoving, function(player)
+			if not active() then return end
+			if player == target then return Alias.fail(session, "The selected player left the server.") end
+			indexPlayers(player)
+			if reindex then reindex() end
+		end)
+
+		local userId, avatar
+
+		local root
+		local texts, images, candidates = {}, {}, {}
+		local branches, regions, directImages = {}, {}, {}
+		local reported = {}
+		local targetName = target.Name:lower()
+		local targetDisplay = target.DisplayName:lower()
+		local targetId = tostring(target.UserId)
+
+		local function report(message, item)
+			if not Config.PlayerAliasDiagnostics then return end
+			if item then
+				local ok, path = pcall(function() return item:GetFullName() end)
+				message = message .. " | " .. (ok and path or tostring(item))
+			end
+			if reported[message] then return end
+			reported[message] = true
+			warn("[Alias] " .. message)
+		end
+
+		local function original(item, property)
+			local record = tracked[item]
+			local value = item[property]
+			if record and record.property == property and value == record.alias then
+				return record.original
+			end
+			return value
+		end
+
+		local function observe(item, signal, callback)
+			local connectionsForItem = observers[item]
+			if not connectionsForItem then
+				connectionsForItem = {}
+				observers[item] = connectionsForItem
+			end
+			table.insert(connectionsForItem, connect(signal, callback))
+		end
+
+		local function unwatch(item)
+			local signals = observers[item]
+			if not signals then return end
+			for _, connection in ipairs(signals) do disconnect(connection) end
+			observers[item] = nil
+		end
+
+		local function clean(text)
+			return (text:gsub("<[bB][rR]%s*/?>", "\n"):gsub("<[^>]+>", "")
+				:gsub("\194\160", " "):gsub("\226\128[\139-\143]", ""):gsub("\239\187\191", "")
+				:match("^%s*(.-)%s*$")):lower()
+		end
+
+		local function avatarOwner(value)
+			local title = value:gsub("’", "'")
+			local owner = title:match("^(.+)'s%s+avatar$") or title:match("^avatar%s+de%s+(.+)$")
+			if owner then return normalize(owner) end
+		end
+
+		local function classify(text)
+			local value = clean(text)
+			if value == "" then return end
+			local owner = avatarOwner(value)
+			if owner and (owner == targetName or (owner == targetDisplay and byDisplay[owner] == target)) then
+				return "inspect"
+			end
+			local top, bottom = value:match("^([^\r\n]+)%s+@([%w_]+)$")
+			if top and byName[bottom] then
+				if bottom == targetName and normalize(top) == targetDisplay then return "pair" end
+				return "other"
+			end
+			if value:sub(1, 1) == "@" then
+				if value:sub(2) == targetName then return "handle" end
+				if value:match("^@[%w_]+$") then return "other" end
+				return
+			end
+			if value == targetDisplay or value == targetName then
+				local nameOwner, displayOwner = byName[value], byDisplay[value]
+				if (nameOwner and nameOwner ~= target) or (displayOwner ~= nil and displayOwner ~= target) then
+					return "ambiguous"
+				end
+				return "plain"
+			end
+			if byName[value] or byDisplay[value] ~= nil then return "other" end
+		end
+
+		local function indexText(item)
+			local raw = original(item, "Text")
+			local kind = classify(raw)
+			if not kind and not tracked[item] then
+				local visible = item.ContentText
+				if visible and visible ~= raw then kind = classify(visible) end
+			end
+			local name = item.Name:lower()
+			if not kind and (name == "displaynamelabel" or name == "displayname") then kind = "pending" end
+			if not kind and (name == "namelabel" or name == "usernamelabel" or name == "username") and raw ~= "" then
+				kind = "other"
+			end
+			local old = candidates[item]
+			candidates[item] = kind
+			return old ~= kind or tracked[item] ~= nil
+		end
+
+		local function identity(item, name)
+			local id = item:GetAttribute("UserId") or item:GetAttribute("PlayerId")
+			local number = name:match("^p_(%d+)$") or name:match("^player[_%-]?(%d+)$")
+			local suffix = name:match("^playerlabel[%s_%-@]*(.+)$")
+			local owner
+			if number then
+				owner = byId[number] or false
+			elseif suffix then
+				owner = byName[suffix] or byId[suffix] or false
+			elseif byId[name] or byName[name] then
+				owner = byId[name] or byName[name]
+			end
+			if id ~= nil then
+				local player = byId[tostring(id)]
+				if owner ~= nil and owner ~= player then return false end
+				return player or false
+			end
+			return owner
+		end
+
+		local function playerArea(name)
+			return name:find("playerlist", 1, true) or name:find("leaderboard", 1, true)
+				or name:find("people", 1, true) or name:find("playerspage", 1, true)
+				or name:find("playerdropdown", 1, true) or name:find("playercontext", 1, true)
+				or name == "players" or name == "playerentry" or name == "playerrow" or name == "playercard"
+		end
+
+		local function collect(item, kind, groups, paths)
+			local path = {item = item, kind = kind}
+			local node = item.Parent
+			while node and node ~= root do
+				local name = node.Name:lower()
+				if name:find("chat", 1, true) or name:find("developerconsole", 1, true) then return end
+				if playerArea(name) then path.area = true end
+				if node:IsA("GuiObject") or (not path[1] and node:IsA("ScreenGui")) then
+					local group = groups[node]
+					if not group then
+						group = {frame = node, owner = identity(node, name), plain = 0, handles = 0}
+						groups[node] = group
+					end
+					table.insert(path, group)
+					if group.owner ~= nil and not path.anchor then path.anchor = group end
+				end
+				node = node.Parent
+			end
+			if kind == "inspect" then
+				table.insert(paths, path)
+				return
+			end
+			if not path[1] then return end
+			for _, group in ipairs(path) do
+				if kind == "other" or (path.anchor and path.anchor.owner ~= target) then
+					group.foreign = true
+				else
+					if kind == "handle" or kind == "pair" then group.handles = group.handles + 1 end
+					if kind == "plain" or kind == "ambiguous" or kind == "pair" then group.plain = group.plain + 1 end
+				end
+			end
+			if kind ~= "other" then table.insert(paths, path) end
+		end
+
+		local function selectRegion(path)
+			local anchor = path.anchor
+			if anchor and (anchor.owner ~= target or anchor.foreign) then return end
+			local pair, peers, handle, region
+			local limit = 3
+			for level, group in ipairs(path) do
+				if group.foreign then
+					if level == 1 and not anchor then
+						if path.kind == "plain" or path.kind == "handle" or path.kind == "pair" then return path.item end
+						return
+					end
+					peers = true
+					break
+				end
+				if group.handles > 1 or group.plain > 1 then break end
+				if group.handles == 1 then handle = true end
+				if handle and group.plain == 1 and not pair then
+					pair = true
+					limit = level + 2
+				end
+				if level <= limit and not group.frame:IsA("ScrollingFrame") then region = group.frame end
+				if group == anchor then break end
+			end
+			if path.kind == "pending" then
+				if not (anchor and handle) then return end
+			elseif path.kind == "ambiguous" then
+				if not (anchor or pair) then return end
+			elseif not (anchor or pair or path.area or peers or path.kind == "pair") then
+				return
+			end
+			return anchor and anchor.frame or region or path[1].frame
+		end
+
+		local function replacement(path)
+			if path.kind == "handle" then return "@" .. replacedName end
+			if path.kind == "pair" then
+				local raw = original(path.item, "Text")
+				local first = raw:lower():find(targetDisplay, 1, true)
+				local second = raw:lower():find("@" .. targetName, 1, true)
+				if first and second and first < second then
+					return raw:sub(1, first - 1) .. replacedDisplay .. raw:sub(first + #targetDisplay, second) ..
+						replacedName .. raw:sub(second + #targetName + 1)
+				end
+				return replacedDisplay .. "\n@" .. replacedName
+			end
+			if targetName ~= targetDisplay and clean(original(path.item, "Text")) == targetName then
+				return replacedName
+			end
+			return replacedDisplay
+		end
+
+		local function thumbnail(image)
+			local url = image:lower()
+			if url:sub(1, 11) ~= "rbxthumb://" then return end
+			local kind = url:match("type=([%a]+)")
+			if kind ~= "avatar" and kind ~= "avatarheadshot" and kind ~= "avatarbust" then return end
+			return url:match("[?&]id=(%d+)") or url:match("^rbxthumb://id=(%d+)")
+		end
+
+		local compactRows = {}
+		local function imageChoice(item, choices, desired)
+			local viewport = item:IsA("ViewportFrame")
+			local image = not viewport and original(item, "Image") or ""
+			local id = thumbnail(image)
+			local node, distance, score = item, 0, 0
+			local region
+			while node and node ~= root do
+				local name = node.Name:lower()
+				if name:find("chat", 1, true) or name:find("developerconsole", 1, true) then return end
+				if not region then
+					if name:find("badge", 1, true) or name:find("friend", 1, true) or name:find("verified", 1, true) then return end
+					if name:find("avatar", 1, true) or name:find("thumbnail", 1, true) or name:find("headshot", 1, true)
+						or name == "playericon" or name == "playerimage" then
+						score = math.max(score, 80)
+					end
+					region = regions[node]
+					distance = distance + 1
+				end
+				node = node.Parent
+			end
+			local bounds = item.AbsoluteSize
+			local small = bounds and bounds.X <= 40 and bounds.Y <= 40
+			if compactRows[region] or small then return end
+			if id then
+				if id == targetId and userId then
+					desired[item] = image:gsub("([iI][dD]=)%d+", function(prefix) return prefix .. tostring(userId) end, 1)
+					if region then choices[region] = {score = math.huge} end
+				end
+				return
+			end
+			if not region or not avatar then return end
+			if viewport then score = math.max(score, 70) end
+			local size = item.AbsoluteSize
+			if size and size.X >= 36 and size.Y >= 36 and size.X / size.Y > 0.55 and size.X / size.Y < 1.8 then
+				score = score + 30
+			end
+			if score == 0 and (item.Name == "ImageLabel" or item.Name == "Image") and (not size or size.X == 0) then
+				score = 10
+			end
+			if score == 0 then return end
+			score = score - distance
+			local best = choices[region]
+			if not best or best.score < score then
+				choices[region] = {item = item, score = score}
+			elseif best.score == score then
+				best.item = nil
+			end
+		end
+
+		local function apply(item, value)
+			local hide = value == false
+			local viewport = item:IsA("ViewportFrame")
+			local property = viewport and "ImageTransparency" or (texts[item] and "Text" or "Image")
+			if hide then
+				property = "ImageTransparency"
+				value = 1
+			end
+			local record = tracked[item]
+			if record and (record.property ~= property or record.hide ~= hide) then
+				release(item)
+				record = nil
+			end
+			if not record then
+				record = {property = property, original = item[property], hide = hide}
+				tracked[item] = record
+				if hide and not viewport then
+					record.transparencyChanged = connect(item:GetPropertyChangedSignal("ImageTransparency"), function()
+						if active() and tracked[item] == record and item.ImageTransparency ~= 1 then
+							schedule()
+						end
+					end)
+				end
+			elseif item[property] ~= record.alias then
+				record.original = item[property]
+			end
+			if viewport and not hide then
+				if not record.overlay or record.overlay.Parent ~= item then
+					local overlay = Instance.new("ImageLabel")
+					record.overlay = overlay
+					overlay.Name = "LocalAliasThumbnail"
+					overlay.BackgroundTransparency = 1
+					overlay.Size = UDim2.fromScale(1, 1)
+					overlay.ScaleType = Enum.ScaleType.Fit
+					overlay.ZIndex = item.ZIndex + 1
+					overlay.Parent = item
+				end
+				record.overlay.Image = value
+				value = 1
+			end
+			record.alias = value
+			if item[property] ~= value then item[property] = value end
+			if item[property] ~= value then error("Could not set " .. property) end
+			report("Applied " .. property, item)
+		end
+
+		local function watchFrame(frame)
+			if branches[frame] then return end
+			branches[frame] = true
+			observe(frame, frame:GetPropertyChangedSignal("Name"), schedule)
+			observe(frame, frame:GetAttributeChangedSignal("UserId"), schedule)
+			observe(frame, frame:GetAttributeChangedSignal("PlayerId"), schedule)
+		end
+
+		local lastOpen = -math.huge
+
+		local function visible(item)
+			local node = item
+			while node and node ~= root do
+				if node:IsA("GuiObject") and not node.Visible then return false end
+				if node:IsA("ScreenGui") and not node.Enabled then return false end
+				node = node.Parent
+			end
+			return node == root
+		end
+
+		local function inspect(item)
+			if not userId or tostring(userId) == targetId or inspecting[item] then return end
+			local signals = {}
+			inspecting[item] = signals
+			local opened = false
+			local function check()
+				if not active() or inspecting[item] ~= signals then return end
+				if not visible(item) then
+					opened = false
+					return
+				end
+				if opened or candidates[item] ~= "inspect" then return end
+				opened = true
+				task.defer(function()
+					if not active() or inspecting[item] ~= signals or not opened or candidates[item] ~= "inspect" then return end
+					if not visible(item) or os.clock() - lastOpen < 0.5 then return end
+					lastOpen = os.clock()
+					local ok, err = pcall(function()
+						GuiService:CloseInspectMenu()
+						if task.wait then task.wait() end
+						if active() then GuiService:InspectPlayerFromUserId(userId) end
+					end)
+					if not active() then return end
+					if ok then
+						report("Requested avatar for @" .. replacedName, item)
+					else
+						report("Could not open the avatar: " .. tostring(err), item)
+					end
+				end)
+			end
+			local node = item
+			while node and node ~= root do
+				local property
+				if node:IsA("GuiObject") then property = "Visible" end
+				if node:IsA("ScreenGui") then property = "Enabled" end
+				if property then table.insert(signals, connect(node:GetPropertyChangedSignal(property), check)) end
+				node = node.Parent
+			end
+			check()
+		end
+
+		local settling = false
+		local function afterLayout()
+			if settling or not task.delay then return end
+			settling = true
+			task.delay(0.2, function()
+				if active() then schedule() end
+				settling = false
+			end)
+		end
+
+		local function leftIcon(path, region, groups)
+			if path.kind ~= "plain" and path.kind ~= "ambiguous" then return end
+			for _, ancestor in ipairs(path) do
+				if ancestor.foreign or ancestor.handles > 0 or ancestor.plain > 1 or ancestor.frame:IsA("ScrollingFrame") then break end
+				region = ancestor.frame
+				if ancestor == path.anchor then break end
+			end
+			local group = groups[region]
+			if not group or group.handles > 0 or group.foreign or region:IsA("ScrollingFrame") then return end
+			local label = path.item
+			local pos, size = label.AbsolutePosition, label.AbsoluteSize
+			if not pos or not size or size.Y <= 0 then return end
+			local center = pos.Y + size.Y / 2
+			local best, distance
+			for _, icon in ipairs(region:GetDescendants()) do
+				if images[icon] and icon.Visible then
+					local p, s = icon.AbsolutePosition, icon.AbsoluteSize
+					local name = icon.Name:lower()
+					if p and s and s.X > 0 and s.Y > 0 and s.X <= 36 and s.Y <= 36
+						and not name:find("friend", 1, true) and not name:find("verified", 1, true) then
+						local gap = pos.X - p.X - s.X
+						local dy = math.abs(p.Y + s.Y / 2 - center)
+						local padded = p.X >= pos.X and p.X + s.X <= pos.X + 36 and size.X > 70
+						if (gap >= -3 or padded) and gap <= 44 and dy <= math.max(4, size.Y * 0.4) then
+							local score = math.abs(gap) + dy
+							if not distance or score < distance then best, distance = icon, score end
+						end
+					end
+				end
+			end
+			return best
+		end
+
+		local function pinName(label, row)
+			local record = tracked[label]
+			if record.pin and record.pin.row == row then return end
+			unpin(record)
+			if not row or row == label or not row.AbsolutePosition or not label.AbsolutePosition then return end
+			local pin = {row = row, signals = {}}
+			record.pin = pin
+
+			local update
+			local function align()
+				if not active() or record.pin ~= pin or not label:IsDescendantOf(row) then return end
+				local width = label.AbsoluteSize.X
+				if width <= 0 or label.AbsoluteSize.Y <= 0 then return end
+				local x = label.AbsolutePosition.X - row.AbsolutePosition.X
+				local pad = pin.padding
+				if not pad or pad.Parent ~= label then
+					pad = label:FindFirstChildOfClass("UIPadding")
+				end
+				if not pin.left then
+					local initial = pad and pad.PaddingLeft
+					pin.left = x + (initial and initial.Scale * width + initial.Offset or 0)
+				end
+				if not pad and pin.left - x >= 0.5 then
+					pad = Instance.new("UIPadding")
+					pad.Name = "LocalAliasInset"
+					pad.Parent = label
+					pin.created = pad
+				end
+				if not pad then return end
+				if pin.padding ~= pad then
+					pin.padding = pad
+					pin.original = pad.PaddingLeft
+					pin.applied = nil
+					table.insert(pin.signals, connect(pad:GetPropertyChangedSignal("PaddingLeft"), function()
+						if pad.PaddingLeft ~= pin.applied then update() end
+					end))
+				end
+				local current = pad.PaddingLeft
+				if current ~= pin.applied then pin.original = current end
+				local value = pin.original
+				local shift = pin.left - x - value.Scale * width - value.Offset
+				if shift >= 0.5 then
+					value = UDim.new(value.Scale + shift / width, value.Offset)
+				end
+				pin.applied = value
+				if current ~= value then pin.padding.PaddingLeft = value end
+			end
+
+			update = function()
+				if pin.queued or record.pin ~= pin then return end
+				pin.queued = true
+				task.defer(function()
+					pin.queued = false
+					local ok, err = pcall(align)
+					if not ok then
+						if record.pin == pin then unpin(record) end
+						report("Name positioning failed: " .. tostring(err), label)
+					end
+				end)
+			end
+
+			for _, signal in ipairs({
+				label:GetPropertyChangedSignal("AbsolutePosition"),
+				label:GetPropertyChangedSignal("AbsoluteSize"),
+				row:GetPropertyChangedSignal("AbsolutePosition"),
+				row.MouseEnter, row.MouseLeave
+			}) do
+				table.insert(pin.signals, connect(signal, update))
+			end
+			align()
+		end
+
+		local function refresh()
+			local paths, groups, desired = {}, {}, {}
+			for item, kind in pairs(candidates) do
+				local success = pcall(collect, item, kind, groups, paths)
+				if not success then report("Cannot read the hierarchy", item) end
+			end
+			regions = {}
+			compactRows = {}
+			local watched, hidden, nameRows = {}, {}, {}
+			for item in pairs(inspecting) do
+				if candidates[item] ~= "inspect" then stopInspect(item) end
+			end
+			for _, path in ipairs(paths) do
+				local region
+				if path.kind == "inspect" then
+					local ok, err = pcall(inspect, path.item)
+					if not ok then report("Examine Avatar failed: " .. tostring(err), path.item) end
+				else
+					region = selectRegion(path)
+				end
+				for _, group in ipairs(path) do
+					watched[group.frame] = true
+					if group.frame == region then break end
+				end
+				if region then
+					regions[region] = region
+					local group = groups[region]
+					if group and group.handles == 0 and (path.kind == "plain" or path.kind == "ambiguous") then
+						compactRows[region] = true
+						nameRows[path.item] = region
+						for _, ancestor in ipairs(path) do
+							if ancestor.frame:IsA("ScrollingFrame") then
+								nameRows[path.item] = ancestor.frame
+								break
+							end
+						end
+					end
+					desired[path.item] = replacement(path)
+					local ok, icon = pcall(leftIcon, path, region, groups)
+					if ok and icon then
+						hidden[icon] = true
+					elseif not tracked[path.item] and path.kind == "plain" then
+						afterLayout()
+					end
+				elseif path.kind ~= "pending" and path.kind ~= "inspect" then
+					report("Ambiguous match", path.item)
+				end
+			end
+			for frame in pairs(branches) do
+				if not watched[frame] and not texts[frame] and not images[frame] then
+					unwatch(frame)
+					branches[frame] = nil
+				end
+			end
+			for frame in pairs(watched) do pcall(watchFrame, frame) end
+			if avatar then
+				local choices, seen = {}, {}
+				local function consider(item)
+					if seen[item] or not images[item] then return end
+					seen[item] = true
+					local success = pcall(imageChoice, item, choices, desired)
+					if not success then report("Cannot read the image", item) end
+				end
+				for item in pairs(directImages) do consider(item) end
+				for frame in pairs(regions) do
+					if frame:IsA("GuiObject") and not frame:IsA("ScrollingFrame") then
+						local success, children = pcall(function() return frame:GetDescendants() end)
+						if success then
+							for _, child in ipairs(children) do consider(child) end
+						end
+					end
+				end
+				for _, choice in pairs(choices) do
+					if choice.item then desired[choice.item] = avatar end
+				end
+			end
+			for icon in pairs(hidden) do desired[icon] = false end
+			for item in pairs(tracked) do
+				if desired[item] == nil then release(item) end
+			end
+			for item, value in pairs(desired) do
+				local success, err = pcall(apply, item, value)
+				if success and texts[item] then
+					local aligned, failure = pcall(pinName, item, nameRows[item])
+					if not aligned then
+						unpin(tracked[item])
+						report("Alignment failed: " .. tostring(failure), item)
+					end
+				end
+				if not success then
+					release(item)
+					report("Could not apply alias: " .. tostring(err), item)
+				end
+			end
+		end
+
+		local queued = false
+		schedule = function()
+			if queued or not active() then return end
+			queued = true
+			task.defer(function()
+				queued = false
+				if not active() then return end
+				local success, err = pcall(refresh)
+				if not success then report("Refresh failed: " .. tostring(err)) end
+			end)
+		end
+
+		reindex = function()
+			for item in pairs(texts) do pcall(indexText, item) end
+			schedule()
+		end
+
+		local function imageChanged(item, property)
+			local wasDirect = directImages[item]
+			if property == "Image" and thumbnail(original(item, property)) == targetId then
+				directImages[item] = true
+				return true
+			end
+			directImages[item] = nil
+			if wasDirect or tracked[item] then return true end
+			local parent = item.Parent
+			while parent and parent ~= root do
+				if regions[parent] then return true end
+				parent = parent.Parent
+			end
+			return false
+		end
+
+		local function registerItem(item)
+			if texts[item] or images[item] then return end
+			if item:IsDescendantOf(Screen) or (Theme.notifyGui and item:IsDescendantOf(Theme.notifyGui)) then return end
+			if item:IsA("TextLabel") or item:IsA("TextButton") then
+				texts[item] = true
+				local function changed()
+					if not active() or not texts[item] then return end
+					local record = tracked[item]
+					if record and item.Text == record.alias then return end
+					local ok, dirty = pcall(indexText, item)
+					if ok and dirty then schedule() end
+				end
+				observe(item, item:GetPropertyChangedSignal("Text"), changed)
+				observe(item, item:GetPropertyChangedSignal("ContentText"), changed)
+				observe(item, item.AncestryChanged, function()
+					if candidates[item] then schedule() end
+				end)
+				return indexText(item)
+			end
+			if item:IsA("ImageLabel") or item:IsA("ImageButton") or item:IsA("ViewportFrame") then
+				if item.Name == "LocalAliasThumbnail" then return end
+				images[item] = true
+				local property = item:IsA("ViewportFrame") and "ImageTransparency" or "Image"
+				observe(item, item:GetPropertyChangedSignal("Visible"), function()
+					if not active() or not images[item] then return end
+					if tracked[item] or (item.Visible and imageChanged(item, property)) then schedule() end
+				end)
+				observe(item, item:GetPropertyChangedSignal(property), function()
+					if not active() or not images[item] then return end
+					local record = tracked[item]
+					if record and item[property] == record.alias then return end
+					if imageChanged(item, property) then schedule() end
+				end)
+				return imageChanged(item, property)
+			end
+		end
+
+		local function remove(item)
+			if not active() then return end
+			local dirty = candidates[item] or tracked[item] or branches[item]
+			texts[item], images[item], candidates[item], branches[item] = nil, nil, nil, nil
+			directImages[item] = nil
+			stopInspect(item)
+			unwatch(item)
+			release(item)
+			if dirty then schedule() end
+		end
+
+		local started, problem = pcall(function()
+			root = Gui
+			connect(root.DescendantAdded, function(item)
+				if not active() then return end
+				local success, dirty = pcall(registerItem, item)
+				if success and dirty then
+					schedule()
+					if images[item] then afterLayout() end
+				end
+			end)
+			connect(root.DescendantRemoving, remove)
+			local count, skipped = 0, 0
+			for _, item in ipairs(root:GetDescendants()) do
+				local success = pcall(registerItem, item)
+				if not success then skipped = skipped + 1 end
+				if texts[item] then count = count + 1 end
+			end
+			report("Target @" .. target.Name .. " | Text elements: " .. count .. " | Inaccessible elements: " .. skipped)
+			refresh()
+			if not next(tracked) then
+				report("Waiting for a match. Open People or the player list.")
+			end
+		end)
+		if not started then
+			return Alias.fail(session, "Cannot read CoreGui. " .. tostring(problem))
+		end
+
+		if not active() then return end
+		local ok, result = pcall(function()
+			local player = byName[replacedName:lower()]
+			if player then return player.UserId end
+			return Players:GetUserIdFromNameAsync(replacedName)
+		end)
+		if not active() then return end
+		if not ok or not result then
+			Alias.status.Text = session.summary .. "\nAvatar unavailable. The text alias is active."
+			return
+		end
+		userId = result
+		schedule()
+		for attempt = 1, 3 do
+			local success, image, ready = pcall(function()
+				return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.AvatarThumbnail, Enum.ThumbnailSize.Size420x420)
+			end)
+			if not active() then return end
+			if success and ready and image and image ~= "" then
+				avatar = image
+				break
+			end
+			if attempt < 3 then
+				task.wait(0.4 * attempt)
+				if not active() then return end
+			end
+		end
+		if not avatar then
+			avatar = "rbxthumb://type=Avatar&id=" .. userId .. "&w=420&h=420"
+		end
+
+		schedule()
+	end
+
+	function Alias.sync()
+		local current = Alias.current
+		if not Config.PlayerAliasEnabled then
+			if current then
+				Alias.stop()
+				Alias.status.Text = "Off"
+			end
+			return
+		end
+		if current and current.target == Config.PlayerAliasTarget and current.username == Config.PlayerAliasUsername
+			and current.display == Config.PlayerAliasDisplay then return end
+		Alias.stop()
+		local session = {
+			target = Config.PlayerAliasTarget,
+			username = Config.PlayerAliasUsername,
+			display = Config.PlayerAliasDisplay,
+		}
+		Alias.current = session
+		task.spawn(function()
+			if Alias.current ~= session then return end
+			local ok, err = pcall(start, session)
+			if not ok then Alias.fail(session, "Could not start Player Alias. " .. tostring(err)) end
+		end)
+	end
+end
+
 function WorldState.sessionCleanup()
+	pcall(WorldState.playerAlias.stop)
 	local cas = game:GetService("ContextActionService")
 	pcall(cas.UnbindAction, cas, "LogicAvatarZoom")
 	pcall(cas.UnbindAction, cas, "LogicPreviewZoom")
@@ -20544,6 +21487,7 @@ newSidebarGroups("Misc", {
 		seq = { "Movement", "Rotation", "Advanced", "Air", "Waypoints", "Control", "Avatar" },
 		parent = { Rotation = "Movement", Advanced = "Movement", Air = "Movement" },
 		label = { Movement = "Movement Assist" } },
+	{ key = "Player Alias", title = "Player Alias", open = true },
 	{ key = "Camera", title = "Camera", open = true },
 	{ key = "Environment", title = "Environment", open = true },
 })
@@ -21934,6 +22878,23 @@ function Theme.resetMenu(catName, pageName, group)
 end
 
 do
+	local p = newPage(WORLD, "Player Alias General")
+	local alias = WorldState.playerAlias
+	createSection(p, "Player Alias")
+	createToggle(p, "Enabled", "PlayerAliasEnabled", { onChange = alias.sync })
+	createTextBox(p, "Server Player", "PlayerAliasTarget")
+	Theme.note(p, "Leave Server Player blank to change your own entry.", Theme.Sub)
+	createSection(p, "Replacement")
+	createTextBox(p, "Username", "PlayerAliasUsername")
+	createTextBox(p, "Display Name", "PlayerAliasDisplay")
+	Theme.note(p, "A blank Display Name uses the username. Only you see these changes.", Theme.Sub)
+	createSection(p, "Status")
+	alias.status = Theme.note(p, "Off", Theme.Text)
+	createToggle(p, "Log UI Paths", "PlayerAliasDiagnostics")
+	register(alias.sync)
+end
+
+do
 	local p = newPage(SET, "General Interface")
 	Theme.settingsHeader(p, "Interface", "How to open the menu and how to get help on any option.")
 	local root = p
@@ -23318,6 +24279,7 @@ do
 			auto.state = "Linked to " .. found
 			if auto.enabled then
 				loadProfile(found, nil, true)
+				WorldState.playerAlias.sync()
 				state.selected = found
 				state.picked = { [found] = true }
 				syncSelectors()
