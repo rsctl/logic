@@ -17852,8 +17852,8 @@ function WorldState.avatarAnimate(char, look)
 	end
 	local from = look and look:FindFirstChild("Animate")
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	local lookHum = look and look:FindFirstChildOfClass("Humanoid")
-	if not from or Config.AvatarAnimations == false or not (hum and lookHum) or hum.RigType ~= lookHum.RigType then
+	local lookR15 = look ~= nil and look:FindFirstChild("UpperTorso") ~= nil
+	if not from or Config.AvatarAnimations == false or not hum or (hum.RigType == Enum.HumanoidRigType.R15) ~= lookR15 then
 		local restored = false
 		for anim, id in pairs(A.animOrig[char]) do
 			if anim.Parent and anim.AnimationId ~= id then
