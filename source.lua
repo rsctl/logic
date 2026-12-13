@@ -11627,16 +11627,16 @@ Theme.help = {
 	PlayerAliasUsername = "Enter the Roblox account that should supply the alias, thumbnail and avatar inspection details.",
 	PlayerAliasDisplay = "Override the visible display name. Leave blank to use the alias username.",
 	PlayerAliasDiagnostics = "Print matched interface paths and lookup errors to the developer console for troubleshooting.",
-	PlayerAliasCharacter = "When you use Replace With User, also load that user's avatar onto the player's character. Only you see it, it comes back after they respawn, and their real parts stay untouched. Keep My Proportions in Avatar decides whether it fits their body or keeps its own proportions.",
-	PlayerAliasNametag = "Also change the name shown above the replaced player's head, including the game's own name tags. Roblox never shows your own name above your head to you.",
+	PlayerAliasCharacter = "When you use Replace With User, also load that user's avatar and movement animations onto the player's character, fitted to that player's body proportions. Only you see it, it comes back after they respawn, and their real parts stay untouched.",
+	PlayerAliasNametag = "Also change the name shown above the replaced player's head, including the game's own name tags. When you replace yourself, a name tag like Roblox's is drawn above your head, since Roblox never shows you your own name.",
 	AvatarUsername = "Enter a Roblox username to preview the outfit or apply it to your character locally.",
 	AvatarAssetId = "Paste the numeric catalog ID, then choose Add Item to try it on locally.",
 	AvatarKeep = "Reapply your local avatar changes after each respawn.",
 	AvatarKorbloxSide = "Pick the leg that the Korblox preset replaces.",
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
-	AvatarAnimations = "Use the loaded avatar's animation pack (R15 only). If the game uses its own animations they are always kept, so weapons and game moves keep working.",
-	AvatarKeepProportions = "On: the loaded avatar is fitted to your current body size, so it lines up exactly with your character. Off: it keeps the loaded player's own proportions (height, Rthro, wide or slim) and copies your movement onto it. Also used by Load Avatar On Character in the Larp Tool.",
+	AvatarAnimations = "Use the loaded avatar's walk, run, idle, jump, fall, climb and swim animations on your character (R15 only). Weapon, tool and emote animations of the game are not touched.",
+	AvatarKeepProportions = "On: every body part of the loaded avatar is resized to the size of your own part, and its accessories are scaled to match, so it keeps your exact proportions. Off: it keeps the loaded player's own proportions (height, Rthro, wide or slim) and copies your movement onto it.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
 	WWaypointTween = "Move smoothly to the selected waypoint. Turn off for instant travel.",
@@ -17906,7 +17906,7 @@ function WorldState.avatarDress(char, hum, look, rec)
 	local r15 = hum.RigType == Enum.HumanoidRigType.R15
 	local source = WorldState.avatarSource(char, hum, look)
 	if not char.Parent then return end
-	if r15 and Config.AvatarKeepProportions == false and source and WorldState.avatarDressRig(char, hum, source, look, rec) then return end
+	if r15 and not rec.fit and Config.AvatarKeepProportions == false and source and WorldState.avatarDressRig(char, hum, source, look, rec) then return end
 	local model = Instance.new("Model")
 	model.Name = "LogicAvatar"
 	for _, target in ipairs(char:GetChildren()) do
@@ -17918,12 +17918,7 @@ function WorldState.avatarDress(char, hum, look, rec)
 					if d:IsA("JointInstance") or d:IsA("WeldConstraint") or d:IsA("Constraint") then d:Destroy() end
 				end
 				WorldState.avatarLoose(part)
-				if part:IsA("MeshPart") then
-					local k = target.Size.Y / math.max(part.Size.Y, 0.01)
-					if math.abs(k - 1) > 0.01 then pcall(function() part.Size = part.Size * k end) end
-				else
-					part.Size = target.Size
-				end
+				WorldState.avatarFitPart(part, target)
 				part.CFrame = target.CFrame
 				pcall(function() part.CastShadow = target.CastShadow end)
 				local weld = Instance.new("WeldConstraint")
@@ -17964,6 +17959,7 @@ function WorldState.avatarDress(char, hum, look, rec)
 					if d:IsA("JointInstance") or d:IsA("WeldConstraint") then d:Destroy() end
 				end
 				WorldState.avatarLoose(copy)
+				if source and r15 then WorldState.avatarScaleAccessory(copy, WorldState.avatarAccessoryRatio(char, source, copy)) end
 				WorldState.avatarAttach(char, copy)
 				copy.Parent = model
 			end
@@ -18098,38 +18094,40 @@ function WorldState.avatarRedress(char, look)
 	if not ok then warn("[Logic] avatar: " .. tostring(err)) end
 end
 
-function WorldState.avatarOwnAnims()
-	local A = WorldState.avatar
-	if A.ownAnims then return A.ownAnims end
-	local ids = {}
-	local desc = WorldState.avatarDesc(LocalPlayer.UserId)
-	local model = desc and WorldState.avatarBuild(desc, "R15")
-	local animate = model and model:FindFirstChild("Animate")
-	for _, a in ipairs(animate and animate:GetDescendants() or {}) do
-		if a:IsA("Animation") then
-			local n = tostring(a.AnimationId):match("%d+")
-			if n then ids[n] = true end
-		end
-	end
-	local okSet, set = pcall(WorldState.avatarAnimSet, model, desc)
-	if okSet and type(set) == "table" then
-		for _, list in pairs(set) do
-			for _, entry in ipairs(list) do
-				local n = tostring(entry.id):match("%d+")
-				if n then ids[n] = true end
-			end
-		end
-	end
-	if model then model:Destroy() end
-	A.ownAnims = ids
-	return ids
-end
-
 WorldState.avatarMoveSlots = { idle = true, walk = true, run = true, jump = true, fall = true, climb = true, swim = true, swimidle = true }
 WorldState.avatarPackFields = {
 	IdleAnimation = { "idle" }, WalkAnimation = { "walk" }, RunAnimation = { "run" }, JumpAnimation = { "jump" },
 	FallAnimation = { "fall" }, ClimbAnimation = { "climb" }, SwimAnimation = { "swim", "swimidle" },
 }
+
+WorldState.avatarPacks = {
+	Astronaut = { "891636393", "891636393", "891627522", "891621366", "891633237", "891617961", "891639666", "891663592", "891609353" },
+	Bubbly = { "910025107", "910034870", "910016857", "910004836", "910009958", "910001910", "910028158", "910030921", "909997997" },
+	Cartoony = { "742638842", "742640026", "742637942", "742637544", "742638445", "742637151", "742639220", "742639812", "742636889" },
+	Elder = { "845386501", "845403856", "845398858", "845397899", "845400520", "845396048", "845401742", "845403127", "845392038" },
+	Knight = { "657564596", "657552124", "658409194", "657595757", "657568135", "657600338", "657560551", "657557095", "658360781" },
+	Levitation = { "616010382", "616013216", "616008936", "616006778", "616008087", "616005863", "616011509", "616012453", "616003713" },
+	Mage = { "707861613", "707897309", "707853694", "707742142", "707855907", "707829716", "707876443", "707894699", "707826056" },
+	Ninja = { "656118852", "656121766", "656117878", "656117400", "656118341", "656115606", "656119721", "656121397", "656114359" },
+	Pirate = { "750783738", "750785693", "750782230", "750781874", "750782770", "750780242", "750784579", "750785176", "750779899" },
+	Robot = { "616091570", "616095330", "616090535", "616088211", "616089559", "616087089", "616092998", "616094091", "616086039" },
+	Rthro = { "2510198475", "2510202577", "2510197830", "2510197257", "2510196951", "2510195892", "2510199791", "2510201162", "2510192778" },
+	Stylish = { "616140816", "616146177", "616139451", "616136790", "616138447", "616134815", "616143378", "616144772", "616133594" },
+	Superhero = { "616117076", "616122287", "616115533", "616111295", "616113536", "616108001", "616119360", "616120861", "616104706" },
+	Toy = { "782842708", "782843345", "782847020", "782841498", "782845736", "782846423", "782844582", "782845186", "782843869" },
+	Vampire = { "1083462077", "1083473930", "1083455352", "1083445855", "1083450166", "1083443587", "1083464683", "1083467779", "1083439238" },
+	Werewolf = { "1083216690", "1083178339", "1083218792", "1083195517", "1083214717", "1083189019", "1083222527", "1083225406", "1083182000" },
+	Zombie = { "616163682", "616168032", "616161997", "616158929", "616160636", "616157476", "616165109", "616166655", "616156119" },
+}
+
+function WorldState.avatarPackSlots(ids)
+	local function one(name, id) return { { name = name, id = "rbxassetid://" .. id } } end
+	return {
+		run = one("RunAnim", ids[1]), walk = one("WalkAnim", ids[2]), jump = one("JumpAnim", ids[3]),
+		idle = { { name = "Animation1", id = "rbxassetid://" .. ids[4] }, { name = "Animation2", id = "rbxassetid://" .. ids[5] } },
+		fall = one("FallAnim", ids[6]), swim = one("Swim", ids[7]), swimidle = one("SwimIdle", ids[8]), climb = one("ClimbAnim", ids[9]),
+	}
+end
 
 function WorldState.avatarAnimSet(look, desc)
 	local set = {}
@@ -18143,9 +18141,22 @@ function WorldState.avatarAnimSet(look, desc)
 			if #list > 0 then set[slot.Name] = list end
 		end
 	end
+	local function stock(slot)
+		local list = set[slot]
+		if not list then return true end
+		for _, entry in ipairs(list) do
+			local n = tostring(entry.id):match("%d+")
+			if n and not WorldState.avatarStockAnims[n] then return false end
+		end
+		return true
+	end
 	for field, slots in pairs(WorldState.avatarPackFields) do
 		local ok, id = pcall(function() return desc and desc[field] end)
-		if ok and type(id) == "number" and id ~= 0 then
+		local missing = false
+		for _, slot in ipairs(slots) do
+			if stock(slot) then missing = true end
+		end
+		if ok and type(id) == "number" and id ~= 0 and missing then
 			for _, obj in ipairs(WorldState.loadAsset(id) or {}) do
 				local all = obj:GetDescendants()
 				table.insert(all, obj)
@@ -18159,29 +18170,26 @@ function WorldState.avatarAnimSet(look, desc)
 				end
 				for slot, list in pairs(found) do set[slot] = list end
 			end
+			local still = false
+			for _, slot in ipairs(slots) do
+				if stock(slot) then still = true end
+			end
+			if still then
+				local info = WorldState.avatarItemInfo(id)
+				local name = tostring(info and info.name or ""):lower()
+				for pack, ids in pairs(WorldState.avatarPacks) do
+					if name:sub(1, #pack) == pack:lower() then
+						local lists = WorldState.avatarPackSlots(ids)
+						for _, slot in ipairs(slots) do
+							if stock(slot) and lists[slot] then set[slot] = lists[slot] end
+						end
+						break
+					end
+				end
+			end
 		end
 	end
 	return set
-end
-
-function WorldState.avatarSwapAnims(target, list)
-	local mine = {}
-	for _, a in ipairs(target:GetChildren()) do
-		if a:IsA("Animation") then mine[#mine + 1] = a end
-	end
-	for i, a in ipairs(mine) do
-		local want
-		for _, entry in ipairs(list) do
-			if entry.name == a.Name then want = entry.id end
-		end
-		if not want and #mine == #list then want = list[i].id end
-		if want and want ~= a.AnimationId then
-			local fresh = a:Clone()
-			fresh.AnimationId = want
-			a:Destroy()
-			fresh.Parent = target
-		end
-	end
 end
 
 function WorldState.avatarAnimReset(char)
@@ -18195,7 +18203,7 @@ function WorldState.avatarAnimReset(char)
 	end
 end
 
-function WorldState.avatarAnimate(char, look)
+function WorldState.avatarAnimate(char, look, force)
 	local A = WorldState.avatar
 	local animate = char:FindFirstChild("Animate")
 	if not animate then return false end
@@ -18213,36 +18221,215 @@ function WorldState.avatarAnimate(char, look)
 	end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local lookR15 = look ~= nil and look:FindFirstChild("UpperTorso") ~= nil
-	if Config.AvatarAnimations == false or not hum or hum.RigType ~= Enum.HumanoidRigType.R15 or not lookR15 then
+	if (Config.AvatarAnimations == false and not force) or not hum or hum.RigType ~= Enum.HumanoidRigType.R15 or not lookR15 then
 		WorldState.avatarAnimReset(char)
 		return false
-	end
-	local own = WorldState.avatarOwnAnims()
-	for slot, list in pairs(A.animOrig[char]) do
-		if WorldState.avatarMoveSlots[slot] then
-			for _, entry in ipairs(list) do
-				local n = tostring(entry.id):match("%d+")
-				if n and not own[n] and not WorldState.avatarStockAnims[n] then
-					WorldState.avatarAnimReset(char)
-					WorldState.avatarStatus("This game uses its own animations, so they were kept.")
-					return false
-				end
-			end
-		end
 	end
 	local desc = (look == A.look and A.desc) or (A.descOf and A.descOf[look])
 	local set = WorldState.avatarAnimSet(look, desc)
 	if not char.Parent or A.applied[char] == nil then return false end
-	local count = 0
+	local swapped, custom = {}, false
 	for slot, list in pairs(set) do
 		local target = animate:FindFirstChild(slot)
 		if target then
 			WorldState.avatarSwapAnims(target, list)
-			count += 1
+			swapped[#swapped + 1] = slot
+			for _, entry in ipairs(list) do
+				local n = tostring(entry.id):match("%d+")
+				if n and not WorldState.avatarStockAnims[n] then custom = true end
+			end
 		end
 	end
-	if count > 0 and char == LocalPlayer.Character then WorldState.avatarStatus("Loaded " .. count .. " animation sets from " .. look.Name .. ".") end
+	if char == LocalPlayer.Character and not force then
+		table.sort(swapped)
+		if #swapped == 0 then
+			WorldState.avatarStatus("No animations found for " .. look.Name .. ".")
+		elseif custom then
+			WorldState.avatarStatus("Animations from " .. look.Name .. ": " .. table.concat(swapped, ", ") .. ".")
+		else
+			WorldState.avatarStatus(look.Name .. " uses Roblox's default animations.")
+		end
+	end
 	return true
+end
+function WorldState.avatarSwapAnims(target, list)
+	local mine = {}
+	for _, a in ipairs(target:GetChildren()) do
+		if a:IsA("Animation") then mine[#mine + 1] = a end
+	end
+	if #list == 0 then return end
+	for i, a in ipairs(mine) do
+		local want
+		for _, entry in ipairs(list) do
+			if entry.name == a.Name then want = entry.id end
+		end
+		if not want then want = (list[i] or list[#list]).id end
+		if want and want ~= a.AnimationId then
+			local fresh = a:Clone()
+			fresh.AnimationId = want
+			a:Destroy()
+			fresh.Parent = target
+		end
+	end
+end
+
+WorldState.avatarStockSlots = {
+	["507766666"] = "idle", ["507766951"] = "idle", ["507766388"] = "idle", ["507777826"] = "walk", ["507767714"] = "run",
+	["507765000"] = "jump", ["507767968"] = "fall", ["507765644"] = "climb", ["507784897"] = "swim", ["507785072"] = "swimidle",
+}
+
+function WorldState.avatarShadowStop(char)
+	local A = WorldState.avatar
+	local shadow = A.shadows and char and A.shadows[char]
+	if shadow then
+		A.shadows[char] = nil
+		pcall(shadow.stop)
+	end
+end
+
+function WorldState.avatarShadow(char, set)
+	local A = WorldState.avatar
+	A.shadows = A.shadows or setmetatable({}, { __mode = "k" })
+	WorldState.avatarShadowStop(char)
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local animator = hum and hum:FindFirstChildOfClass("Animator")
+	if not animator or hum.RigType ~= Enum.HumanoidRigType.R15 or type(set) ~= "table" or not next(set) then return false end
+	local slotOf = {}
+	for id, slot in pairs(WorldState.avatarStockSlots) do slotOf[id] = { slot = slot } end
+	local animate = char:FindFirstChild("Animate")
+	for _, config in ipairs(animate and animate:GetChildren() or {}) do
+		if WorldState.avatarMoveSlots[config.Name] then
+			for _, a in ipairs(config:GetChildren()) do
+				local n = a:IsA("Animation") and tostring(a.AnimationId):match("%d+")
+				if n then slotOf[n] = { slot = config.Name, name = a.Name } end
+			end
+		end
+	end
+	local loaded, ours, active = {}, {}, {}
+	local function trackFor(entry)
+		local track = loaded[entry.id]
+		if track then return track end
+		local anim = Instance.new("Animation")
+		anim.AnimationId = entry.id
+		local ok, result = pcall(animator.LoadAnimation, animator, anim)
+		if ok and result then
+			loaded[entry.id] = result
+			ours[result] = true
+			return result
+		end
+	end
+	local function pick(info)
+		local list = set[info.slot]
+		if not list or #list == 0 then return end
+		for _, entry in ipairs(list) do
+			if info.name and entry.name == info.name then return entry end
+		end
+		return list[1]
+	end
+	local shadow = {}
+	local step
+	function shadow.stop()
+		if step then step:Disconnect() end
+		for track, info in pairs(active) do
+			pcall(function()
+				if track.IsPlaying then track:AdjustWeight(info.weight, 0.1) end
+			end)
+		end
+		for _, track in pairs(loaded) do pcall(function() track:Stop(0.1) end) end
+		table.clear(active)
+	end
+	step = RunService.Stepped:Connect(function()
+		if not char.Parent or not animator.Parent then
+			WorldState.avatarShadowStop(char)
+			return
+		end
+		local ok, tracks = pcall(animator.GetPlayingAnimationTracks, animator)
+		local seen = {}
+		for _, track in ipairs(ok and tracks or {}) do
+			if not ours[track] then
+				local info = active[track]
+				if not info then
+					local anim = track.Animation
+					local n = anim and tostring(anim.AnimationId):match("%d+")
+					local entry = n and slotOf[n] and pick(slotOf[n])
+					local rep = entry and tostring(entry.id):match("%d+") ~= n and trackFor(entry)
+					if rep then
+						info = { rep = rep, weight = track.WeightTarget > 0.01 and track.WeightTarget or 1 }
+						active[track] = info
+						pcall(function() rep.Priority = track.Priority end)
+						rep:Play(0.15, info.weight, track.Speed)
+					end
+				end
+				if info then
+					seen[track] = true
+					if track.WeightTarget > 0.002 then
+						info.weight = track.WeightTarget
+						track:AdjustWeight(0.001, 0)
+					end
+					if not info.rep.IsPlaying then info.rep:Play(0.1, info.weight, track.Speed) end
+					if math.abs(info.rep.WeightTarget - info.weight) > 0.01 then info.rep:AdjustWeight(info.weight, 0.1) end
+					if math.abs(info.rep.Speed - track.Speed) > 0.01 then info.rep:AdjustSpeed(track.Speed) end
+				end
+			end
+		end
+		for track, info in pairs(active) do
+			if not seen[track] then
+				active[track] = nil
+				local shared = false
+				for _, other in pairs(active) do
+					if other.rep == info.rep then shared = true end
+				end
+				if not shared then info.rep:Stop(0.15) end
+			end
+		end
+	end)
+	A.shadows[char] = shadow
+	return true
+end
+
+function WorldState.avatarFitPart(part, target)
+	if not (part:IsA("BasePart") and target:IsA("BasePart")) then return end
+	local from, to = part.Size, target.Size
+	if not part:IsA("MeshPart") then
+		local mesh = part:FindFirstChildWhichIsA("SpecialMesh")
+		if mesh and mesh.MeshType == Enum.MeshType.FileMesh and from.X > 0 and from.Y > 0 and from.Z > 0 then
+			pcall(function() mesh.Scale = mesh.Scale * Vector3.new(to.X / from.X, to.Y / from.Y, to.Z / from.Z) end)
+		end
+	end
+	pcall(function() part.Size = to end)
+end
+
+function WorldState.avatarScaleAccessory(acc, k)
+	if math.abs(k - 1) < 0.01 then return end
+	if acc:FindFirstChildWhichIsA("WrapLayer", true) then return end
+	for _, d in ipairs(acc:GetDescendants()) do
+		if d:IsA("BasePart") then
+			if not d:IsA("MeshPart") then
+				local mesh = d:FindFirstChildWhichIsA("SpecialMesh")
+				if mesh and mesh.MeshType == Enum.MeshType.FileMesh then pcall(function() mesh.Scale = mesh.Scale * k end) end
+			end
+			pcall(function() d.Size = d.Size * k end)
+		elseif d:IsA("Attachment") then
+			pcall(function() d.Position = d.Position * k end)
+		end
+	end
+end
+
+function WorldState.avatarAccessoryRatio(char, source, acc)
+	local handle = acc:FindFirstChild("Handle")
+	local att = handle and handle:FindFirstChildWhichIsA("Attachment")
+	if not (att and source) then return 1 end
+	for _, part in ipairs(char:GetChildren()) do
+		if part:IsA("BasePart") and part:FindFirstChild(att.Name) then
+			local theirs = source:FindFirstChild(part.Name)
+			if theirs and theirs:IsA("BasePart") then
+				local a, b = part.Size, theirs.Size
+				if b.X > 0 and b.Y > 0 and b.Z > 0 then return (a.X / b.X + a.Y / b.Y + a.Z / b.Z) / 3 end
+			end
+			return 1
+		end
+	end
+	return 1
 end
 
 function WorldState.avatarEmotes(hum, desc)
@@ -18258,6 +18445,82 @@ function WorldState.avatarEmotes(hum, desc)
 	if okE and emotes then pcall(own.SetEmotes, own, emotes) end
 	local okQ, equipped = pcall(desc.GetEquippedEmotes, desc)
 	if okQ and equipped then pcall(own.SetEquippedEmotes, own, equipped) end
+end
+
+WorldState.avatarAnimTypes = { [48] = true, [50] = true, [51] = true, [52] = true, [53] = true, [54] = true, [55] = true, [56] = true, [61] = true, [78] = true }
+
+function WorldState.httpJson(url)
+	local fn = (type(request) == "function" and request) or (type(http_request) == "function" and http_request)
+		or (type(syn) == "table" and type(syn.request) == "function" and syn.request) or nil
+	local body
+	if fn then
+		local ok, res = pcall(fn, { Url = url, Method = "GET" })
+		if ok and type(res) == "table" then
+			local code = tonumber(res.StatusCode or res.Status or res.status_code)
+			if code == nil or (code >= 200 and code < 300) then body = res.Body or res.body end
+		end
+	end
+	if type(body) ~= "string" then
+		local ok, res = pcall(function() return game:HttpGet(url) end)
+		if ok then body = res end
+	end
+	if type(body) ~= "string" then return nil end
+	local ok, data = pcall(function() return game:GetService("HttpService"):JSONDecode(body) end)
+	return ok and data or nil
+end
+
+function WorldState.avatarWearing(userId)
+	local A = WorldState.avatar
+	A.wearing = A.wearing or {}
+	if A.wearing[userId] then return A.wearing[userId] end
+	local ids, seen = {}, {}
+	local function add(id)
+		id = tonumber(id)
+		if id and id > 0 and not seen[id] then
+			seen[id] = true
+			ids[#ids + 1] = id
+		end
+	end
+	local data = WorldState.httpJson("https://avatar.roblox.com/v1/users/" .. tostring(userId) .. "/currently-wearing")
+	if type(data) == "table" and type(data.assetIds) == "table" then
+		for _, id in ipairs(data.assetIds) do add(id) end
+	end
+	if #ids == 0 then
+		local desc = WorldState.avatarDesc(userId)
+		if desc then
+			local ok, list = pcall(function() return desc:GetAccessories(true) end)
+			for _, a in ipairs(ok and type(list) == "table" and list or {}) do add(a.AssetId) end
+			for _, field in ipairs({ "GraphicTShirt", "Shirt", "Pants", "Face", "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }) do
+				local okField, value = pcall(function() return desc[field] end)
+				if okField then add(value) end
+			end
+		end
+	end
+	A.wearing[userId] = ids
+	return ids
+end
+
+function WorldState.avatarItemInfo(id)
+	local A = WorldState.avatar
+	A.items = A.items or {}
+	if A.items[id] then return A.items[id] end
+	local market = game:GetService("MarketplaceService")
+	local ok, info = pcall(function() return market:GetProductInfoAsync(id, Enum.InfoType.Asset) end)
+	if not (ok and type(info) == "table") then ok, info = pcall(function() return market:GetProductInfo(id, Enum.InfoType.Asset) end) end
+	info = ok and type(info) == "table" and info or {}
+	local limited = info.IsLimited == true or info.IsLimitedUnique == true
+	local price = info.IsForSale ~= false and tonumber(info.PriceInRobux) or nil
+	local collectible = type(info.CollectiblesItemDetails) == "table" and info.CollectiblesItemDetails or nil
+	local resale = collectible and tonumber(collectible.CollectibleLowestResalePrice)
+	if resale and resale > 0 then price = resale end
+	if limited and not (resale and resale > 0) then
+		local data = WorldState.httpJson("https://catalog.roblox.com/v1/catalog/items/" .. tostring(id) .. "/details?itemType=Asset")
+		local lowest = type(data) == "table" and tonumber(data.lowestPrice)
+		if lowest and lowest > 0 then price = lowest end
+	end
+	local item = { id = id, name = type(info.Name) == "string" and info.Name or ("Item " .. tostring(id)), price = price, type = tonumber(info.AssetTypeId) }
+	A.items[id] = item
+	return item
 end
 
 function WorldState.avatarWear(char, look)
@@ -18288,6 +18551,7 @@ function WorldState.avatarRestore(char)
 	A.applied[char] = nil
 	WorldState.avatarUnhide(rec)
 	WorldState.avatarAnimReset(char)
+	WorldState.avatarShadowStop(char)
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local own = char == LocalPlayer.Character and hum and hum:FindFirstChildOfClass("HumanoidDescription")
 	if own and A.emoteOrig then
@@ -19429,6 +19693,7 @@ do
 		if key == "__config" then Alias.current = nil end
 		if session and session.cleanup then pcall(session.cleanup) end
 		if session and session.dress then pcall(session.dress) end
+		if session and session.wearStop then pcall(session.wearStop) end
 	end
 
 	function Alias.stopAll()
@@ -20352,6 +20617,339 @@ do
 		schedule()
 	end
 
+	function Alias.wearAssetId(image)
+		if type(image) ~= "string" then return end
+		local low = image:lower()
+		if not low:find("type=asset", 1, true) then return end
+		return low:match("[?&]id=(%d+)")
+	end
+
+	function Alias.wearState()
+		local W = Alias.wear
+		if not W then
+			W = { sessions = {}, records = {}, clones = {}, cloneSig = {}, watched = setmetatable({}, { __mode = "k" }) }
+			Alias.wear = W
+		end
+		return W
+	end
+
+	function Alias.wearOrig(inst, prop)
+		local W = Alias.wear
+		local r = W and W.records[inst]
+		local e = r and r[prop]
+		local value = inst[prop]
+		if e and value == e.alias then return e.orig end
+		return value
+	end
+
+	function Alias.wearSet(owner, inst, prop, value)
+		local W = Alias.wear
+		local r = W.records[inst]
+		if not r then
+			r = {}
+			W.records[inst] = r
+		end
+		local e = r[prop]
+		if not e then
+			local ok, current = pcall(function() return inst[prop] end)
+			if not ok then return end
+			e = { orig = current }
+			r[prop] = e
+			e.conn = inst:GetPropertyChangedSignal(prop):Connect(function()
+				if inst[prop] ~= e.alias then
+					e.orig = inst[prop]
+					Alias.wearQueue()
+				end
+			end)
+		elseif inst[prop] ~= e.alias then
+			e.orig = inst[prop]
+		end
+		e.owner = owner
+		e.alias = value
+		if inst[prop] ~= value then pcall(function() inst[prop] = value end) end
+	end
+
+	function Alias.wearRelease(owner)
+		local W = Alias.wear
+		if not W then return end
+		for inst, r in pairs(W.records) do
+			for prop, e in pairs(r) do
+				if owner == nil or e.owner == owner then
+					e.conn:Disconnect()
+					r[prop] = nil
+					pcall(function()
+						if inst[prop] == e.alias then inst[prop] = e.orig end
+					end)
+				end
+			end
+			if not next(r) then W.records[inst] = nil end
+		end
+		for container, list in pairs(W.clones) do
+			if owner == nil or list.owner == owner then
+				for _, clone in ipairs(list) do pcall(function() clone:Destroy() end) end
+				W.clones[container] = nil
+				W.cloneSig[container] = nil
+			end
+		end
+	end
+
+	function Alias.wearCloned(inst)
+		local W = Alias.wear
+		for _, list in pairs(W.clones) do
+			for _, clone in ipairs(list) do
+				if inst == clone or inst:IsDescendantOf(clone) then return true end
+			end
+		end
+		return false
+	end
+
+	function Alias.wearQueue()
+		local W = Alias.wear
+		if not W or W.queued or not next(W.sessions) then return end
+		W.queued = true
+		task.delay(0.1, function()
+			W.queued = false
+			if not next(W.sessions) then return end
+			local ok, err = pcall(Alias.wearScan)
+			if not ok and Config.PlayerAliasDiagnostics then warn("[Larp Tool] Currently Wearing: " .. tostring(err)) end
+		end)
+	end
+
+	function Alias.wearWatch()
+		local W = Alias.wear
+		if W.conn then return end
+		local function hook(d)
+			if W.watched[d] or not (d:IsA("ImageLabel") or d:IsA("ImageButton")) then return end
+			W.watched[d] = d:GetPropertyChangedSignal("Image"):Connect(function()
+				local r = W.records[d]
+				if r and r.Image and d.Image == r.Image.alias then return end
+				if Alias.wearAssetId(d.Image) then Alias.wearQueue() end
+			end)
+			if Alias.wearAssetId(d.Image) then Alias.wearQueue() end
+		end
+		W.conn = Gui.DescendantAdded:Connect(function(d) pcall(hook, d) end)
+		for _, d in ipairs(Gui:GetDescendants()) do pcall(hook, d) end
+	end
+
+	function Alias.wearUnwatch()
+		local W = Alias.wear
+		if not W then return end
+		if W.conn then
+			W.conn:Disconnect()
+			W.conn = nil
+		end
+		for d, c in pairs(W.watched) do
+			c:Disconnect()
+			W.watched[d] = nil
+		end
+	end
+
+	function Alias.wearPrice(item, sample)
+		if item.price == nil then return "Off Sale" end
+		if item.price == 0 then return "Free" end
+		local text = tostring(math.floor(item.price))
+		if sample and sample:find(",", 1, true) then
+			text = text:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+		end
+		return text
+	end
+
+	function Alias.wearFill(owner, tile, image, item, oldName, set)
+		set(owner, image, "Image", (Alias.wearOrig(image, "Image"):gsub("([?&][iI][dD]=)%d+", "%1" .. item.id, 1)))
+		local nameLabel, priceLabel, longest = nil, nil, -1
+		for _, d in ipairs(tile:GetDescendants()) do
+			if d:IsA("TextLabel") or d:IsA("TextButton") then
+				local text = Alias.wearOrig(d, "Text")
+				local low = text:lower()
+				if text:match("^%s*[%d,%.]+%s*$") or low:match("^%s*free%s*$") or low:match("^%s*off%s*sale%s*$") then
+					priceLabel = priceLabel or d
+				elseif oldName and text == oldName then
+					nameLabel = d
+					longest = math.huge
+				elseif #text > longest and text:match("%S") then
+					nameLabel, longest = d, #text
+				end
+			end
+		end
+		if nameLabel then set(owner, nameLabel, "Text", item.name) end
+		if priceLabel then set(owner, priceLabel, "Text", Alias.wearPrice(item, Alias.wearOrig(priceLabel, "Text"))) end
+	end
+
+	function Alias.wearScan()
+		local W = Alias.wear
+		local found = {}
+		for _, d in ipairs(Gui:GetDescendants()) do
+			if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and not Alias.wearCloned(d) then
+				local id = Alias.wearAssetId(Alias.wearOrig(d, "Image"))
+				if id then found[#found + 1] = { image = d, id = id } end
+			end
+		end
+		local count = {}
+		for _, info in ipairs(found) do
+			local node, depth = info.image.Parent, 0
+			while node and node ~= Gui and depth < 10 do
+				count[node] = (count[node] or 0) + 1
+				node, depth = node.Parent, depth + 1
+			end
+		end
+		local groups = {}
+		for _, info in ipairs(found) do
+			local child, node, depth = info.image, info.image.Parent, 0
+			local container
+			while node and node ~= Gui and depth < 10 do
+				if count[node] >= 2 then
+					container = node
+					break
+				end
+				child, node, depth = node, node.Parent, depth + 1
+			end
+			if not container then
+				child, node, depth = info.image, info.image.Parent, 0
+				while node and node ~= Gui and depth < 6 do
+					if node:IsA("ScrollingFrame") or node:FindFirstChildWhichIsA("UIGridStyleLayout") then
+						container = node
+						break
+					end
+					child, node, depth = node, node.Parent, depth + 1
+				end
+			end
+			if container and child ~= info.image and child:IsA("GuiObject") then
+				local group = groups[container]
+				if not group then
+					group = { tiles = {}, byTile = {} }
+					groups[container] = group
+				end
+				if not group.byTile[child] then
+					local entry = { tile = child, image = info.image, id = info.id }
+					group.byTile[child] = entry
+					table.insert(group.tiles, entry)
+				end
+			end
+		end
+		local used = {}
+		for container, group in pairs(groups) do
+			local best, bestCount = nil, 0
+			for _, S in pairs(W.sessions) do
+				local n = 0
+				for _, entry in ipairs(group.tiles) do
+					if S.set[entry.id] then n += 1 end
+				end
+				if n > bestCount and n >= math.max(1, math.ceil(#group.tiles * 0.5)) then best, bestCount = S, n end
+			end
+			if best then
+				used[container] = true
+				table.sort(group.tiles, function(a, b)
+					local la, lb = a.tile.LayoutOrder, b.tile.LayoutOrder
+					if la ~= lb then return la < lb end
+					local pa, pb = a.tile.AbsolutePosition, b.tile.AbsolutePosition
+					if pa.Y ~= pb.Y then return pa.Y < pb.Y end
+					return pa.X < pb.X
+				end)
+				local complete = true
+				for position, entry in ipairs(group.tiles) do
+					local index = best.rank[entry.id]
+					if not index then
+						index = position
+						complete = false
+					end
+					local item = best.items[index]
+					if item then
+						local r = W.records[entry.tile]
+						if r and r.Visible then Alias.wearSet(best, entry.tile, "Visible", true) end
+						Alias.wearFill(best, entry.tile, entry.image, item, best.names[entry.id], Alias.wearSet)
+					else
+						Alias.wearSet(best, entry.tile, "Visible", false)
+					end
+				end
+				local extra = {}
+				if complete and #group.tiles == best.total then
+					for i = best.total + 1, #best.items do extra[#extra + 1] = best.items[i] end
+				end
+				local sig = {}
+				for _, item in ipairs(extra) do sig[#sig + 1] = tostring(item.id) end
+				sig = table.concat(sig, ",")
+				if W.cloneSig[container] ~= sig then
+					for _, clone in ipairs(W.clones[container] or {}) do pcall(function() clone:Destroy() end) end
+					W.clones[container] = nil
+					W.cloneSig[container] = sig
+					local last = group.tiles[#group.tiles]
+					if #extra > 0 and last then
+						local list = { owner = best }
+						W.clones[container] = list
+						for i, item in ipairs(extra) do
+							local clone = WorldState.avatarKeep(last.tile)
+							if clone then
+								clone.Name = last.tile.Name .. "Alias" .. i
+								pcall(function() clone.LayoutOrder = last.tile.LayoutOrder + i end)
+								local image
+								for _, d in ipairs(clone:GetDescendants()) do
+									if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and Alias.wearAssetId(d.Image) then
+										image = d
+										break
+									end
+								end
+								if image then
+									Alias.wearFill(best, clone, image, item, nil, function(_, inst, prop, value)
+										pcall(function() inst[prop] = value end)
+									end)
+								end
+								pcall(function() clone.Visible = true end)
+								table.insert(list, clone)
+								clone.Parent = container
+							end
+						end
+					end
+				end
+			end
+		end
+		for container, list in pairs(W.clones) do
+			if not used[container] or not container.Parent then
+				for _, clone in ipairs(list) do pcall(function() clone:Destroy() end) end
+				W.clones[container] = nil
+				W.cloneSig[container] = nil
+			end
+		end
+	end
+
+	function Alias.wearStart(session, player, entry)
+		local W = Alias.wearState()
+		session.wearStop = function()
+			local S = W.sessions[session]
+			W.sessions[session] = nil
+			if S then Alias.wearRelease(S) end
+			if not next(W.sessions) then Alias.wearUnwatch() end
+		end
+		task.spawn(function()
+			local id = entry.userId
+			if not id then
+				local ok, result = pcall(Players.GetUserIdFromNameAsync, Players, entry.username)
+				id = ok and result or nil
+			end
+			if not id or Alias.sessions[session.key] ~= session then return end
+			local function list(userId)
+				local out = {}
+				for _, assetId in ipairs(WorldState.avatarWearing(userId)) do
+					local info = WorldState.avatarItemInfo(assetId)
+					if not (info.type and WorldState.avatarAnimTypes[info.type]) then out[#out + 1] = info end
+				end
+				return out
+			end
+			local before = list(player.UserId)
+			local items = list(id)
+			if Alias.sessions[session.key] ~= session then return end
+			local S = { items = items, rank = {}, names = {}, set = {}, total = #before }
+			for i, info in ipairs(before) do
+				local key = tostring(info.id)
+				S.rank[key] = i
+				S.names[key] = info.name
+				S.set[key] = true
+			end
+			W.sessions[session] = S
+			Alias.wearWatch()
+			Alias.wearQueue()
+		end)
+	end
+
 	function Alias.sync()
 		if Alias.sessions.__config then Alias.stop("__config") end
 		if not Config.PlayerAliasEnabled then
@@ -20422,17 +21020,20 @@ do
 	end
 
 	function Alias.swapText(text, pairsList)
+		local lower = text:lower()
 		local out, pos = {}, 1
 		while pos <= #text do
-			local bestA, bestB, bestTo
+			local bestA, bestB, bestTo, bestFrom
 			for _, pair in ipairs(pairsList) do
-				local from = pair[1]
-				if from ~= "" and from ~= pair[2] then
-					local a, b = text:find(from, pos, true)
-					if a and (not bestA or a < bestA or (a == bestA and b > bestB)) then bestA, bestB, bestTo = a, b, pair[2] end
+				local from = pair[1]:lower()
+				if from ~= "" and pair[1] ~= pair[2] then
+					local a, b = lower:find(from, pos, true)
+					if a and (not bestA or a < bestA or (a == bestA and b > bestB)) then bestA, bestB, bestTo, bestFrom = a, b, pair[2], pair[1] end
 				end
 			end
 			if not bestA then break end
+			local found = text:sub(bestA, bestB)
+			if found ~= bestFrom and found == found:upper() and found ~= found:lower() then bestTo = bestTo:upper() end
 			out[#out + 1] = text:sub(pos, bestA - 1)
 			out[#out + 1] = bestTo
 			pos = bestB + 1
@@ -20481,6 +21082,13 @@ do
 				store.texts[label] = original
 			end
 			local wanted = Alias.swapText(original, swaps)
+			if wanted ~= original then
+				store.replaced = true
+				if store.tag then
+					store.tag:Destroy()
+					store.tag = nil
+				end
+			end
 			if wanted ~= current then
 				store.busy[label] = true
 				store.written[label] = wanted
@@ -20525,6 +21133,46 @@ do
 		end
 	end
 
+	function Alias.selfTag(char, hum, text, store)
+		if store.tag then
+			store.tag:Destroy()
+			store.tag = nil
+		end
+		if store.replaced then return end
+		local okType, kind = pcall(function() return hum.DisplayDistanceType end)
+		if okType and kind == Enum.HumanoidDisplayDistanceType.None then return end
+		local head = char:FindFirstChild("Head")
+		if not (head and head:IsA("BasePart")) then return end
+		local gui = Instance.new("BillboardGui")
+		gui.Name = "LogicNameTag"
+		gui.Adornee = head
+		gui.AlwaysOnTop = true
+		gui.LightInfluence = 0
+		gui.Size = UDim2.fromOffset(240, 24)
+		gui.StudsOffsetWorldSpace = Vector3.new(0, head.Size.Y * 0.5 + 1.05, 0)
+		local okDistance, distance = pcall(function() return hum.NameDisplayDistance end)
+		gui.MaxDistance = okDistance and type(distance) == "number" and distance > 0 and distance or 100
+		local label = Instance.new("TextLabel")
+		label.Name = "Name"
+		label.BackgroundTransparency = 1
+		label.Size = UDim2.fromScale(1, 1)
+		label.Font = Enum.Font.GothamMedium
+		label.TextSize = 18
+		label.TextColor3 = Color3.new(1, 1, 1)
+		label.TextStrokeColor3 = Color3.new(0, 0, 0)
+		label.TextStrokeTransparency = 0.55
+		label.Text = text
+		label.Parent = gui
+		gui.Parent = Screen.Parent or Gui
+		store.tag = gui
+		table.insert(store.conns, RunService.RenderStepped:Connect(function()
+			if store.tag ~= gui then return end
+			local camera = workspace.CurrentCamera
+			local near = camera and (camera.CFrame.Position - head.Position).Magnitude < 2.5
+			gui.Enabled = head.Parent ~= nil and not near and hum.Health > 0
+		end))
+	end
+
 	function Alias.dressPlayer(session, player, entry)
 		local tagged = {}
 		local conns = {}
@@ -20542,6 +21190,7 @@ do
 					if Alias.sessions[session.key] == session and hum.DisplayName ~= shown then pcall(function() hum.DisplayName = shown end) end
 				end))
 				pcall(Alias.nameTags, player, char, shown, entry.username, store)
+				if player == LocalPlayer then pcall(Alias.selfTag, char, hum, shown, store) end
 			end
 			if not entry.avatarUser then return end
 			local deadline = clock() + 5
@@ -20557,9 +21206,24 @@ do
 			local A = WorldState.avatar
 			local rec = A.applied[char] or { hidden = {} }
 			A.applied[char] = rec
+			rec.fit = true
 			WorldState.avatarUnhide(rec)
 			local ok, err = pcall(WorldState.avatarDress, char, hum, look, rec)
 			if not ok then warn("[Larp Tool] avatar: " .. tostring(err)) end
+			if hum.RigType ~= Enum.HumanoidRigType.R15 then return end
+			if not char:FindFirstChild("Animate") then char:WaitForChild("Animate", 5) end
+			if Alias.sessions[session.key] ~= session or not char.Parent then return end
+			if player == LocalPlayer then
+				local okA, errA = pcall(WorldState.avatarAnimate, char, look, true)
+				if not okA then warn("[Larp Tool] animations: " .. tostring(errA)) end
+			else
+				local desc = A.descOf and A.descOf[look]
+				local okSet, set = pcall(WorldState.avatarAnimSet, look, desc)
+				if okSet and Alias.sessions[session.key] == session and char.Parent then
+					local okS, errS = pcall(WorldState.avatarShadow, char, set)
+					if not okS then warn("[Larp Tool] animations: " .. tostring(errS)) end
+				end
+			end
 		end
 		conns[#conns + 1] = player.CharacterAdded:Connect(function(char) task.spawn(apply, char) end)
 		task.spawn(apply, player.Character)
@@ -20567,12 +21231,17 @@ do
 			for _, c in ipairs(conns) do c:Disconnect() end
 			for _, c in pairs(store.watch) do c:Disconnect() end
 			if store.gui then store.gui:Disconnect() end
+			if store.tag then
+				store.tag:Destroy()
+				store.tag = nil
+			end
 			for label, text in pairs(store.texts) do
 				if label.Parent and label.Text == store.written[label] then pcall(function() label.Text = text end) end
 			end
 			for hum, name in pairs(tagged) do pcall(function() hum.DisplayName = name end) end
 			local char = player.Character
 			if char and WorldState.avatar.applied[char] then WorldState.avatarRestore(char) end
+			if char then WorldState.avatarShadowStop(char) end
 		end
 	end
 
@@ -20602,6 +21271,7 @@ do
 			end)
 		end
 		Alias.dressPlayer(session, player, entry)
+		if entry.thumbs and entry.username then Alias.wearStart(session, player, entry) end
 		Alias.updateStatus()
 		if Alias.renderList then Alias.renderList() end
 	end
@@ -20641,6 +21311,13 @@ do
 			Theme.notify("Larp Tool", "Use a Roblox username without spaces or symbols.")
 			return
 		end
+		if kind == "username" then
+			entry = entry or {}
+			entry.username = value
+			Alias.entries[player.UserId] = entry
+			Alias.enable(player)
+			return
+		end
 		task.spawn(function()
 			local id, exact, display = Alias.resolve(value)
 			if (kind == "replace" or kind == "character") and not id then
@@ -20650,11 +21327,9 @@ do
 			exact = exact or value
 			local e = Alias.entries[player.UserId] or {}
 			if kind == "replace" then
-				e.username, e.display, e.thumbs = exact, display or exact, true
+				e.username, e.display, e.thumbs, e.userId = exact, display or exact, true, id
 				e.avatarUser = Config.PlayerAliasCharacter ~= false and exact or nil
 				e.avatarFromReplace = e.avatarUser ~= nil
-			elseif kind == "username" then
-				e.username = exact
 			elseif kind == "character" then
 				e.avatarUser = exact
 				e.avatarFromReplace = nil
@@ -20721,6 +21396,16 @@ do
 			item("Set Display Name...", "display"),
 			item("Change Username...", "username"),
 			item("Change Character...", "character"),
+			{ "Copy Username", function()
+				Theme.closeContextMenu()
+				local copy = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
+					or (type(syn) == "table" and type(syn.write_clipboard) == "function" and syn.write_clipboard) or nil
+				if copy and pcall(copy, player.Name) then
+					Theme.notify("Larp Tool", "Copied @" .. player.Name .. ".")
+				else
+					Theme.notify("Larp Tool", "Copying is not available in this executor.")
+				end
+			end },
 		}
 		if entry then
 			table.insert(specs, { "Clear Replacement", function()
@@ -23711,7 +24396,7 @@ do
 	createToggle(p, "Enabled", "PlayerAliasEnabled", { onChange = alias.sync })
 
 	createSection(p, "Server Players")
-	Theme.note(p, "Click a player to replace them with another user. Right-click for Set Display Name, Change Username, Change Character and Clear. Only Replace With User changes names, pictures and avatar together. Only you see these changes.", Theme.Sub)
+	Theme.note(p, "Click a player to replace them with another user. Replace With User changes the name, pictures, profile items, avatar and animations together. Right-click for Set Display Name, Change Username (exact text), Change Character, Copy Username and Clear. Only you see these changes.", Theme.Sub)
 	createToggle(p, "Load Avatar On Character", "PlayerAliasCharacter", { onChange = function() alias.characterToggle() end })
 	createToggle(p, "Change Name Above Head", "PlayerAliasNametag", { onChange = function() alias.redressAll() end })
 	alias.buildList(p)
