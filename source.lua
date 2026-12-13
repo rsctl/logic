@@ -249,6 +249,7 @@ local Config = {
 	A3DPredictionX = 1.00,
 	A3DPredictionY = 1.00,
 	A3DPredictionPing = false,
+	A3DPredictionScale = 1.00,
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
 	A3DLimitHold = 0,
@@ -3956,7 +3957,7 @@ function H2D.predict(target)
 	local lead, xDiv, yDiv
 	if Config.A3DPredictionPing then
 		local frame = Flick3DState.frameDt or 1 / 60
-		lead = math.min(2 * frame, 0.06, 48 / speed)
+		lead = math.min(2 * frame, 0.06, 48 / speed) * math.clamp(Config.A3DPredictionScale or 1, 0, 3)
 		xDiv, yDiv = 1, 1
 	else
 		lead = math.clamp(Config.A3DPredictionTime or 0, 0, 1)
@@ -7536,6 +7537,19 @@ end
 
 function A3DGroup.memPrefer(best, now, cx, cy)
 	local mem = A3DGroup.mem
+	local owner = mem.owner[best.part]
+	if owner and owner.closest and owner.parts then
+		local pick, bestD = best, best.dCursor or math.huge
+		for part in pairs(owner.parts) do
+			if part ~= best.part and part.Parent then
+				local c = make3DCandidate(part, now, cx, cy, true)
+				if c and not c.world and (Config.A3DGlobalMode or c.inFOV or not Config.A3DOnlyInFOV) and c.dCursor < bestD then
+					pick, bestD = c, c.dCursor
+				end
+			end
+		end
+		return pick
+	end
 	local rank = mem.rank[best.part]
 	local entry = rank and rank > 1 and mem.owner[best.part]
 	if not entry or not entry.ranked then return best end
@@ -7730,6 +7744,7 @@ function A3DGroup.memSetChar(entry, char)
 		end
 		names = others
 	end
+	entry.closest = closest
 	if #names > 1 or (closest and names[1] ~= "Closest Part") then
 		local mem = A3DGroup.mem
 		entry.parts, entry.ranked = {}, {}
@@ -7745,7 +7760,9 @@ function A3DGroup.memSetChar(entry, char)
 				local part = A3DGroup.memResolve(char, name)
 				if part and not entry.parts[part] then
 					entry.parts[part] = true
-					if not closest then
+					if closest then
+						mem.owner[part] = entry
+					else
 						entry.ranked[r] = part
 						mem.rank[part], mem.owner[part] = r, entry
 					end
@@ -7764,6 +7781,7 @@ function A3DGroup.memSetChar(entry, char)
 		local function addBodyPart(obj)
 			if obj:IsA("BasePart") and isBodyCharacterPart(obj, char) and not entry.parts[obj] then
 				entry.parts[obj] = true
+				A3DGroup.mem.owner[obj] = entry
 				A3DGroup.memAdd(obj)
 			end
 		end
@@ -7772,6 +7790,7 @@ function A3DGroup.memSetChar(entry, char)
 		entry.charConns[2] = char.DescendantRemoving:Connect(function(obj)
 			if entry.parts and entry.parts[obj] then
 				entry.parts[obj] = nil
+				A3DGroup.mem.owner[obj] = nil
 				A3DGroup.memRemove(obj)
 			end
 		end)
@@ -9214,87 +9233,89 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		G.clearPrediction()
 		return Vector3.zero
 	end
+	local last = st.time
+	if st.root ~= root or not last or now < last or now - last > 0.25 or (st.lastPos and (position - st.lastPos).Magnitude > 14) then
+		table.clear(st)
+		st.root, st.hist, st.offset, st.frame = root, {}, Vector3.zero, Flick3DState.frameDt or 1 / 60
+		last = now
+	end
+	local dt = now - last
+	st.time, st.lastPos = now, position
+	local hist = st.hist
+	local n = #hist
+	if n == 0 or now - hist[n].t >= 1 / 90 then
+		hist[n + 1] = { t = now, p = position }
+		n += 1
+	end
+	while n > 3 and now - hist[1].t > 0.2 do
+		table.remove(hist, 1)
+		n -= 1
+	end
+	local measured
+	if n >= 3 and hist[n].t - hist[1].t >= 0.05 then
+		local mt, mp = 0, Vector3.zero
+		for i = 1, n do
+			mt += hist[i].t
+			mp += hist[i].p
+		end
+		mt, mp = mt / n, mp / n
+		local num, den = Vector3.zero, 0
+		for i = 1, n do
+			local dtv = hist[i].t - mt
+			num += (hist[i].p - mp) * dtv
+			den += dtv * dtv
+		end
+		if den > 1e-6 then
+			measured = num / den
+			if measured.Magnitude > 300 then measured = nil end
+		end
+	end
 	local physics = root.AssemblyLinearVelocity
-	local valid = physics.Magnitude <= 300
-	if not valid then physics = Vector3.zero end
-	local dt = now - (st.time or now)
-	if st.root ~= root or dt < 0 or dt > 0.18 then
-		st.root, st.pos, st.time = root, position, now
-		st.vel, st.confidence = physics, 0.65
-		st.sample, st.sampleAt = position, now
-		st.measured = nil
-		dt = 0
+	if physics.Magnitude > 300 or physics.Magnitude ~= physics.Magnitude then physics = nil end
+	local velocity, quality
+	if measured and physics then
+		local pf, mf = Vector3.new(physics.X, 0, physics.Z), Vector3.new(measured.X, 0, measured.Z)
+		local miss = (pf - mf).Magnitude / math.max(3, pf.Magnitude, mf.Magnitude)
+		quality = 1 / (1 + miss * miss * 4)
+		if pf.Magnitude >= 1 then
+			velocity = miss < 0.5 and physics:Lerp(measured, 0.3) or physics
+		else
+			velocity = measured
+		end
+	elseif measured then
+		velocity, quality = measured, 0.8
+	elseif physics then
+		velocity, quality = physics, 0.6
+	else
+		velocity, quality = Vector3.zero, 0
 	end
-	local ping = G.currentPing(now)
-	if dt > 0 then
-		local delta = position - st.pos
-		if delta.Magnitude > math.max(6, 300 * dt) then
-			G.clearPrediction()
-			return Vector3.zero
-		end
-		local span = now - st.sampleAt
-		if span >= 1 / 30 then
-			local measured = (position - st.sample) / span
-			st.measured = measured.Magnitude <= 300 and measured or nil
-			st.sample, st.sampleAt = position, now
-		end
-		local measured = st.measured
-		local current = physics
-		local quality = 1
-		if measured then
-			local errorRatio = (physics - measured).Magnitude / math.max(4, physics.Magnitude, measured.Magnitude)
-			local agreement = 1 / (1 + errorRatio * errorRatio * 4)
-			quality = 0.5 + 0.5 * agreement
-			if not valid or (physics.Magnitude < 0.4 and delta.Magnitude > 0.01) then
-				current = measured
-			elseif physics.Magnitude >= 0.4 then
-				current = physics + (measured - physics) * (0.35 * agreement)
-			end
-		end
-		local old = st.vel
-		local priorSpeed2 = old.X * old.X + old.Z * old.Z
-		local speed2 = current.X * current.X + current.Z * current.Z
-		local dot = old.X * current.X + old.Z * current.Z
-		local turn = priorSpeed2 >= 0.16 and speed2 >= 0.16 and dot < 0.5 * math.sqrt(priorSpeed2 * speed2)
-		local stopped = speed2 < 0.16
-		local blend = 1 - math.exp(-dt * 32)
-		local filtered = old + (current - old) * blend
-		if turn or stopped then
-			if priorSpeed2 >= 0.16 then
-				st.measured, st.sample, st.sampleAt = nil, position, now
-				st.confidence = math.min(st.confidence, 0.35)
-				if turn and valid and physics.X * physics.X + physics.Z * physics.Z >= 0.16 then
-					current = physics
-				end
-			end
-			filtered = Vector3.new(current.X, filtered.Y, current.Z)
-		end
-		if valid then filtered = Vector3.new(filtered.X, physics.Y, filtered.Z) end
-		st.confidence += (quality - st.confidence) * (1 - math.exp(-dt * 14))
-		st.vel, st.pos, st.time = filtered, position, now
-	end
-	local velocity = st.vel
-	local speed = velocity.Magnitude
-	info.speed, info.distance, info.time = speed, distance, now
-	info.confidence = st.confidence / (1 + G.pingJitter * 5)
 	local model = root.Parent
 	local humanoid = model and model:IsA("Model") and G.humanoidOf(model, now)
 	local state = humanoid and humanoid:GetState()
 	local airborne = state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall
-	if speed < 0.4 and not airborne then
-		info.lead = 0
-		return Vector3.zero
-	end
-	local frame = Flick3DState.frameDt or 1 / 60
-	if dt == 0 or not st.frame then st.frame = frame end
-	st.frame += (frame - st.frame) * (1 - math.exp(-dt * 12))
-	local horizon = math.clamp(base + ping + st.frame * 0.5, 0, 0.22)
 	local planar = math.sqrt(velocity.X * velocity.X + velocity.Z * velocity.Z)
-	local t = math.min(horizon * info.confidence, math.clamp(distance * 0.18, 0.5, 8) / math.max(planar, 0.01))
-	info.lead = t
-	local y = velocity.Y * t
-	if airborne then y -= 0.5 * workspace.Gravity * t * t end
-	return Vector3.new(velocity.X * t, math.clamp(y, -6, 6), velocity.Z * t)
+	local ping = G.currentPing(now)
+	local frame = Flick3DState.frameDt or 1 / 60
+	st.frame += (frame - st.frame) * (1 - math.exp(-math.max(dt, 0) * 12))
+	local scale = math.clamp(Config.A3DPredictionScale or 1, 0, 3)
+	local horizon = math.clamp((base or 0) + ping * 0.5 + 0.04 + st.frame * 0.5, 0, 0.3) * scale
+	local confidence = math.clamp(quality / (1 + G.pingJitter * 5), 0, 1)
+	local goal = Vector3.zero
+	local t = 0
+	if planar >= 0.5 or airborne then
+		t = math.min(horizon * (0.5 + 0.5 * confidence), math.clamp(distance * 0.18, 0.5, 8) / math.max(planar, 0.01))
+		local y = 0
+		if airborne then y = math.clamp(velocity.Y * t - 0.5 * workspace.Gravity * t * t, -6, 6) end
+		goal = Vector3.new(velocity.X * t, y, velocity.Z * t)
+	end
+	local offset = st.offset
+	local reverse = goal:Dot(offset) < 0
+	local alpha = dt > 0 and (1 - math.exp(-dt * (reverse and 45 or 22))) or 1
+	offset = offset:Lerp(goal, alpha)
+	st.offset = offset
+	info.lead, info.speed, info.distance, info.time = t, planar, distance, now
+	info.confidence = confidence
+	return offset
 end
 
 A3DGroup.tpTime = -1
@@ -11625,7 +11646,7 @@ Theme.help = {
 	A3DEnabled = "Track a target using your chosen activation mode. Use Hold for short corrections or Toggle for longer tracking.",
 	A3DTrackingMethod = "Mouse Move steers the cursor. Camera turns the view directly, which suits a fixed center crosshair.",
 	A3DTargetSource = "Memory finds players automatically. Select With Cursor uses a sample to find similar parts, bots or screen elements.",
-	A3DMemoryPart = "Parts are tried in selection order. Closest Part picks the nearest checked part, or any body part when used alone.",
+	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 	A3DCursorPart = "Choose fallback parts in order. Selected Part keeps the original pick. Closest Part favors the nearest eligible part.",
 	A3DAimPoint = "Use HitPoint to repeat your selection offset, PartCenter for a stable point or Random Point to vary it.",
 	A3DRandomPrecision = "Set the size of the area available to Random Point. A smaller area keeps points near the center.",
@@ -11635,7 +11656,7 @@ Theme.help = {
 	A3DStartOnTarget = "Wait for you to reach the target before tracking begins. You control the initial approach.",
 	A3DSilhouetteShow = "Show the area that counts as on target. Blue means assistance is active and gray means paused.",
 	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
-	A3DRightClickStop = "Right-click to interrupt tracking when you need immediate manual control.",
+	A3DRightClickStop = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
 	A3DFreeDynamic = "Switch to the body part nearest your cursor as you move across the target.",
 	A3DDynamicEase = "Raise this to switch parts sooner. Lower it if tracking jumps between nearby parts.",
 	A3DMaxStuds = "Ignore targets beyond this distance in studs. Set 0 to remove the distance limit.",
@@ -11721,7 +11742,8 @@ Theme.help = {
 	A3DPredictionTime = "Set manual lead in seconds. Increase it if tracking falls behind or decrease it if it runs ahead.",
 	A3DPredictionX = "Divide the manual sideways prediction by this value. Raise it to reduce horizontal overshoot.",
 	A3DPredictionY = "Divide the manual vertical prediction by this value. Raise it to reduce overshoot on jumps.",
-	A3DPredictionPing = "Estimate 3D lead from motion, ping and frame time. Direction changes and unstable samples shorten it. 2D uses screen motion.",
+	A3DPredictionPing = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It ignores small jitter, follows direction changes quickly and only leads vertically while the target is in the air.",
+	A3DPredictionScale = "Multiplies the automatic lead. Lower it if you aim ahead of targets in this game, raise it if you stay behind them. 1 is the default estimate.",
 	A3DShotEnabled = "Press once for a single move and click. Flick Shot uses its own timing and smoothing without replacing normal tracking.",
 	A3DFlickAnyPart = "Click as soon as any visible part of the target is reached. Turn off to wait for the chosen aim point.",
 	A3DShotFinishRadius = "Set the allowed distance from the aim point in pixels. A tighter radius may delay the click.",
@@ -22230,7 +22252,7 @@ do
 		Theme.multiCycle(p, "Body Parts", "A3DMemoryPart", { "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg", "Closest Part" }, {
 			lock = a3dLocked,
 			marks = true,
-			desc = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. With Closest Part on, the assist aims at whichever of your picked parts is nearest your cursor; Closest Part alone uses every body part.",
+			desc = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 		})
 	end)
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor (Recommended for Bots)" end, function()
@@ -22281,7 +22303,7 @@ do
 	})
 	createToggle(p, "Right-Click Stop", "A3DRightClickStop", {
 		lock = a3dLocked,
-		desc = "Right click to stop tracking instantly, handy when you need full manual control right away.",
+		desc = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
 	})
 	createToggle(p, "Dynamic Closest Part", "A3DFreeDynamic", {
 		lock = Theme.only3D, lockText = "3D only", showLocked = true,
@@ -22671,8 +22693,11 @@ do
 			desc = "Reduces how far ahead it aims vertically. Raise it if you overshoot jumping or falling targets.",
 		})
 		createToggle(p, "Adaptive Lead", "A3DPredictionPing", {
-			desc = "Estimates lead from motion, latency and frame time. Sudden changes shorten the prediction.",
+			desc = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It ignores small jitter, follows direction changes quickly and only leads vertically while the target is in the air.",
 		})
+		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
+			createSlider(p, "Lead Scale", "A3DPredictionScale", 0, 3, 0.05)
+		end)
 		do
 			local info = Instance.new("TextLabel")
 			info.Size = UDim2.new(1, 0, 0, 18)
