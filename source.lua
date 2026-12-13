@@ -11505,12 +11505,12 @@ Theme.help = {
 	UIAnimMenu = "Right-click menus, option descriptions, the color picker and dialogs settle into place from a touch larger, like a lens focusing.",
 	UIAnimNotify = "Notifications slide in while their top line draws across, broadcasts drop in from the top and alerts settle into place. Off: they simply appear and disappear.",
 	VESPMode = "Always: the ESP shows whenever Enabled is ticked, no key needed. Toggle: your key switches every ESP drawing on and off. Hold: the ESP only shows while you hold the key.",
-	AvatarUsername = "Type any Roblox username. Preview shows that avatar in the Avatar View without wearing it; Copy Avatar wears the whole character: head, face, body parts, body colors, clothes and accessories, plus emotes and animations if those boxes are on. Only you can see the change.",
+	AvatarUsername = "Type any Roblox username. Preview shows that avatar in the Avatar View without wearing it; Load Avatar puts the whole character on you: head, face, body parts, body colors, clothes and accessories, plus emotes and animations if those boxes are on. Only you can see the change.",
 	AvatarAssetId = "Paste the ID of a catalog item (the number in its web link) and press Add Item to wear it: hats, hair, accessories, shirts, pants or faces. Only you can see it.",
 	AvatarKeep = "Puts your custom avatar back on automatically every time you respawn.",
 	MAntiAFK = "Stops Roblox from kicking you for being idle. After 10 minutes without input Logic sends one harmless virtual click, and also right when Roblox marks you as idle. It never clicks while you are playing.",
-	AvatarEmotes = "Also copies the player's emotes, so your emote wheel has their emotes. Turn it off to keep your own emotes.",
-	AvatarAnimations = "Also copies the player's animation pack (idle, walk, run, jump, fall, climb, swim), so you move like them. Turn it off to keep your own animations.",
+	AvatarEmotes = "Also loads the player's emotes, so your emote wheel has their emotes. Turn it off to keep your own emotes.",
+	AvatarAnimations = "Also loads the player's animation pack (idle, walk, run, jump, fall, climb, swim), so you move like them. Packs are R15 only: on an R6 character your normal R6 animations are kept. Turn it off to keep your own animations.",
 	WWaypointName = "Optional name for the next waypoint you save. Leave it empty and it is named with a # and a number, like #1.",
 	WWaypointSelected = "The waypoint selected in the list. Teleport To Selected and the marker use it.",
 	WWaypointTween = "Glides to the waypoint instead of teleporting instantly, for a smoother and less noticeable trip.",
@@ -17851,7 +17851,19 @@ function WorldState.avatarAnimate(char, look)
 		A.animOrig[char] = saved
 	end
 	local from = look and look:FindFirstChild("Animate")
-	if not from or Config.AvatarAnimations == false then return false end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local lookHum = look and look:FindFirstChildOfClass("Humanoid")
+	if not from or Config.AvatarAnimations == false or not (hum and lookHum) or hum.RigType ~= lookHum.RigType then
+		local restored = false
+		for anim, id in pairs(A.animOrig[char]) do
+			if anim.Parent and anim.AnimationId ~= id then
+				anim.AnimationId = id
+				restored = true
+			end
+		end
+		if restored then WorldState.avatarRestart(char) end
+		return false
+	end
 	local changed = false
 	for _, slot in ipairs(from:GetChildren()) do
 		local target = animate:FindFirstChild(slot.Name)
@@ -17862,7 +17874,7 @@ function WorldState.avatarAnimate(char, look)
 			for i, anim in ipairs(theirs) do
 				local t = target:FindFirstChild(anim.Name)
 				if not (t and t:IsA("Animation")) and #mine == #theirs then t = mine[i] end
-				if t and t:IsA("Animation") and t.AnimationId ~= anim.AnimationId then
+				if t and t:IsA("Animation") and anim.AnimationId ~= "" and t.AnimationId ~= anim.AnimationId then
 					t.AnimationId = anim.AnimationId
 					changed = true
 				end
@@ -17877,13 +17889,15 @@ function WorldState.avatarRestart(char)
 	local animate = char:FindFirstChild("Animate")
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local animator = hum and hum:FindFirstChildOfClass("Animator")
-	if animate then pcall(function() animate.Disabled = true end) end
+	if animate then
+		if not pcall(function() animate.Enabled = false end) then pcall(function() animate.Disabled = true end) end
+	end
 	if animator then
 		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do pcall(track.Stop, track, 0) end
 	end
 	if animate then
 		task.delay(0.05, function()
-			if animate.Parent then pcall(function() animate.Disabled = false end) end
+			if animate.Parent and not pcall(function() animate.Enabled = true end) then pcall(function() animate.Disabled = false end) end
 		end)
 	end
 end
@@ -18062,7 +18076,7 @@ function WorldState.avatarCopy(wear)
 			end
 		else
 			A.worn = false
-			WorldState.avatarStatus("Previewing " .. name .. ". Press Copy Avatar to wear it.")
+			WorldState.avatarStatus("Previewing " .. name .. ". Press Load Avatar to wear it.")
 		end
 		WorldState.avatarView()
 		WorldState.avatarExplorer()
@@ -20507,12 +20521,12 @@ end
 do
 	local p = newPage(WORLD, "Character Avatar")
 	local A = WorldState.avatar
-	createSection(p, "Copy Avatar")
+	createSection(p, "Load Avatar")
 	createTextBox(p, "Username", "AvatarUsername")
 	createButton(p, "Preview", Theme.Elem, function() WorldState.avatarCopy(false) end)
-	createButton(p, "Copy Avatar", Theme.Elem, function() WorldState.avatarCopy(true) end)
-	createToggle(p, "Copy Emotes", "AvatarEmotes")
-	createToggle(p, "Copy Animations", "AvatarAnimations")
+	createButton(p, "Load Avatar", Theme.Elem, function() WorldState.avatarCopy(true) end)
+	createToggle(p, "Load Emotes", "AvatarEmotes")
+	createToggle(p, "Load Animations", "AvatarAnimations")
 
 	createSection(p, "Model")
 	local hint = Instance.new("TextLabel")
