@@ -508,6 +508,7 @@ local Config = {
 	AvatarKeep = true,
 	AvatarEmotes = true,
 	AvatarAnimations = true,
+	AvatarKorbloxSide = "Right",
 	AvatarViewRig = "R6",
 	WFreecamLockCharacter = false,
 	WFreecamSpeed = 1.5,
@@ -11508,6 +11509,7 @@ Theme.help = {
 	AvatarUsername = "Type any Roblox username. Preview shows that avatar in the Avatar View without wearing it; Load Avatar puts the whole character on you: head, face, body parts, body colors, clothes and accessories, plus emotes and animations if those boxes are on. Only you can see the change.",
 	AvatarAssetId = "Paste the ID of a catalog item (the number in its web link) and press Add Item to wear it: hats, hair, accessories, shirts, pants or faces. Only you can see it.",
 	AvatarKeep = "Puts your custom avatar back on automatically every time you respawn.",
+	AvatarKorbloxSide = "Which leg the Korblox Leg preset replaces with the Korblox Deathspeaker leg.",
 	MAntiAFK = "Stops Roblox from kicking you for being idle. After 10 minutes without input Logic sends one harmless virtual click, and also right when Roblox marks you as idle. It never clicks while you are playing.",
 	AvatarEmotes = "Also loads the player's emotes, so your emote wheel has their emotes. Turn it off to keep your own emotes.",
 	AvatarAnimations = "Also loads the player's animation pack (idle, walk, run, jump, fall, climb, swim), so you move like them. Packs are R15 only: on an R6 character your normal R6 animations are kept. Turn it off to keep your own animations.",
@@ -18210,6 +18212,55 @@ function WorldState.avatarAdd()
 	WorldState.avatarPut(id)
 end
 
+WorldState.avatarPresets = {
+	Headless = { name = "Headless Head", field = "Head", id = 134082579, parts = { "Head" }, base = "UpperTorso" },
+	KorbloxRight = { name = "Korblox Right Leg", field = "RightLeg", id = 139607718, parts = { "RightUpperLeg", "RightLowerLeg", "RightFoot" }, base = "LowerTorso" },
+	KorbloxLeft = { name = "Korblox Left Leg", field = "LeftLeg", id = 139607673, parts = { "LeftUpperLeg", "LeftLowerLeg", "LeftFoot" }, base = "LowerTorso" },
+}
+
+function WorldState.avatarPreset(key)
+	local P = WorldState.avatarPresets[key]
+	if not P then return end
+	WorldState.avatarStatus("Applying " .. P.name .. "...")
+	task.spawn(function()
+		local A = WorldState.avatar
+		local look = WorldState.avatarEdit()
+		if not look or not A.desc then
+			WorldState.avatarStatus("Load an avatar first; this one has no description to change.")
+			return
+		end
+		local desc = A.desc:Clone()
+		desc[P.field] = P.id
+		local temp = WorldState.avatarBuild(desc, "R15")
+		if not temp then
+			WorldState.avatarStatus("Roblox could not build " .. P.name .. ".")
+			return
+		end
+		local tempBase, lookBase = temp:FindFirstChild(P.base), look:FindFirstChild(P.base)
+		for _, name in ipairs(P.parts) do
+			local src = temp:FindFirstChild(name)
+			if src and src:IsA("BasePart") then
+				local copy = src:Clone()
+				copy:SetAttribute("AssetId", P.id)
+				WorldState.avatarScrub(copy)
+				for _, j in ipairs(copy:GetDescendants()) do
+					if j:IsA("JointInstance") and j.Part0 and not j.Part0:IsDescendantOf(copy) then
+						local match = look:FindFirstChild(j.Part0.Name)
+						if match and match:IsA("BasePart") then j.Part0 = match end
+					end
+				end
+				WorldState.avatarFit(look, copy)
+				if tempBase and lookBase then copy.CFrame = lookBase.CFrame * tempBase.CFrame:ToObjectSpace(src.CFrame) end
+			end
+		end
+		temp:Destroy()
+		A.desc = desc
+		A.r6 = nil
+		WorldState.avatarRewear()
+		WorldState.avatarStatus("Applied " .. P.name .. ".")
+	end)
+end
+
 function WorldState.avatarReset()
 	local A = WorldState.avatar
 	A.look, A.desc, A.r6, A.worn, A.selected, A.undo = nil, nil, nil, false, nil, {}
@@ -20591,6 +20642,13 @@ do
 	createSection(p, "Add Item")
 	createTextBox(p, "Asset ID", "AvatarAssetId")
 	createButton(p, "Add Item", Theme.Elem, WorldState.avatarAdd)
+
+	createSection(p, "Presets")
+	createButton(p, "Headless Head", Theme.Elem, function() WorldState.avatarPreset("Headless") end)
+	createCycle(p, "Korblox Side", "AvatarKorbloxSide", { "Right", "Left" })
+	createButton(p, "Korblox Leg", Theme.Elem, function()
+		WorldState.avatarPreset(Config.AvatarKorbloxSide == "Left" and "KorbloxLeft" or "KorbloxRight")
+	end)
 
 	createSection(p, "Options")
 	createToggle(p, "Keep On Respawn", "AvatarKeep")
