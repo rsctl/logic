@@ -161,6 +161,7 @@ local Config = {
 	A3DTriggerDelay = 1,
 	A3DTriggerRelease = 10,
 	A3DTriggerAutoEquip = false,
+	A3DTriggerSilhouette = false,
 	A3DTriggerGunName = "",
 	A3DFlickAnyPart = false,
 	A3DKey = Enum.KeyCode.T,
@@ -506,7 +507,6 @@ local Config = {
 	AvatarKeep = true,
 	AvatarEmotes = true,
 	AvatarAnimations = true,
-	AvatarHoverHighlight = false,
 	AvatarViewRig = "R6",
 	WFreecamLockCharacter = false,
 	WFreecamSpeed = 1.5,
@@ -521,6 +521,7 @@ local Config = {
 	WZoomSpeed = 12,
 	WMaxZoom = false,
 	WMaxZoomDistance = 400,
+	WWaypointName = "",
 	WWaypointSelected = "",
 	WWaypointTween = false,
 	WWaypointTweenSpeed = 200,
@@ -2223,7 +2224,7 @@ Theme.globalKeys = {
 }
 Theme.unsavedKeys = {
 	A3DMaster = true, A3DEnabled = true,
-	AvatarHoverHighlight = true, AvatarViewRig = true, WWaypointSelected = true,
+	AvatarViewRig = true, WWaypointSelected = true,
 }
 Theme.animSpeeds = { Fast = 0.6, Normal = 1, Relaxed = 1.5 }
 Theme.prefsPath = "Logic/Interface.json"
@@ -9914,7 +9915,9 @@ function Flick3DState.triggerStep(camera, part, cx, cy, now)
 	local eligible = Flick3DState.triggerActive() and not Perf.uiBlock
 		and not UserInputService:GetFocusedTextBox() and not Flick3DState.flick3DPending
 		and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
-	if eligible then
+	if eligible and Config.A3DTriggerSilhouette then
+		eligible = Flick3DState.anyPartReached(camera, part, cx, cy)
+	elseif eligible then
 		local point, visible = camera:WorldToViewportPoint(part.Position)
 		local focal = camera.ViewportSize.Y / (2 * math.tan(math.rad(camera.FieldOfView) * 0.5))
 		local radius = math.max(2, math.max(part.Size.X, part.Size.Y, part.Size.Z) * 0.5 / math.max(point.Z, 0.01) * focal * math.max(0.05, Config.A3DTriggerHitboxMul))
@@ -11296,7 +11299,7 @@ Theme.rowKeys = setmetatable({}, { __mode = "k" })
 Theme.help = {
 	VESPEnabled = "Master switch for every ESP drawing. Use it to hide all visuals in one click, for example before a screenshot or a recording, and bring them back later with all your settings untouched.",
 	VESPSelf = "Draws the ESP on your own character as well. Useful while you tune colors and sizes, because you can see the result on yourself without needing anyone nearby. Turn it off again for normal play.",
-	VESPPreview = "Shows a dummy next to this window with your current ESP applied. Every change you make appears there instantly, so you can design your look without joining a server or waiting for a player to walk by.",
+	VESPPreview = "Shows a dummy next to this window with your current ESP applied. Every change you make appears there instantly, so you can design your look without joining a server or waiting for a player to walk by. Scroll over it to zoom and hold left click to turn it.",
 	VESPBots = "Also draws the ESP on bots or NPCs you selected with the 3D select key. Great for aim training maps or PvE games, where the targets are not real players but you still want to track them easily.",
 	VESPRenderDistance = "Hides the ESP of anyone farther than this distance. Lower it on big maps to keep the screen clean and focus on nearby threats; for example 500 studs shows only the people who can reach you soon. 0 shows everyone.",
 	VESPDistanceUnit = "Picks the unit used for every distance shown by Logic: ESP text, off-screen arrows, radar and the Target HUD. Studs match Roblox; meters are easier to picture if you think in real-world distances.",
@@ -11496,6 +11499,7 @@ Theme.help = {
 	AvatarKeep = "Puts your custom avatar back on automatically every time you respawn.",
 	AvatarEmotes = "Also copies the player's emotes, so your emote wheel has their emotes. Turn it off to keep your own emotes.",
 	AvatarAnimations = "Also copies the player's animation pack (idle, walk, run, jump, fall, climb, swim), so you move like them. Turn it off to keep your own animations.",
+	WWaypointName = "Optional name for the next waypoint you save. Leave it empty and it is named with a # and a number, like #1.",
 	WWaypointSelected = "The waypoint selected in the list. Teleport To Selected and the marker use it.",
 	WWaypointTween = "Glides to the waypoint instead of teleporting instantly, for a smoother and less noticeable trip.",
 	WWaypointTweenSpeed = "How fast the glide to a waypoint is. Slower looks more natural; faster gets you there sooner.",
@@ -11624,6 +11628,7 @@ Theme.help = {
 	A3DTriggerHitboxMul = "Scales how big the target counts as for the trigger. Below 1 needs a more precise aim; above 1 fires earlier around the edges.",
 	A3DTriggerDelay = "Waits this long after reaching a target before the first click. A small delay, like 30 to 60 ms, looks more human.",
 	A3DTriggerRelease = "The minimum time between clicks while you stay on a target. Match it to your weapon's fire rate to avoid wasted clicks.",
+	A3DTriggerSilhouette = "Only clicks while your cursor is exactly over the target's body shape, including accessories, instead of a round area around the part. Ignores Hitbox Mul while on.",
 	A3DTriggerAutoEquip = "When a valid target is under your cursor and you are not holding a gun, takes the gun out of your backpack first and then starts clicking. If you hold another tool it switches to the gun.",
 	A3DTriggerGunName = "Optional. Part of the name of the gun to equip, for example Pistol or AK. Leave it empty to detect guns automatically by their name and parts.",
 	MoveEnabled = "Movement Assist makes you move as if you had a better keyboard with lower latency. Normally your character needs a moment to turn toward a new direction, so quick strafes and direction changes lose speed. With it on, every key press turns your character to the new direction instantly, so you keep your speed when you strafe, change direction or dodge, and your movement feels as responsive as a high-end low-latency keyboard. Useful in fights where quick side-to-side movement makes you harder to hit.",
@@ -16445,6 +16450,40 @@ function Visuals2D.createPreview(parent)
 		bestPlayer = nil, bestDist = math.huge, bestRange = math.huge, bestX = 0, bestY = 0,
 		filterChar = nil, hidden = false, preview = true,
 	}
+	local cas = game:GetService("ContextActionService")
+	local function over()
+		if not panel.Visible then return false end
+		local m = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+		local p, sz = well.AbsolutePosition, well.AbsoluteSize
+		return m.X >= p.X and m.X <= p.X + sz.X and m.Y >= p.Y and m.Y <= p.Y + sz.Y
+	end
+	bind(UserInputService.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and over() then
+			P.drag = { x = input.Position.X, angle = P.angle }
+		end
+	end)
+	bind(UserInputService.InputChanged, function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseMovement then
+			if P.drag then
+				P.angle = (P.drag.angle + (input.Position.X - P.drag.x) * 0.012) % (math.pi * 2)
+			end
+			local inside = over()
+			if inside ~= P.sinking then
+				P.sinking = inside
+				if inside then
+					pcall(cas.BindActionAtPriority, cas, "LogicPreviewZoom", function() return Enum.ContextActionResult.Sink end, false, 3000, Enum.UserInputType.MouseWheel)
+				else
+					pcall(cas.UnbindAction, cas, "LogicPreviewZoom")
+				end
+			end
+		elseif t == Enum.UserInputType.MouseWheel and over() then
+			P.dist = math.clamp(P.dist * (input.Position.Z > 0 and 0.88 or 1 / 0.88), 5, 30)
+		end
+	end)
+	bind(UserInputService.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then P.drag = nil end
+	end)
 end
 
 function Visuals2D.previewStep(dt, shown)
@@ -16452,7 +16491,7 @@ function Visuals2D.previewStep(dt, shown)
 	if not P then return end
 	if P.panel.Visible ~= shown then P.panel.Visible = shown end
 	if not shown then return end
-	if P.spin then P.angle = (P.angle + dt * 0.6) % (math.pi * 2) end
+	if P.spin and not P.drag then P.angle = (P.angle + dt * 0.6) % (math.pi * 2) end
 
 	local pos = P.center + Vector3.new(math.sin(P.angle) * P.dist, 1.4, -math.cos(P.angle) * P.dist)
 	local cf = CFrame.lookAt(pos, P.center)
@@ -17805,9 +17844,41 @@ function WorldState.avatarFetch(userId, label)
 	if okDesc and desc then
 		desc.Name = "HumanoidDescription"
 		desc.Parent = look
+		WorldState.avatarHeadFix(look, desc)
 		WorldState.avatarTag(look, desc)
 	end
 	return look
+end
+
+function WorldState.avatarHeadFix(look, desc)
+	local id = desc.Head
+	if type(id) ~= "number" or id == 0 then return end
+	local objects = WorldState.loadAsset(id)
+	if not objects then return end
+	local found
+	for _, obj in ipairs(objects) do
+		local list = obj:GetDescendants()
+		table.insert(list, 1, obj)
+		for _, d in ipairs(list) do
+			if d:IsA("BasePart") and d.Name == "Head" and (not found or (d.Parent and d.Parent.Name == "R15ArtistIntent")) then found = d end
+		end
+	end
+	if not found then return end
+	local body = WorldState.avatarBody(look)
+	local current = body and body:FindFirstChild("Head")
+	if current and (current:FindFirstChildOfClass("FaceControls") or not found:FindFirstChildOfClass("FaceControls")) then return end
+	if not body then
+		body = Instance.new("Folder")
+		body.Name = "R15ArtistIntent"
+		body.Parent = look
+	end
+	for _, folder in ipairs({ look:FindFirstChild("R15ArtistIntent"), look:FindFirstChild("R15Fixed") }) do
+		local old = folder:FindFirstChild("Head")
+		if old then old:Destroy() end
+		local head = found:Clone()
+		head:SetAttribute("AssetId", id)
+		head.Parent = folder
+	end
 end
 
 function WorldState.avatarRewear()
@@ -17848,7 +17919,7 @@ function WorldState.avatarCopy(wear)
 			WorldState.avatarStatus("Could not load the avatar of " .. name .. ".")
 			return
 		end
-		A.look, A.selected = look, nil
+		A.look, A.selected, A.undo = look, nil, {}
 		A.open[look] = true
 		if wear ~= false then
 			A.worn = true
@@ -17957,7 +18028,7 @@ end
 
 function WorldState.avatarReset()
 	local A = WorldState.avatar
-	A.look, A.worn, A.selected = nil, false, nil
+	A.look, A.worn, A.selected, A.undo = nil, false, nil, {}
 	if WorldState.avatarRestore(LocalPlayer.Character) then
 		WorldState.avatarStatus("Your own avatar is back.")
 	else
@@ -17978,14 +18049,41 @@ function WorldState.avatarDelete(inst)
 		A.look, A.own, A.worn = shown, nil, true
 	end
 	local name = inst.Name
-	inst:Destroy()
+	A.undo = A.undo or {}
+	table.insert(A.undo, { inst = inst, parent = inst.Parent, look = A.look })
+	inst.Parent = nil
 	A.selected = nil
 	WorldState.avatarRewear()
-	WorldState.avatarStatus("Removed " .. name .. ".")
+	WorldState.avatarStatus("Removed " .. name .. ". Press Ctrl+Z or right-click > Undo to bring it back.")
+end
+
+function WorldState.avatarUndo()
+	local A = WorldState.avatar
+	local entry
+	while A.undo and #A.undo > 0 do
+		entry = table.remove(A.undo)
+		if entry.look == A.look and entry.parent and (entry.parent == A.look or entry.parent:IsDescendantOf(A.look)) then break end
+		entry = nil
+	end
+	if not entry then
+		WorldState.avatarStatus("Nothing to undo.")
+		return
+	end
+	entry.inst.Parent = entry.parent
+	A.selected = entry.inst
+	WorldState.avatarRewear()
+	WorldState.avatarStatus("Restored " .. entry.inst.Name .. ".")
 end
 
 function WorldState.avatarMenu(inst)
 	local specs = {}
+	local A = WorldState.avatar
+	if A.undo and #A.undo > 0 then
+		table.insert(specs, { "Undo Remove", function()
+			Theme.closeContextMenu()
+			WorldState.avatarUndo()
+		end })
+	end
 	if inst then
 		table.insert(specs, { "Delete", function()
 			Theme.closeContextMenu()
@@ -18090,10 +18188,26 @@ function WorldState.avatarRig(look, rig)
 			prep(part)
 			parts[name] = part
 		end
-		local mesh = Instance.new("SpecialMesh")
-		mesh.MeshType = Enum.MeshType.Head
-		mesh.Scale = Vector3.new(1.25, 1.25, 1.25)
-		mesh.Parent = parts.Head
+		local body = WorldState.avatarBody(look)
+		local bodyHead = body and body:FindFirstChild("Head")
+		if bodyHead and bodyHead:IsA("BasePart") and bodyHead:FindFirstChildOfClass("FaceControls") then
+			parts.Head:Destroy()
+			local dyn = bodyHead:Clone()
+			dyn.Name = "Head"
+			dyn.CFrame = CFrame.new(0, 1 + dyn.Size.Y * 0.5, 0)
+			prep(dyn)
+			parts.Head = dyn
+		else
+			local mesh = Instance.new("SpecialMesh")
+			mesh.MeshType = Enum.MeshType.Head
+			mesh.Scale = Vector3.new(1.25, 1.25, 1.25)
+			mesh.Parent = parts.Head
+		end
+		local r15 = { Head = "Head", Torso = "UpperTorso", ["Left Arm"] = "LeftUpperArm", ["Right Arm"] = "RightUpperArm", ["Left Leg"] = "LeftUpperLeg", ["Right Leg"] = "RightUpperLeg" }
+		for name, part in pairs(parts) do
+			local src = body and body:FindFirstChild(r15[name])
+			if src then map[part] = src end
+		end
 		local limbs = { Head = "Head", Torso = "Torso", LeftArm = "Left Arm", RightArm = "Right Arm", LeftLeg = "Left Leg", RightLeg = "Right Leg" }
 		for _, cm in ipairs(look:GetDescendants()) do
 			if cm:IsA("CharacterMesh") then
@@ -18275,8 +18389,6 @@ function WorldState.avatarView()
 		return
 	end
 	WorldState.avatarClearMarks(V.marks)
-	WorldState.avatarClearMarks(V.hover)
-	V.hoverKey = nil
 	if A.preview then A.preview:Destroy() end
 	local model, map, r6 = WorldState.avatarRig(look, Config.AvatarViewRig)
 	model.Parent = V.world
@@ -18303,34 +18415,30 @@ function WorldState.avatarHit()
 	local tanY = math.tan(math.rad(V.cam.FieldOfView * 0.5))
 	local dir = V.cam.CFrame:VectorToWorldSpace(Vector3.new((px * 2 - 1) * tanY * (size.X / size.Y), (1 - py * 2) * tanY, -1)).Unit
 	local okRay, hit = pcall(V.world.Raycast, V.world, V.cam.CFrame.Position, dir * 500)
-	if not okRay or not hit or not hit.Instance:IsDescendantOf(A.preview) then return nil end
-	local part = hit.Instance
-	local acc = part:FindFirstAncestorWhichIsA("Accoutrement")
-	return part, V.map[part] or (acc and V.map[acc]) or nil, acc
-end
-
-function WorldState.avatarHover()
-	local A = WorldState.avatar
-	local V = A.viewer
-	if not V then return end
-	local part, _, acc
-	if Config.AvatarHoverHighlight and V.inside then part, _, acc = WorldState.avatarHit() end
-	local key = acc or part
-	if key == V.hoverKey then return end
-	V.hoverKey = key
-	WorldState.avatarClearMarks(V.hover)
-	if not key then return end
-	if acc then
-		for _, d in ipairs(acc:GetDescendants()) do
-			if d:IsA("BasePart") then
-				local g = WorldState.avatarGlow(d, false)
-				if g then table.insert(V.hover, g) end
+	local part = okRay and hit and hit.Instance:IsDescendantOf(A.preview) and hit.Instance or nil
+	if not part then
+		local nx, ny = px * 2 - 1, 1 - py * 2
+		local aspect = size.X / size.Y
+		local best, bestDepth
+		for _, d in ipairs(A.preview:GetDescendants()) do
+			if d:IsA("BasePart") and d.Transparency < 1 then
+				local rel = V.cam.CFrame:PointToObjectSpace(d.Position)
+				local depth = -rel.Z
+				if depth > 0.1 then
+					local sx, sy = rel.X / depth / (tanY * aspect), rel.Y / depth / tanY
+					local hx = d.Size.X * 0.5 / depth / (tanY * aspect) + 0.01
+					local hy = d.Size.Y * 0.5 / depth / tanY + 0.01
+					if math.abs(nx - sx) <= hx and math.abs(ny - sy) <= hy and (not bestDepth or depth < bestDepth) then
+						best, bestDepth = d, depth
+					end
+				end
 			end
 		end
-	else
-		local g = WorldState.avatarGlow(part, false)
-		if g then table.insert(V.hover, g) end
+		part = best
 	end
+	if not part then return nil end
+	local acc = part:FindFirstAncestorWhichIsA("Accoutrement")
+	return part, V.map[part] or (acc and V.map[acc]) or nil, acc
 end
 
 function WorldState.avatarPanel(page)
@@ -18386,7 +18494,7 @@ function WorldState.avatarPanel(page)
 	end
 	local vp = Instance.new("ViewportFrame")
 	vp.Position = UDim2.fromOffset(6, 32)
-	vp.Size = UDim2.new(1, -12, 1, -60)
+	vp.Size = UDim2.new(1, -12, 1, -38)
 	vp.BackgroundColor3 = Theme.Well
 	vp.BorderSizePixel = 0
 	vp.Active = true
@@ -18419,44 +18527,8 @@ function WorldState.avatarPanel(page)
 	hint.Text = "Drag to turn, scroll to zoom, right-click for options"
 	Theme.label(hint, 12, Theme.Sub)
 	hint.Parent = vp
-	local check = Instance.new("TextButton")
-	check.AnchorPoint = Vector2.new(0, 1)
-	check.Position = UDim2.new(0, 8, 1, -6)
-	check.Size = UDim2.new(1, -16, 0, 16)
-	check.BackgroundTransparency = 1
-	check.AutoButtonColor = false
-	check.Selectable = false
-	check.Text = ""
-	check.Parent = body
-	local box = Instance.new("Frame")
-	box.Position = UDim2.fromOffset(0, 2)
-	box.Size = UDim2.fromOffset(12, 12)
-	box.BackgroundColor3 = Theme.Border
-	box.BorderSizePixel = 0
-	box.Parent = check
-	local fill = Instance.new("Frame")
-	fill.Position = UDim2.fromOffset(1, 1)
-	fill.Size = UDim2.fromOffset(10, 10)
-	fill.BackgroundColor3 = Theme.Elem
-	fill.BorderSizePixel = 0
-	fill.Parent = box
-	local checkText = Instance.new("TextLabel")
-	checkText.Position = UDim2.fromOffset(20, 0)
-	checkText.Size = UDim2.new(1, -20, 1, 0)
-	checkText.BackgroundTransparency = 1
-	checkText.TextXAlignment = Enum.TextXAlignment.Left
-	checkText.Text = "Hover Highlight"
-	Theme.label(checkText, 15, Theme.Text)
-	checkText.Parent = check
-	Theme.paintCheck(box, fill, Config.AvatarHoverHighlight == true)
-	A.viewer = { vp = vp, world = world, cam = cam, marks = {}, hover = {}, empty = empty, panel = panel, rig = rig }
+	A.viewer = { vp = vp, world = world, cam = cam, marks = {}, empty = empty, panel = panel, rig = rig }
 	local V = A.viewer
-	check.MouseButton1Click:Connect(function()
-		Config.AvatarHoverHighlight = not Config.AvatarHoverHighlight
-		Theme.paintCheck(box, fill, Config.AvatarHoverHighlight == true)
-		V.hoverKey = false
-		WorldState.avatarHover()
-	end)
 	rig.MouseButton1Click:Connect(function()
 		Config.AvatarViewRig = Config.AvatarViewRig == "R15" and "R6" or "R15"
 		WorldState.avatarView()
@@ -18475,7 +18547,6 @@ function WorldState.avatarPanel(page)
 	vp.MouseLeave:Connect(function()
 		V.inside = false
 		sinkWheel(false)
-		WorldState.avatarHover()
 	end)
 	vp.InputChanged:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseWheel then
@@ -18503,7 +18574,6 @@ function WorldState.avatarPanel(page)
 				WorldState.avatarCamera()
 			end
 		end
-		if V.inside and not (drag and drag.moved) then WorldState.avatarHover() end
 	end)
 	bind(UserInputService.InputEnded, function(input)
 		if drag and input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -18787,9 +18857,18 @@ end
 function WorldState.createWaypoint(rename)
 	local root = WorldState.localRootPart()
 	if not root then return end
-	local n = #WorldState.waypointOrder + 1
-	while WorldState.waypoints["Waypoint " .. n] do n += 1 end
-	local name = "Waypoint " .. n
+	local name = tostring(Config.WWaypointName or ""):gsub("[%c]", ""):match("^%s*(.-)%s*$")
+	if name == "" then
+		local n = #WorldState.waypointOrder + 1
+		while WorldState.waypoints["#" .. n] do n += 1 end
+		name = "#" .. n
+	elseif WorldState.waypoints[name] then
+		local base, n = name, 2
+		while WorldState.waypoints[base .. " " .. n] do n += 1 end
+		name = base .. " " .. n
+	end
+	Config.WWaypointName = ""
+	refreshAll()
 	WorldState.waypoints[name] = { CFrame = root.CFrame }
 	table.insert(WorldState.waypointOrder, name)
 	Config.WWaypointSelected = name
@@ -18815,16 +18894,6 @@ function WorldState.removeWaypoint(name)
 	if Config.WWaypointSelected == name then
 		Config.WWaypointSelected = WorldState.waypointOrder[math.min(i or 1, #WorldState.waypointOrder)] or ""
 	end
-	WorldState.waypointSave()
-	WorldState.waypointRender()
-end
-
-function WorldState.moveWaypoint(name, step)
-	local order = WorldState.waypointOrder
-	local i = table.find(order, name)
-	local j = i and i + step
-	if not j or j < 1 or j > #order then return end
-	order[i], order[j] = order[j], order[i]
 	WorldState.waypointSave()
 	WorldState.waypointRender()
 end
@@ -18882,13 +18951,11 @@ function WorldState.waypointMenu(name)
 					pcall(clip, ("%.2f, %.2f, %.2f"):format(p.X, p.Y, p.Z))
 				end
 			end },
-			{ "Move Up", function() Theme.closeContextMenu(); WorldState.moveWaypoint(name, -1) end },
-			{ "Move Down", function() Theme.closeContextMenu(); WorldState.moveWaypoint(name, 1) end },
 			{ "Delete", function() Theme.closeContextMenu(); WorldState.removeWaypoint(name) end },
 		}
 	else
 		specs = {
-			{ "Save Current Position", function() Theme.closeContextMenu(); WorldState.createWaypoint(true) end },
+			{ "Save Current Position", function() Theme.closeContextMenu(); WorldState.createWaypoint() end },
 		}
 	end
 	Theme.contextMenu(Theme.screenPoint(), name or "Waypoints", specs)
@@ -20179,10 +20246,15 @@ do
 		WorldState.avatarMenu(nil)
 	end)
 	bind(UserInputService.InputBegan, function(input, processed)
-		if processed or input.KeyCode ~= Enum.KeyCode.Delete or UserInputService:GetFocusedTextBox() then return end
-		if A.selected and Theme.shownOnScreen(list) then WorldState.avatarDelete(A.selected) end
+		if processed or UserInputService:GetFocusedTextBox() or not Theme.shownOnScreen(list) then return end
+		if input.KeyCode == Enum.KeyCode.Delete then
+			if A.selected then WorldState.avatarDelete(A.selected) end
+		elseif input.KeyCode == Enum.KeyCode.Z and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+			WorldState.avatarUndo()
+		end
 	end)
 	WorldState.avatarExplorer()
+	createButton(p, "Undo Remove", Theme.Elem, function() WorldState.avatarUndo() end)
 
 	createSection(p, "Add Item")
 	createTextBox(p, "Asset ID", "AvatarAssetId")
@@ -20272,7 +20344,8 @@ do
 	local p = newPage(WORLD, "Character Waypoints")
 	createSection(p, "Saved Waypoints")
 	WorldState.waypointPanel(p)
-	createButton(p, "Save Current Position", Theme.Elem, function() WorldState.createWaypoint(true) end)
+	createTextBox(p, "Name (Optional)", "WWaypointName")
+	createButton(p, "Save Current Position", Theme.Elem, function() WorldState.createWaypoint() end)
 	createButton(p, "Teleport To Selected", Theme.Elem, function() WorldState.gotoWaypoint() end)
 
 	createSection(p, "Travel")
@@ -20909,7 +20982,8 @@ do
 	createToggle(p, "Visible Check", "A3DTriggerVisibleCheck", { lock = a3dLocked })
 	createToggle(p, "Team Check", "A3DTriggerTeamCheck", { lock = a3dLocked })
 	createSection(p, "Timing")
-	createSlider(p, "Hitbox Mul", "A3DTriggerHitboxMul", 0.1, 3, 0.05, { lock = a3dLocked })
+	createToggle(p, "Silhouette Only", "A3DTriggerSilhouette", { lock = a3dLocked })
+	createSlider(p, "Hitbox Mul", "A3DTriggerHitboxMul", 0.1, 3, 0.05, { lock = function() return Config.A3DTriggerSilhouette end, lockText = "[Silhouette]" })
 	createSlider(p, "Delay (ms)", "A3DTriggerDelay", 0, 1000, 1, { lock = a3dLocked })
 	createSlider(p, "Release (ms)", "A3DTriggerRelease", 1, 1000, 1, { lock = a3dLocked, desc = "Minimum interval between clicks while on a valid target." })
 end
