@@ -510,13 +510,14 @@ local Config = {
 	PlayerAliasUsername = "pwatonli",
 	PlayerAliasDisplay = "",
 	PlayerAliasDiagnostics = false,
-	PlayerAliasCharacter = false,
+	PlayerAliasCharacter = true,
 	PlayerAliasNametag = true,
 	AvatarUsername = "",
 	AvatarAssetId = "",
 	AvatarKeep = true,
 	AvatarEmotes = true,
 	AvatarAnimations = true,
+	AvatarKeepProportions = true,
 	AvatarKorbloxSide = "Right",
 	AvatarViewRig = "R6",
 	WFreecamLockCharacter = false,
@@ -11626,8 +11627,8 @@ Theme.help = {
 	PlayerAliasUsername = "Enter the Roblox account that should supply the alias, thumbnail and avatar inspection details.",
 	PlayerAliasDisplay = "Override the visible display name. Leave blank to use the alias username.",
 	PlayerAliasDiagnostics = "Print matched interface paths and lookup errors to the developer console for troubleshooting.",
-	PlayerAliasCharacter = "When you replace a player from the list, also load the replacement user's avatar onto that player's character. Only you see it, it comes back after they respawn, and their real parts stay untouched.",
-	PlayerAliasNametag = "Also change the name shown above the replaced player's head.",
+	PlayerAliasCharacter = "When you use Replace With User, also load that user's avatar onto the player's character. Only you see it, it comes back after they respawn, and their real parts stay untouched. Keep My Proportions in Avatar decides whether it fits their body or keeps its own proportions.",
+	PlayerAliasNametag = "Also change the name shown above the replaced player's head, including the game's own name tags. Roblox never shows your own name above your head to you.",
 	AvatarUsername = "Enter a Roblox username to preview the outfit or apply it to your character locally.",
 	AvatarAssetId = "Paste the numeric catalog ID, then choose Add Item to try it on locally.",
 	AvatarKeep = "Reapply your local avatar changes after each respawn.",
@@ -11635,6 +11636,7 @@ Theme.help = {
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
 	AvatarAnimations = "Use the loaded avatar's animation pack (R15 only). If the game uses its own animations they are always kept, so weapons and game moves keep working.",
+	AvatarKeepProportions = "On: the loaded avatar is fitted to your current body size, so it lines up exactly with your character. Off: it keeps the loaded player's own proportions (height, Rthro, wide or slim) and copies your movement onto it. Also used by Load Avatar On Character in the Larp Tool.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
 	WWaypointTween = "Move smoothly to the selected waypoint. Turn off for instant travel.",
@@ -17904,6 +17906,7 @@ function WorldState.avatarDress(char, hum, look, rec)
 	local r15 = hum.RigType == Enum.HumanoidRigType.R15
 	local source = WorldState.avatarSource(char, hum, look)
 	if not char.Parent then return end
+	if r15 and Config.AvatarKeepProportions == false and source and WorldState.avatarDressRig(char, hum, source, look, rec) then return end
 	local model = Instance.new("Model")
 	model.Name = "LogicAvatar"
 	for _, target in ipairs(char:GetChildren()) do
@@ -17998,6 +18001,93 @@ function WorldState.avatarDress(char, hum, look, rec)
 	end))
 end
 
+function WorldState.avatarDressRig(char, hum, source, look, rec)
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not (root and root:IsA("BasePart")) then return false end
+	local copy = WorldState.avatarKeep(source)
+	local copyRoot = copy and copy:FindFirstChild("HumanoidRootPart")
+	if not (copyRoot and copyRoot:IsA("BasePart") and copy:FindFirstChild("UpperTorso")) then
+		if copy then copy:Destroy() end
+		return false
+	end
+	WorldState.avatarLoose(copy)
+	local copyHum = copy:FindFirstChildOfClass("Humanoid")
+	if copyHum then
+		pcall(function()
+			copyHum.EvaluateStateMachine = false
+			copyHum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+			copyHum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+			copyHum.RequiresNeck = false
+			copyHum.BreakJointsOnDeath = false
+		end)
+	end
+	local function floor(h, r) return (h and h.HipHeight or 2) + r.Size.Y * 0.5 end
+	local dy = floor(copyHum, copyRoot) - floor(hum, root)
+	copy.PrimaryPart = copyRoot
+	pcall(copy.PivotTo, copy, root.CFrame * CFrame.new(0, dy, 0))
+	copyRoot.Transparency = 1
+	local weld = Instance.new("Weld")
+	weld.Name = "LogicAvatarRoot"
+	weld.Part0 = root
+	weld.Part1 = copyRoot
+	weld.C0 = CFrame.new(0, dy, 0)
+	weld.Parent = copyRoot
+	local mine = {}
+	for _, m in ipairs(char:GetDescendants()) do
+		if m:IsA("Motor6D") and m.Part1 and not m:IsDescendantOf(copy) then mine[m.Name .. "|" .. m.Part1.Name] = m end
+	end
+	local links = {}
+	for _, m in ipairs(copy:GetDescendants()) do
+		if m:IsA("Motor6D") and m.Part1 then
+			local src = mine[m.Name .. "|" .. m.Part1.Name]
+			if src then links[#links + 1] = { m, src } end
+		end
+	end
+	for _, target in ipairs(char:GetChildren()) do
+		if target:IsA("BasePart") and WorldState.avatarLimbs[target.Name] then
+			WorldState.avatarHide(rec, target, "Transparency", 1)
+			for _, d in ipairs(target:GetChildren()) do
+				if d:IsA("Decal") then WorldState.avatarHide(rec, d, "Transparency", 1) end
+			end
+		elseif target:IsA("Accoutrement") then
+			for _, p in ipairs(target:GetDescendants()) do
+				if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "Transparency", 1) end
+			end
+		end
+	end
+	local colors = copy:FindFirstChildOfClass("BodyColors")
+	if colors then WorldState.avatarPaint(copy, colors) end
+	copy.Name = "LogicAvatar"
+	copy.Parent = char
+	rec.model = copy
+	rec.conns = rec.conns or {}
+	local step
+	step = RunService.Stepped:Connect(function()
+		if not copy.Parent then
+			step:Disconnect()
+			return
+		end
+		for _, link in ipairs(links) do link[1].Transform = link[2].Transform end
+	end)
+	table.insert(rec.conns, step)
+	table.insert(rec.conns, char.ChildAdded:Connect(function(child)
+		if rec.model ~= copy then return end
+		if child:IsA("Accoutrement") then
+			task.defer(function()
+				if rec.model ~= copy then return end
+				for _, p in ipairs(child:GetDescendants()) do
+					if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "Transparency", 1) end
+				end
+			end)
+		elseif child:IsA("BasePart") and WorldState.avatarLimbs[child.Name] then
+			task.defer(function()
+				if rec.model == copy and char.Parent then WorldState.avatarRedress(char, look) end
+			end)
+		end
+	end))
+	return true
+end
+
 function WorldState.avatarRedress(char, look)
 	local A = WorldState.avatar
 	local rec = A.applied[char]
@@ -18019,6 +18109,15 @@ function WorldState.avatarOwnAnims()
 		if a:IsA("Animation") then
 			local n = tostring(a.AnimationId):match("%d+")
 			if n then ids[n] = true end
+		end
+	end
+	local okSet, set = pcall(WorldState.avatarAnimSet, model, desc)
+	if okSet and type(set) == "table" then
+		for _, list in pairs(set) do
+			for _, entry in ipairs(list) do
+				local n = tostring(entry.id):match("%d+")
+				if n then ids[n] = true end
+			end
 		end
 	end
 	if model then model:Destroy() end
@@ -18134,10 +18233,15 @@ function WorldState.avatarAnimate(char, look)
 	local desc = (look == A.look and A.desc) or (A.descOf and A.descOf[look])
 	local set = WorldState.avatarAnimSet(look, desc)
 	if not char.Parent or A.applied[char] == nil then return false end
+	local count = 0
 	for slot, list in pairs(set) do
 		local target = animate:FindFirstChild(slot)
-		if target then WorldState.avatarSwapAnims(target, list) end
+		if target then
+			WorldState.avatarSwapAnims(target, list)
+			count += 1
+		end
 	end
+	if count > 0 and char == LocalPlayer.Character then WorldState.avatarStatus("Loaded " .. count .. " animation sets from " .. look.Name .. ".") end
 	return true
 end
 
@@ -19349,7 +19453,10 @@ do
 			refreshAll()
 		else
 			local entry = Alias.entries[session.userId]
-			if entry then entry.note = message end
+			if entry then
+				entry.note = message
+				entry.failed = true
+			end
 			if Alias.renderList then Alias.renderList() end
 		end
 		Theme.notify("Larp Tool", message)
@@ -20211,7 +20318,7 @@ do
 			return Alias.fail(session, "Cannot read CoreGui. " .. tostring(problem))
 		end
 
-		if not active() then return end
+		if not active() or session.textOnly then return end
 		local ok, result = pcall(function()
 			local player = byName[replacedName:lower()]
 			if player then return player.UserId end
@@ -20246,30 +20353,58 @@ do
 	end
 
 	function Alias.sync()
-		local current = Alias.sessions.__config
+		if Alias.sessions.__config then Alias.stop("__config") end
 		if not Config.PlayerAliasEnabled then
-			if current then
-				Alias.stop()
-				Alias.status.Text = "Off"
+			local any = false
+			for key in pairs(Alias.sessions) do
+				Alias.stop(key)
+				any = true
 			end
+			Alias.updateStatus()
+			if Alias.list and Alias.list.paused ~= true then
+				Alias.list.paused = true
+				any = true
+			end
+			if any and Alias.renderList then Alias.renderList() end
 			return
 		end
-		if current and current.target == Config.PlayerAliasTarget and current.username == Config.PlayerAliasUsername
-			and current.display == Config.PlayerAliasDisplay then return end
-		Alias.stop()
-		local session = {
-			key = "__config",
-			target = Config.PlayerAliasTarget,
-			username = Config.PlayerAliasUsername,
-			display = Config.PlayerAliasDisplay,
-		}
-		Alias.current = session
-		Alias.sessions.__config = session
-		task.spawn(function()
-			if Alias.sessions.__config ~= session then return end
-			local ok, err = pcall(start, session)
-			if not ok then Alias.fail(session, "Could not start Larp Tool. " .. tostring(err)) end
-		end)
+		local changed = false
+		for _, player in ipairs(Players:GetPlayers()) do
+			local entry = Alias.entries[player.UserId]
+			if entry and not entry.failed and not Alias.sessions["p" .. player.UserId] then
+				Alias.apply(player)
+				changed = true
+			end
+		end
+		Alias.updateStatus()
+		if Alias.list and Alias.list.paused ~= false then
+			Alias.list.paused = false
+			changed = true
+		end
+		if changed and Alias.renderList then Alias.renderList() end
+	end
+
+	function Alias.redressAll()
+		for _, player in ipairs(Players:GetPlayers()) do
+			local entry = Alias.entries[player.UserId]
+			if entry and entry.avatarUser and Alias.sessions["p" .. player.UserId] then Alias.apply(player) end
+		end
+	end
+
+	function Alias.resolve(name)
+		local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
+		if not ok or type(id) ~= "number" then return nil end
+		local exact, display = name, nil
+		local okInfo, infos = pcall(function() return game:GetService("UserService"):GetUserInfosByUserIdsAsync({ id }) end)
+		if okInfo and type(infos) == "table" and type(infos[1]) == "table" then
+			exact = infos[1].Username or exact
+			display = infos[1].DisplayName
+		end
+		if exact == name then
+			local okName, real = pcall(Players.GetNameFromUserIdAsync, Players, id)
+			if okName and type(real) == "string" and real ~= "" then exact = real end
+		end
+		return id, exact, display
 	end
 
 	function Alias.lookFor(username)
@@ -20286,26 +20421,136 @@ do
 		return look
 	end
 
-	function Alias.dressPlayer(session, player)
-		local entry = Alias.entries[player.UserId]
+	function Alias.swapText(text, pairsList)
+		local out, pos = {}, 1
+		while pos <= #text do
+			local bestA, bestB, bestTo
+			for _, pair in ipairs(pairsList) do
+				local from = pair[1]
+				if from ~= "" and from ~= pair[2] then
+					local a, b = text:find(from, pos, true)
+					if a and (not bestA or a < bestA or (a == bestA and b > bestB)) then bestA, bestB, bestTo = a, b, pair[2] end
+				end
+			end
+			if not bestA then break end
+			out[#out + 1] = text:sub(pos, bestA - 1)
+			out[#out + 1] = bestTo
+			pos = bestB + 1
+		end
+		out[#out + 1] = text:sub(pos)
+		return table.concat(out)
+	end
+
+	function Alias.updateStatus()
+		if not Alias.status then return end
+		if not Config.PlayerAliasEnabled then
+			Alias.status.Text = "Off"
+			return
+		end
+		local n = 0
+		for _ in pairs(Alias.sessions) do n += 1 end
+		Alias.status.Text = n == 0 and "On · Click a player in the list to replace them." or ("On · " .. n .. (n == 1 and " player replaced" or " players replaced"))
+	end
+
+	function Alias.characterToggle()
+		for _, player in ipairs(Players:GetPlayers()) do
+			local e = Alias.entries[player.UserId]
+			if e and e.thumbs and e.username and (e.avatarFromReplace or not e.avatarUser) then
+				e.avatarUser = Config.PlayerAliasCharacter ~= false and e.username or nil
+				e.avatarFromReplace = e.avatarUser ~= nil
+				if Config.PlayerAliasEnabled then Alias.apply(player) end
+			end
+		end
+		if Alias.renderList then Alias.renderList() end
+	end
+
+	function Alias.nameTags(player, char, display, username, store)
+		local swaps = {}
+		if username and username ~= player.Name then
+			table.insert(swaps, { "@" .. player.Name, "@" .. username })
+			table.insert(swaps, { player.Name, username })
+		end
+		if display and display ~= player.DisplayName then table.insert(swaps, 1, { player.DisplayName, display }) end
+		if #swaps == 0 then return end
+		local function fix(label)
+			if store.busy[label] then return end
+			local current = label.Text
+			local original = store.texts[label]
+			if original == nil or (current ~= store.written[label]) then
+				original = current
+				store.texts[label] = original
+			end
+			local wanted = Alias.swapText(original, swaps)
+			if wanted ~= current then
+				store.busy[label] = true
+				store.written[label] = wanted
+				pcall(function() label.Text = wanted end)
+				store.busy[label] = nil
+			else
+				store.written[label] = current
+			end
+			if not store.watch[label] then
+				store.watch[label] = label:GetPropertyChangedSignal("Text"):Connect(function()
+					if not store.busy[label] then task.defer(fix, label) end
+				end)
+			end
+		end
+		local function scan(gui)
+			for _, d in ipairs(gui:GetDescendants()) do
+				if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then fix(d) end
+			end
+		end
+		local function consider(item)
+			if item:IsA("BillboardGui") then
+				scan(item)
+				if not store.watch[item] then store.watch[item] = item.DescendantAdded:Connect(function(d)
+					if d:IsA("TextLabel") or d:IsA("TextButton") then task.defer(fix, d) end
+				end) end
+			elseif (item:IsA("TextLabel") or item:IsA("TextButton")) and item:FindFirstAncestorWhichIsA("BillboardGui") then
+				task.defer(fix, item)
+			end
+		end
+		for _, d in ipairs(char:GetDescendants()) do consider(d) end
+		table.insert(store.conns, char.DescendantAdded:Connect(consider))
+		local gui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		if gui then
+			local function adorned(d)
+				if d:IsA("BillboardGui") and d.Adornee and d.Adornee:IsDescendantOf(char) then consider(d) end
+			end
+			for _, d in ipairs(gui:GetDescendants()) do adorned(d) end
+			if store.gui then store.gui:Disconnect() end
+			store.gui = gui.DescendantAdded:Connect(function(d)
+				if d:IsA("BillboardGui") then task.defer(adorned, d) end
+			end)
+		end
+	end
+
+	function Alias.dressPlayer(session, player, entry)
 		local tagged = {}
 		local conns = {}
+		local store = { texts = setmetatable({}, { __mode = "k" }), written = setmetatable({}, { __mode = "k" }), busy = {}, watch = {}, conns = conns }
 		local function apply(char)
 			if Alias.sessions[session.key] ~= session or not char then return end
 			local hum = char:WaitForChild("Humanoid", 10)
 			if not hum or Alias.sessions[session.key] ~= session then return end
-			if Config.PlayerAliasNametag ~= false then
+			local renamed = entry.username ~= nil or (entry.display or "") ~= ""
+			if renamed and Config.PlayerAliasNametag ~= false then
+				local shown = (entry.display or "") ~= "" and entry.display or player.DisplayName
 				if tagged[hum] == nil then tagged[hum] = hum.DisplayName end
-				pcall(function() hum.DisplayName = entry.display ~= "" and entry.display or entry.username end)
+				pcall(function() hum.DisplayName = shown end)
+				table.insert(conns, hum:GetPropertyChangedSignal("DisplayName"):Connect(function()
+					if Alias.sessions[session.key] == session and hum.DisplayName ~= shown then pcall(function() hum.DisplayName = shown end) end
+				end))
+				pcall(Alias.nameTags, player, char, shown, entry.username, store)
 			end
-			if not entry.character then return end
+			if not entry.avatarUser then return end
 			local deadline = clock() + 5
 			while char.Parent and clock() < deadline and not (char:FindFirstChild("Head") and (char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))) do
 				task.wait()
 			end
-			local look = Alias.lookFor(entry.username)
+			local look = Alias.lookFor(entry.avatarUser)
 			if not look then
-				Alias.note(session, "Avatar of @" .. entry.username .. " could not be loaded.")
+				Alias.note(session, "Avatar of @" .. entry.avatarUser .. " could not be loaded.")
 				return
 			end
 			if Alias.sessions[session.key] ~= session or not char.Parent then return end
@@ -20320,6 +20565,11 @@ do
 		task.spawn(apply, player.Character)
 		session.dress = function()
 			for _, c in ipairs(conns) do c:Disconnect() end
+			for _, c in pairs(store.watch) do c:Disconnect() end
+			if store.gui then store.gui:Disconnect() end
+			for label, text in pairs(store.texts) do
+				if label.Parent and label.Text == store.written[label] then pcall(function() label.Text = text end) end
+			end
 			for hum, name in pairs(tagged) do pcall(function() hum.DisplayName = name end) end
 			local char = player.Character
 			if char and WorldState.avatar.applied[char] then WorldState.avatarRestore(char) end
@@ -20330,62 +20580,149 @@ do
 		local entry = Alias.entries[player.UserId]
 		local key = "p" .. player.UserId
 		Alias.stop(key)
-		if not entry or entry.username == "" then
+		if not entry or not Config.PlayerAliasEnabled then
+			Alias.updateStatus()
 			if Alias.renderList then Alias.renderList() end
 			return
 		end
-		local session = { key = key, userId = player.UserId, target = player.Name, username = entry.username, display = entry.display }
+		entry.failed = nil
+		local session = {
+			key = key, userId = player.UserId, target = player.Name,
+			username = entry.username or player.Name,
+			display = (entry.display or "") ~= "" and entry.display or player.DisplayName,
+			textOnly = not entry.thumbs,
+		}
 		Alias.sessions[key] = session
 		entry.note = nil
-		task.spawn(function()
-			if Alias.sessions[key] ~= session then return end
-			local ok, err = pcall(start, session)
-			if not ok then Alias.fail(session, "Could not start Larp Tool. " .. tostring(err)) end
-		end)
-		Alias.dressPlayer(session, player)
+		if entry.username or (entry.display or "") ~= "" then
+			task.spawn(function()
+				if Alias.sessions[key] ~= session then return end
+				local ok, err = pcall(start, session)
+				if not ok then Alias.fail(session, "Could not start Larp Tool. " .. tostring(err)) end
+			end)
+		end
+		Alias.dressPlayer(session, player, entry)
+		Alias.updateStatus()
 		if Alias.renderList then Alias.renderList() end
 	end
 
-	function Alias.replace(player)
-		Theme.inputDialog("Replace @" .. player.Name, "Roblox username", function(text)
-			local name = tostring(text):match("^%s*(.-)%s*$"):gsub("^@", "")
-			if not name:match("^[%w_]+$") then
-				Theme.notify("Larp Tool", "Use a Roblox username without spaces or symbols.")
+	Alias.prompts = {
+		replace = { hint = "Roblox username to replace with", needUser = true },
+		display = { hint = "Display name (blank to reset)" },
+		username = { hint = "Username to show" },
+		character = { hint = "Roblox username whose avatar to load", needUser = true },
+	}
+
+	function Alias.enable(player)
+		local was = Config.PlayerAliasEnabled
+		Config.PlayerAliasEnabled = true
+		refreshAll()
+		Alias.apply(player)
+		if not was then Alias.sync() end
+	end
+
+	function Alias.commit(player, kind, text)
+		local entry = Alias.entries[player.UserId]
+		local value = tostring(text):gsub("[%c]", ""):match("^%s*(.-)%s*$")
+		if kind == "display" then
+			if value:find("[<>]") then
+				Theme.notify("Larp Tool", "Use plain text for the display name.")
 				return
 			end
-			local old = Alias.entries[player.UserId]
-			Alias.entries[player.UserId] = {
-				username = name,
-				display = "",
-				character = old and old.character or Config.PlayerAliasCharacter == true,
-			}
-			Alias.apply(player)
+			entry = entry or {}
+			entry.display = value
+			Alias.entries[player.UserId] = entry
+			if not entry.username and entry.display == "" and not entry.avatarUser then Alias.entries[player.UserId] = nil end
+			Alias.enable(player)
+			return
+		end
+		value = value:gsub("^@", "")
+		if not value:match("^[%w_]+$") then
+			Theme.notify("Larp Tool", "Use a Roblox username without spaces or symbols.")
+			return
+		end
+		task.spawn(function()
+			local id, exact, display = Alias.resolve(value)
+			if (kind == "replace" or kind == "character") and not id then
+				Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
+				return
+			end
+			exact = exact or value
+			local e = Alias.entries[player.UserId] or {}
+			if kind == "replace" then
+				e.username, e.display, e.thumbs = exact, display or exact, true
+				e.avatarUser = Config.PlayerAliasCharacter ~= false and exact or nil
+				e.avatarFromReplace = e.avatarUser ~= nil
+			elseif kind == "username" then
+				e.username = exact
+			elseif kind == "character" then
+				e.avatarUser = exact
+				e.avatarFromReplace = nil
+			end
+			Alias.entries[player.UserId] = e
+			Alias.enable(player)
 		end)
+	end
+
+	function Alias.prompt(player, kind)
+		local L = Alias.list
+		local spec = Alias.prompts[kind]
+		if not (L and spec) then return end
+		local r
+		for _, row in ipairs(L.rows) do
+			if row.player == player and row.button.Visible then r = row end
+		end
+		if not r then return end
+		local old = r.button:FindFirstChild("AliasInput")
+		if old then old:Destroy() end
+		local box = Instance.new("TextBox")
+		box.Name = "AliasInput"
+		box.Size = UDim2.fromScale(1, 1)
+		box.BackgroundColor3 = Theme.Elem
+		box.BorderSizePixel = 0
+		box.ClearTextOnFocus = false
+		box.PlaceholderText = spec.hint .. "  ·  Enter to apply, Esc to cancel"
+		box.PlaceholderColor3 = Theme.Sub
+		box.Text = ""
+		box.TextXAlignment = Enum.TextXAlignment.Left
+		box.TextTruncate = Enum.TextTruncate.AtEnd
+		Theme.label(box, 14)
+		Theme.border(box, Theme.Accent)
+		box.ZIndex = 5
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft = UDim.new(0, 8)
+		pad.Parent = box
+		box.Parent = r.button
+		box:CaptureFocus()
+		box.FocusLost:Connect(function(enter, input)
+			local text = box.Text
+			box:Destroy()
+			if input and input.KeyCode == Enum.KeyCode.Escape then return end
+			if not enter and text == "" then return end
+			if kind ~= "display" and text:match("^%s*$") then return end
+			Alias.commit(player, kind, text)
+		end)
+	end
+
+	function Alias.replace(player)
+		Alias.prompt(player, "replace")
 	end
 
 	function Alias.menu(player)
 		local entry = Alias.entries[player.UserId]
-		local specs = {
-			{ "Replace With User...", function()
+		local function item(label, kind)
+			return { label, function()
 				Theme.closeContextMenu()
-				Alias.replace(player)
-			end },
+				Alias.prompt(player, kind)
+			end }
+		end
+		local specs = {
+			item("Replace With User...", "replace"),
+			item("Set Display Name...", "display"),
+			item("Change Username...", "username"),
+			item("Change Character...", "character"),
 		}
 		if entry then
-			table.insert(specs, { "Set Display Name...", function()
-				Theme.closeContextMenu()
-				Theme.inputDialog("Display name for @" .. player.Name, "Display name", function(text)
-					local display = tostring(text):match("^%s*(.-)%s*$")
-					if display:find("[<>%c]") then return end
-					entry.display = display
-					Alias.apply(player)
-				end)
-			end })
-			table.insert(specs, { entry.character and "Avatar On Character: On" or "Avatar On Character: Off", function()
-				Theme.closeContextMenu()
-				entry.character = not entry.character
-				Alias.apply(player)
-			end })
 			table.insert(specs, { "Clear Replacement", function()
 				Theme.closeContextMenu()
 				Alias.entries[player.UserId] = nil
@@ -20443,23 +20780,31 @@ do
 			bar.BackgroundColor3 = Theme.Accent
 			bar.BorderSizePixel = 0
 			bar.Parent = button
+			local icon = Instance.new("ImageLabel")
+			icon.Position = UDim2.fromOffset(6, 3)
+			icon.Size = UDim2.fromOffset(28, 28)
+			icon.BackgroundColor3 = Theme.Well
+			icon.BorderSizePixel = 0
+			icon.ScaleType = Enum.ScaleType.Crop
+			icon.Parent = button
+			Instance.new("UICorner", icon).CornerRadius = UDim.new(1, 0)
 			local name = Instance.new("TextLabel")
-			name.Position = UDim2.fromOffset(8, 2)
-			name.Size = UDim2.new(1, -14, 0, 16)
+			name.Position = UDim2.fromOffset(40, 2)
+			name.Size = UDim2.new(1, -46, 0, 16)
 			name.BackgroundTransparency = 1
 			name.TextXAlignment = Enum.TextXAlignment.Left
 			name.TextTruncate = Enum.TextTruncate.AtEnd
 			Theme.label(name, 14, Theme.Text)
 			name.Parent = button
 			local sub = Instance.new("TextLabel")
-			sub.Position = UDim2.fromOffset(8, 17)
-			sub.Size = UDim2.new(1, -14, 0, 14)
+			sub.Position = UDim2.fromOffset(40, 17)
+			sub.Size = UDim2.new(1, -46, 0, 14)
 			sub.BackgroundTransparency = 1
 			sub.TextXAlignment = Enum.TextXAlignment.Left
 			sub.TextTruncate = Enum.TextTruncate.AtEnd
 			Theme.label(sub, 13, Theme.Sub)
 			sub.Parent = button
-			r = { button = button, bar = bar, name = name, sub = sub }
+			r = { button = button, bar = bar, name = name, sub = sub, icon = icon }
 			L.rows[i] = r
 			button.MouseEnter:Connect(function() button.BackgroundTransparency = 0 end)
 			button.MouseLeave:Connect(function() button.BackgroundTransparency = 1 end)
@@ -20467,7 +20812,7 @@ do
 				if r.player and r.player.Parent then Alias.menu(r.player) end
 			end)
 			button.MouseButton1Click:Connect(function()
-				if r.player and r.player.Parent and not Alias.entries[r.player.UserId] then Alias.replace(r.player) end
+				if r.player and r.player.Parent and not button:FindFirstChild("AliasInput") then Alias.replace(r.player) end
 			end)
 			return r
 		end
@@ -20484,11 +20829,20 @@ do
 				local entry = Alias.entries[player.UserId]
 				r.player = player
 				r.button.Visible = true
+				local thumb = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=48&h=48"
+				if r.icon.Image ~= thumb then r.icon.Image = thumb end
 				r.name.Text = player.DisplayName .. "  @" .. player.Name .. (player == LocalPlayer and "  (you)" or "")
 				r.bar.Visible = entry ~= nil
 				if entry then
-					local shown = entry.display ~= "" and entry.display or entry.username
-					r.sub.Text = "→ " .. shown .. " (@" .. entry.username .. ")" .. (entry.character and "  ·  avatar" or "") .. (entry.note and ("  ·  " .. entry.note) or "")
+					local parts = {}
+					if entry.username or (entry.display or "") ~= "" then
+						local shown = (entry.display or "") ~= "" and entry.display or player.DisplayName
+						parts[#parts + 1] = "→ " .. shown .. " (@" .. (entry.username or player.Name) .. ")"
+					end
+					if entry.avatarUser then parts[#parts + 1] = "avatar @" .. entry.avatarUser end
+					if not Config.PlayerAliasEnabled then parts[#parts + 1] = "paused" end
+					if entry.note then parts[#parts + 1] = entry.note end
+					r.sub.Text = table.concat(parts, "  ·  ")
 					r.sub.TextColor3 = Theme.Text
 				else
 					r.sub.Text = "Click or right-click to replace"
@@ -22009,6 +22363,12 @@ do
 	createButton(p, "Load Avatar", Theme.Elem, function() WorldState.avatarCopy(true) end)
 	createToggle(p, "Load Emotes", "AvatarEmotes")
 	createToggle(p, "Load Animations", "AvatarAnimations")
+	createToggle(p, "Keep My Proportions", "AvatarKeepProportions", {
+		onChange = function()
+			WorldState.avatarRewear()
+			if WorldState.playerAlias.redressAll then WorldState.playerAlias.redressAll() end
+		end,
+	})
 
 	createSection(p, "Model")
 	local hint = Instance.new("TextLabel")
@@ -23349,22 +23709,18 @@ do
 	local alias = WorldState.playerAlias
 	createSection(p, "Larp Tool")
 	createToggle(p, "Enabled", "PlayerAliasEnabled", { onChange = alias.sync })
-	createTextBox(p, "Server Player", "PlayerAliasTarget")
-	Theme.note(p, "Leave Server Player blank to change your own entry.", Theme.Sub)
-	createSection(p, "Replacement")
-	createTextBox(p, "Username", "PlayerAliasUsername")
-	createTextBox(p, "Display Name", "PlayerAliasDisplay")
-	Theme.note(p, "A blank Display Name uses the username. Only you see these changes.", Theme.Sub)
+
+	createSection(p, "Server Players")
+	Theme.note(p, "Click a player to replace them with another user. Right-click for Set Display Name, Change Username, Change Character and Clear. Only Replace With User changes names, pictures and avatar together. Only you see these changes.", Theme.Sub)
+	createToggle(p, "Load Avatar On Character", "PlayerAliasCharacter", { onChange = function() alias.characterToggle() end })
+	createToggle(p, "Change Name Above Head", "PlayerAliasNametag", { onChange = function() alias.redressAll() end })
+	alias.buildList(p)
+
 	createSection(p, "Status")
 	alias.status = Theme.note(p, "Off", Theme.Text)
 	createToggle(p, "Log UI Paths", "PlayerAliasDiagnostics")
 	register(alias.sync)
-
-	createSection(p, "Server Players")
-	Theme.note(p, "Click a player to replace them with another user. Right-click for display name, avatar and clear. Several players can be replaced at once.", Theme.Sub)
-	createToggle(p, "Load Avatar On Character", "PlayerAliasCharacter")
-	createToggle(p, "Change Name Above Head", "PlayerAliasNametag")
-	alias.buildList(p)
+	alias.updateStatus()
 end
 
 do
