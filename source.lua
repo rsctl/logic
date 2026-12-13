@@ -18280,15 +18280,17 @@ function WorldState.avatarPose(rig, animated, physical)
 	if rig.animated ~= animated then
 		rig.animated = animated
 		for _, link in ipairs(rig.links) do
-			link.motor.Enabled = animated
-			link.part.Anchored = not animated
+			link.motor.Enabled = true
+			link.part.Anchored = true
 		end
 	end
-	if animated then return end
 	for _, link in ipairs(rig.links) do
 		local p, actual = link.part, link.target
 		if not actual.Parent then
 			p.LocalTransparencyModifier = 1
+		elseif animated then
+			local m = link.motor
+			p.CFrame = link.base.CFrame * m.C0 * m.Transform * m.C1:Inverse()
 		elseif rig.fit or physical then
 			p.CFrame = actual.CFrame * link.offset
 		else
@@ -20223,6 +20225,11 @@ do
 		if session and session.cleanup then pcall(session.cleanup) end
 		if session and session.dress then pcall(session.dress) end
 		if session and session.wearStop then pcall(session.wearStop) end
+		if session and session.badges then
+			for _, mark in pairs(session.badges) do pcall(function() mark:Destroy() end) end
+			session.badges = nil
+		end
+		if session then pcall(Alias.chatRefresh) end
 	end
 
 	function Alias.stopAll()
@@ -20946,6 +20953,9 @@ do
 						end
 					end
 					desired[path.item] = replacement(path)
+					if session.badge and path.area and (path.kind == "plain" or path.kind == "ambiguous") then
+						pcall(Alias.badgeFor, session, path.item)
+					end
 					local ok, icon = pcall(leftIcon, path, region, groups)
 					if ok and icon then
 						hidden[icon] = true
@@ -21039,7 +21049,7 @@ do
 
 		local function registerItem(item)
 			if texts[item] or images[item] then return end
-			if item:IsDescendantOf(Screen) or (Theme.notifyGui and item:IsDescendantOf(Theme.notifyGui)) then return end
+			if item:IsDescendantOf(Screen) or (Theme.notifyGui and item:IsDescendantOf(Theme.notifyGui)) or item.Name == "LocalAliasBadge" then return end
 			if item:IsA("TextLabel") or item:IsA("TextButton") then
 				texts[item] = true
 				local function changed()
@@ -21057,7 +21067,7 @@ do
 				return indexText(item)
 			end
 			if item:IsA("ImageLabel") or item:IsA("ImageButton") or item:IsA("ViewportFrame") then
-				if item.Name == "LocalAliasThumbnail" then return end
+				if item.Name == "LocalAliasThumbnail" or item.Name == "LocalAliasBadge" then return end
 				images[item] = true
 				local property = item:IsA("ViewportFrame") and "ImageTransparency" or "Image"
 				observe(item, item:GetPropertyChangedSignal("Visible"), function()
@@ -21482,6 +21492,132 @@ do
 		end)
 	end
 
+	Alias.badgeImages = { shedletsky = "rbxassetid://105897927" }
+
+	function Alias.decorate(entry, player, base)
+		local icons = entry.icons or {}
+		local display = base
+		if icons.verified and not display:find("\238\128\128", 1, true) then display = display .. utf8.char(0xE000) end
+		local badge = icons.shedletsky and "shedletsky" or (icons.premium and "premium") or nil
+		return display, badge
+	end
+
+	function Alias.badgeFor(session, label)
+		session.badges = session.badges or {}
+		local mark = session.badges[label]
+		if mark and mark.Parent == label then return end
+		if session.badge == "premium" then
+			mark = Instance.new("TextLabel")
+			mark.Text = utf8.char(0xE001)
+			mark.TextScaled = true
+			mark.Font = label.Font
+			mark.TextColor3 = label.TextColor3
+		else
+			mark = Instance.new("ImageLabel")
+			mark.Image = Alias.badgeImages[session.badge] or ""
+			mark.ScaleType = Enum.ScaleType.Fit
+		end
+		mark.Name = "LocalAliasBadge"
+		mark.BackgroundTransparency = 1
+		mark.BorderSizePixel = 0
+		mark.AnchorPoint = Vector2.new(1, 0.5)
+		mark.Position = UDim2.new(0, -3, 0.5, 0)
+		local size = math.clamp(label.AbsoluteSize.Y > 0 and label.AbsoluteSize.Y or 16, 12, 18)
+		mark.Size = UDim2.fromOffset(size, size)
+		mark.ZIndex = label.ZIndex + 1
+		mark.Parent = label
+		session.badges[label] = mark
+	end
+
+	function Alias.chatSwap(text, from, to)
+		if from == "" or from == to then return text end
+		local out, pos = {}, 1
+		local glyph = "\238\128\128"
+		while true do
+			local a, b = text:find(from, pos, true)
+			if not a then break end
+			local rest = text:sub(b + 1)
+			local skip = rest:sub(1, 3) == glyph and 3 or 0
+			local tail = rest:sub(skip + 1):gsub("^%s*</[^>]+>", ""):gsub("^%s*</[^>]+>", "")
+			local start = a == 1 or text:sub(a - 1, a - 1):match("[%s>%]%[]") ~= nil
+			local lead = text:sub(1, a - 1):gsub("<[^>]+>", ""):match("^%s*$") ~= nil
+			if start and (tail:match("^%s*:") or (lead and tail:match("^%s*$"))) then
+				out[#out + 1] = text:sub(pos, a - 1)
+				out[#out + 1] = to
+				pos = b + 1 + skip
+			else
+				out[#out + 1] = text:sub(pos, b)
+				pos = b + 1
+			end
+		end
+		out[#out + 1] = text:sub(pos)
+		return table.concat(out)
+	end
+
+	function Alias.chatFix(label)
+		local C = Alias.chatState
+		if not C or C.busy[label] then return end
+		local current = label.Text
+		local rec = C.texts[label]
+		local original = (rec and current == rec.value) and rec.before or current
+		local out = original
+		for _, s in pairs(Alias.sessions) do
+			if s.chatFrom and s.chatTo then out = Alias.chatSwap(out, s.chatFrom, s.chatTo) end
+		end
+		if out == original then
+			C.texts[label] = nil
+			if rec and current == rec.value then
+				C.busy[label] = true
+				pcall(function() label.Text = original end)
+				C.busy[label] = nil
+			end
+			return
+		end
+		C.texts[label] = { before = original, value = out }
+		if current ~= out then
+			C.busy[label] = true
+			pcall(function() label.Text = out end)
+			C.busy[label] = nil
+		end
+	end
+
+	function Alias.chatRefresh()
+		local any = false
+		for _, s in pairs(Alias.sessions) do
+			if s.chatFrom then any = true end
+		end
+		local C = Alias.chatState
+		if not any then
+			if C then
+				if C.conn then C.conn:Disconnect() end
+				for label, conn in pairs(C.watch) do
+					conn:Disconnect()
+					local rec = C.texts[label]
+					if rec and label.Parent and label.Text == rec.value then pcall(function() label.Text = rec.before end) end
+				end
+				Alias.chatState = nil
+			end
+			return
+		end
+		if not C then
+			C = { watch = setmetatable({}, { __mode = "k" }), texts = setmetatable({}, { __mode = "k" }), busy = {} }
+			Alias.chatState = C
+			local function hook(d)
+				if C.watch[d] or not (d:IsA("TextLabel") or d:IsA("TextButton")) or not d:FindFirstAncestor("ExperienceChat") then return end
+				C.watch[d] = d:GetPropertyChangedSignal("Text"):Connect(function()
+					if not C.busy[d] then Alias.chatFix(d) end
+				end)
+				Alias.chatFix(d)
+			end
+			C.hook = hook
+			C.conn = Gui.DescendantAdded:Connect(function(d) pcall(hook, d) end)
+			local chat = Gui:FindFirstChild("ExperienceChat")
+			for _, d in ipairs(chat and chat:GetDescendants() or {}) do pcall(hook, d) end
+			return
+		end
+		for label in pairs(C.watch) do pcall(Alias.chatFix, label) end
+	end
+
 	function Alias.sync()
 		if Alias.sessions.__config then Alias.stop("__config") end
 		if not Config.PlayerAliasEnabled then
@@ -21697,7 +21833,7 @@ do
 			end
 			local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 10)
 			if not hum or not hum:IsA("Humanoid") or not active() then return end
-			if entry.username or (entry.display or "") ~= "" then
+			if entry.username or (entry.display or "") ~= "" or entry.icons then
 				Alias.headTag(hum, session.display, store)
 				pcall(Alias.nameTags, player, char, session.display, entry.username, store)
 			end
@@ -21764,9 +21900,14 @@ do
 			display = (entry.display or "") ~= "" and entry.display or player.DisplayName,
 			textOnly = not entry.thumbs,
 		}
+		session.display, session.badge = Alias.decorate(entry, player, session.display)
+		session.chatFrom = player.DisplayName
+		session.chatTo = session.display
+		if session.chatTo == session.chatFrom then session.chatFrom, session.chatTo = nil, nil end
 		Alias.sessions[key] = session
+		Alias.chatRefresh()
 		entry.note = nil
-		if entry.username or (entry.display or "") ~= "" then
+		if entry.username or (entry.display or "") ~= "" or entry.icons then
 			task.spawn(function()
 				if Alias.sessions[key] ~= session then return end
 				local ok, err = pcall(start, session)
@@ -21922,6 +22063,26 @@ do
 				Alias.pending[player.UserId] = nil
 				Alias.entries[player.UserId] = nil
 				Alias.apply(player)
+			end })
+		end
+		table.insert(specs, "-")
+		local icons = entry and entry.icons or {}
+		for _, spec in ipairs({ { "verified", "Verified Badge" }, { "premium", "Premium Icon" }, { "shedletsky", "Shedletsky Icon" } }) do
+			local key, label = spec[1], spec[2]
+			table.insert(specs, { (icons[key] and "Remove " or "Add ") .. label, function()
+				Theme.closeContextMenu()
+				local e = Alias.entries[player.UserId] or {}
+				e.icons = e.icons or {}
+				e.icons[key] = not e.icons[key] or nil
+				if key == "premium" and e.icons.premium then e.icons.shedletsky = nil end
+				if key == "shedletsky" and e.icons.shedletsky then e.icons.premium = nil end
+				if not next(e.icons) then e.icons = nil end
+				if not (e.username or (e.display or "") ~= "" or e.avatarUser or e.icons) then
+					Alias.entries[player.UserId] = nil
+				else
+					Alias.entries[player.UserId] = e
+				end
+				Alias.enable(player)
 			end })
 		end
 		Theme.contextMenu(Theme.screenPoint(), player.DisplayName .. " (@" .. player.Name .. ")", specs)
@@ -25301,6 +25462,17 @@ function Theme.contextMenu(at, title, specs)
 	head.TextTruncate = Enum.TextTruncate.AtEnd
 	Theme.label(head, 13, Theme.Sub); head.ZIndex = 152; head.LayoutOrder = 0; head.Parent = box
 	for order, spec in ipairs(specs) do
+		if spec == "-" then
+			local line = Instance.new("Frame")
+			line.Name = "Separator"
+			line.Size = UDim2.new(1, 0, 0, 1)
+			line.BackgroundColor3 = Theme.Border
+			line.BorderSizePixel = 0
+			line.ZIndex = 152
+			line.LayoutOrder = order
+			line.Parent = box
+			continue
+		end
 		local item = Instance.new("TextButton")
 		item.Size = UDim2.new(1, 0, 0, 20)
 		item.BackgroundColor3 = Theme.Elem; item.BorderSizePixel = 0
