@@ -11700,7 +11700,7 @@ Theme.help = {
 	UIAnimMenu = "Animate menus, help popups, dialogs and the color picker as they open.",
 	UIAnimNotify = "Slide notifications into view and animate their progress indicator.",
 	VESPMode = "Choose continuous ESP, a press-to-toggle shortcut or a hold-to-view shortcut.",
-	PlayerAliasEnabled = "Show an alias in supported player lists, People and Examine Avatar on this device. Turn off to restore the originals.",
+	PlayerAliasEnabled = "Show local replacements in player lists, profile views and overhead names. Clear a replacement to restore the original.",
 	PlayerAliasTarget = "Leave blank for yourself. For someone else, enter a server username or an unambiguous display name.",
 	PlayerAliasUsername = "Enter the Roblox account that should supply the alias, thumbnail and avatar inspection details.",
 	PlayerAliasDisplay = "Override the visible display name. Leave blank to use the alias username.",
@@ -11710,8 +11710,8 @@ Theme.help = {
 	AvatarKorbloxSide = "Pick the leg that the Korblox preset replaces.",
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
-	AvatarAnimations = "Use the loaded avatar's walk, run, idle, jump, fall, climb and swim animations on your character (R15 only). Weapon, tool and emote animations of the game are not touched.",
-	AvatarKeepProportions = "On: every body part of the loaded avatar is resized to the size of your own part, and its accessories are scaled to match, so it keeps your exact proportions. Off: it keeps the loaded player's own proportions (height, Rthro, wide or slim) and copies your movement onto it.",
+	AvatarAnimations = "Use the replacement R15 movement pack on the visual copy. Game animations, death and ragdoll take priority. Shared with Larp Tool.",
+	AvatarKeepProportions = "Match the original in-game body and joint positions, including mixed R15 packages. Turn off to use the loaded proportions. Shared with Larp Tool.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
 	WWaypointTween = "Move smoothly to the selected waypoint. Turn off for instant travel.",
@@ -17944,8 +17944,8 @@ WorldState.avatarStockAnims = {
 
 function WorldState.avatarHide(rec, inst, prop, value)
 	local ok, old = pcall(function() return inst[prop] end)
-	if not ok or old == value then return end
-	rec.hidden[#rec.hidden + 1] = { inst, prop, old }
+	if not ok or (old == value and prop ~= "LocalTransparencyModifier") then return end
+	rec.hidden[#rec.hidden + 1] = { inst, prop, old, value }
 	if prop == "Transparency" and inst:IsA("BasePart") then
 		A3DGroup.masked = A3DGroup.masked or setmetatable({}, { __mode = "k" })
 		A3DGroup.masked[inst] = old
@@ -17953,8 +17953,27 @@ function WorldState.avatarHide(rec, inst, prop, value)
 	pcall(function() inst[prop] = value end)
 end
 
+function WorldState.avatarListen(rec, signal, callback)
+	local c = bind(signal, callback)
+	rec.conns[#rec.conns + 1] = c
+	return c
+end
+
+function WorldState.avatarDisconnect(list)
+	for _, c in ipairs(list or {}) do
+		c:Disconnect()
+		local i = table.find(Connections, c)
+		if i then
+			Connections[i] = Connections[#Connections]
+			Connections[#Connections] = nil
+		end
+	end
+end
+
 function WorldState.avatarUnhide(rec)
-	for _, c in ipairs(rec.conns or {}) do c:Disconnect() end
+	if rec.shadow then pcall(rec.shadow.stop); rec.shadow = nil end
+	rec.rig = nil
+	WorldState.avatarDisconnect(rec.conns)
 	rec.conns = {}
 	if rec.model then
 		rec.model:Destroy()
@@ -17963,7 +17982,9 @@ function WorldState.avatarUnhide(rec)
 	for i = #rec.hidden, 1, -1 do
 		local h = rec.hidden[i]
 		if A3DGroup.masked and h[2] == "Transparency" then A3DGroup.masked[h[1]] = nil end
-		pcall(function() h[1][h[2]] = h[3] end)
+		pcall(function()
+			if h[1][h[2]] == h[4] then h[1][h[2]] = h[3] end
+		end)
 	end
 	table.clear(rec.hidden)
 end
@@ -18045,10 +18066,11 @@ end
 function WorldState.avatarDress(char, hum, look, rec)
 	local r15 = hum.RigType == Enum.HumanoidRigType.R15
 	local source = WorldState.avatarSource(char, hum, look)
-	if not char.Parent then return end
-	if r15 and not rec.fit and Config.AvatarKeepProportions == false and source and WorldState.avatarDressRig(char, hum, source, look, rec) then return end
+	if WorldState.avatar.applied[char] ~= rec or not char.Parent or not source or hum.Health <= 0 then return end
+	if r15 and WorldState.avatarDressRig(char, hum, source, look, rec) then return end
 	local model = Instance.new("Model")
 	model.Name = "LogicAvatar"
+	rec.model, rec.follow = model, {}
 	local scales = {}
 	for _, target in ipairs(char:GetChildren()) do
 		local src = target:IsA("BasePart") and WorldState.avatarLimbs[target.Name] and source and source:FindFirstChild(target.Name)
@@ -18059,33 +18081,26 @@ function WorldState.avatarDress(char, hum, look, rec)
 					if d:IsA("JointInstance") or d:IsA("WeldConstraint") or d:IsA("Constraint") then d:Destroy() end
 				end
 				WorldState.avatarLoose(part)
+				local offset = CFrame.new()
 				if r15 then
-					local k, anchor = WorldState.avatarPartScale(src, target)
-					WorldState.avatarScalePart(part, k)
-					scales[part.Name] = k
-					local mine, theirs = anchor and target:FindFirstChild(anchor), anchor and part:FindFirstChild(anchor)
-					if mine and theirs then
-						part.CFrame = target.CFrame * mine.CFrame * theirs.CFrame:Inverse()
-					else
-						part.CFrame = target.CFrame
-					end
+					local k, shift = WorldState.avatarMatch(part, target)
+					scales[part.Name], offset = k, shift
 				else
 					WorldState.avatarFitPart(part, target)
-					part.CFrame = target.CFrame
 				end
-				pcall(function() part.CastShadow = target.CastShadow end)
-				local weld = Instance.new("WeldConstraint")
-				weld.Part0 = target
-				weld.Part1 = part
-				weld.Parent = part
+				part.Anchored = true
+				part.CFrame = target.CFrame * offset
+				part.CastShadow = target.CastShadow
+				rec.follow[#rec.follow + 1] = { part = part, target = target, offset = offset }
 				part.Parent = model
-				WorldState.avatarHide(rec, target, "Transparency", 1)
+				WorldState.avatarHide(rec, target, "LocalTransparencyModifier", 1)
 				for _, d in ipairs(target:GetChildren()) do
-					if d:IsA("Decal") then WorldState.avatarHide(rec, d, "Transparency", 1) end
+					if d:IsA("Decal") then WorldState.avatarHide(rec, d, "LocalTransparencyModifier", 1) end
 				end
 			end
 		end
 	end
+	if #rec.follow == 0 then rec.model = nil; model:Destroy(); return end
 	if source and not r15 then
 		for _, d in ipairs(source:GetChildren()) do
 			if d:IsA("CharacterMesh") then d:Clone().Parent = model end
@@ -18100,7 +18115,7 @@ function WorldState.avatarDress(char, hum, look, rec)
 	for _, d in ipairs(char:GetChildren()) do
 		if d:IsA("Accoutrement") then
 			for _, p in ipairs(d:GetDescendants()) do
-				if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "Transparency", 1) end
+				if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "LocalTransparencyModifier", 1) end
 			end
 		end
 	end
@@ -18122,12 +18137,13 @@ function WorldState.avatarDress(char, hum, look, rec)
 					end
 				end
 				if host and r15 then WorldState.avatarScaleAccessory(copy, scales[host.Name] or 1) end
-				WorldState.avatarAttach(host and model or char, copy)
+				WorldState.avatarAttach(model, copy)
 				copy.Parent = model
 			end
 		end
 	end
 	local fake = Instance.new("Humanoid")
+	fake.AutomaticScalingEnabled = false
 	pcall(function()
 		fake.RigType = r15 and Enum.HumanoidRigType.R15 or Enum.HumanoidRigType.R6
 		fake.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
@@ -18139,18 +18155,16 @@ function WorldState.avatarDress(char, hum, look, rec)
 	fake.Parent = model
 	local colors = model:FindFirstChildOfClass("BodyColors")
 	if colors then WorldState.avatarPaint(model, colors) end
-	model.Parent = char
-	rec.model = model
-	rec.conns = rec.conns or {}
+	model.Parent = workspace.CurrentCamera or char
 	WorldState.avatarWatchSize(char, hum, look, rec, model)
 	WorldState.avatarFirstPerson(char, rec, model)
-	table.insert(rec.conns, char.ChildAdded:Connect(function(child)
+	WorldState.avatarListen(rec, char.ChildAdded, function(child)
 		if rec.model ~= model then return end
 		if child:IsA("Accoutrement") then
 			task.defer(function()
 				if rec.model ~= model then return end
 				for _, p in ipairs(child:GetDescendants()) do
-					if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "Transparency", 1) end
+					if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "LocalTransparencyModifier", 1) end
 				end
 			end)
 		elseif child:IsA("BasePart") and WorldState.avatarLimbs[child.Name] then
@@ -18158,7 +18172,7 @@ function WorldState.avatarDress(char, hum, look, rec)
 				if rec.model == model and char.Parent then WorldState.avatarRedress(char, look) end
 			end)
 		end
-	end))
+	end)
 end
 
 function WorldState.avatarDressRig(char, hum, source, look, rec)
@@ -18166,103 +18180,202 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	if not (root and root:IsA("BasePart")) then return false end
 	local copy = WorldState.avatarKeep(source)
 	local copyRoot = copy and copy:FindFirstChild("HumanoidRootPart")
-	if not (copyRoot and copyRoot:IsA("BasePart") and copy:FindFirstChild("UpperTorso")) then
+	local copyHum = copy and copy:FindFirstChildOfClass("Humanoid")
+	if not (copyRoot and copyRoot:IsA("BasePart") and copyHum and copy:FindFirstChild("UpperTorso")) then
 		if copy then copy:Destroy() end
 		return false
 	end
+	rec.model = copy
+	copy.Name = "LogicAvatar"
 	WorldState.avatarLoose(copy)
-	local copyHum = copy:FindFirstChildOfClass("Humanoid")
-	if copyHum then
-		pcall(function()
-			copyHum.EvaluateStateMachine = false
-			copyHum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-			copyHum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
-			copyHum.RequiresNeck = false
-			copyHum.BreakJointsOnDeath = false
-		end)
+	copyHum.EvaluateStateMachine = false
+	copyHum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+	copyHum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+	copyHum.RequiresNeck = false
+	copyHum.BreakJointsOnDeath = false
+	copyHum.AutomaticScalingEnabled = false
+	local fit = Config.AvatarKeepProportions ~= false
+	local links = WorldState.avatarLayout(copy, char, fit)
+	if not links then
+		rec.model = nil
+		copy:Destroy()
+		return false
 	end
-	local function floor(h, r) return (h and h.HipHeight or 2) + r.Size.Y * 0.5 end
-	local dy = floor(copyHum, copyRoot) - floor(hum, root)
 	copy.PrimaryPart = copyRoot
-	pcall(copy.PivotTo, copy, root.CFrame * CFrame.new(0, dy, 0))
 	copyRoot.Transparency = 1
-	local weld = Instance.new("Weld")
-	weld.Name = "LogicAvatarRoot"
-	weld.Part0 = root
-	weld.Part1 = copyRoot
-	weld.C0 = CFrame.new(0, dy, 0)
-	weld.Parent = copyRoot
-	local mine = {}
-	for _, m in ipairs(char:GetDescendants()) do
-		if m:IsA("Motor6D") and m.Part1 and not m:IsDescendantOf(copy) then mine[m.Name .. "|" .. m.Part1.Name] = m end
-	end
-	local links = {}
-	for _, m in ipairs(copy:GetDescendants()) do
-		if m:IsA("Motor6D") and m.Part1 then
-			local src = mine[m.Name .. "|" .. m.Part1.Name]
-			if src then links[#links + 1] = { m, src } end
-		end
-	end
-	for _, target in ipairs(char:GetChildren()) do
-		if target:IsA("BasePart") and WorldState.avatarLimbs[target.Name] then
-			WorldState.avatarHide(rec, target, "Transparency", 1)
-			for _, d in ipairs(target:GetChildren()) do
-				if d:IsA("Decal") then WorldState.avatarHide(rec, d, "Transparency", 1) end
-			end
-		elseif target:IsA("Accoutrement") then
-			for _, p in ipairs(target:GetDescendants()) do
-				if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "Transparency", 1) end
+	copyRoot.Anchored = true
+	local floor = copyHum.HipHeight + copyRoot.Size.Y * 0.5 - hum.HipHeight - root.Size.Y * 0.5
+	local rig = { root = root, copy = copyRoot, hum = hum, body = copyHum, links = links,
+		fit = fit, lift = CFrame.new(0, fit and 0 or floor, 0) }
+	rec.rig = rig
+	WorldState.avatarPose(rig, false, WorldState.avatarPhysical(rig))
+	for _, acc in ipairs(copy:GetChildren()) do
+		if acc:IsA("Accoutrement") then
+			local handle = acc:FindFirstChild("Handle")
+			if handle then
+				for _, j in ipairs(acc:GetDescendants()) do
+					if (j:IsA("JointInstance") or j:IsA("WeldConstraint")) and (j.Name == "AccessoryWeld"
+						or (j.Part0 and not j.Part0:IsDescendantOf(acc)) or (j.Part1 and not j.Part1:IsDescendantOf(acc))) then j:Destroy() end
+				end
+				WorldState.avatarAttach(copy, acc)
 			end
 		end
 	end
 	local colors = copy:FindFirstChildOfClass("BodyColors")
 	if colors then WorldState.avatarPaint(copy, colors) end
-	copy.Name = "LogicAvatar"
-	copy.Parent = char
-	rec.model = copy
-	rec.conns = rec.conns or {}
+	copy.Parent = workspace.CurrentCamera or char
+	local function hide(target)
+		if WorldState.avatarIsBody(target) then
+			WorldState.avatarHide(rec, target, "LocalTransparencyModifier", 1)
+			for _, d in ipairs(target:GetChildren()) do
+				if d:IsA("Decal") then WorldState.avatarHide(rec, d, "LocalTransparencyModifier", 1) end
+			end
+		elseif target:IsA("Accoutrement") then
+			for _, p in ipairs(target:GetDescendants()) do
+				if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "LocalTransparencyModifier", 1) end
+			end
+		end
+	end
+	for _, target in ipairs(char:GetChildren()) do hide(target) end
 	WorldState.avatarWatchSize(char, hum, look, rec, copy)
 	WorldState.avatarFirstPerson(char, rec, copy)
-	local step
-	step = RunService.Stepped:Connect(function()
-		if not copy.Parent then
-			step:Disconnect()
-			return
-		end
-		for _, link in ipairs(links) do link[1].Transform = link[2].Transform end
+	WorldState.avatarListen(rec, char.DescendantAdded, function(item)
+		if item:IsA("Motor6D") or item.ClassName == "AnimationConstraint" then rig.refresh = true end
 	end)
-	table.insert(rec.conns, step)
-	table.insert(rec.conns, char.ChildAdded:Connect(function(child)
+	WorldState.avatarListen(rec, char.ChildAdded, function(child)
 		if rec.model ~= copy then return end
 		if child:IsA("Accoutrement") then
+			task.defer(function() if rec.model == copy and child.Parent == char then hide(child) end end)
+		elseif WorldState.avatarIsBody(child) or child.Name == "HumanoidRootPart" then
 			task.defer(function()
-				if rec.model ~= copy then return end
-				for _, p in ipairs(child:GetDescendants()) do
-					if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "Transparency", 1) end
-				end
-			end)
-		elseif child:IsA("BasePart") and WorldState.avatarLimbs[child.Name] then
-			task.defer(function()
-				if rec.model == copy and char.Parent then WorldState.avatarRedress(char, look) end
+				if rec.model == copy and char.Parent and hum.Health > 0 then WorldState.avatarRedress(char, look) end
 			end)
 		end
-	end))
+	end)
 	return true
+end
+
+function WorldState.avatarPhysical(rig)
+	local h = rig.hum
+	if h.Health <= 0 or h.PlatformStand or not rig.root.Parent then return true end
+	local state = h:GetState()
+	if state ~= Enum.HumanoidStateType.Running and state ~= Enum.HumanoidStateType.RunningNoPhysics
+		and state ~= Enum.HumanoidStateType.Jumping and state ~= Enum.HumanoidStateType.Freefall
+		and state ~= Enum.HumanoidStateType.Swimming and state ~= Enum.HumanoidStateType.Climbing then return true end
+	for _, link in ipairs(rig.links) do
+		local ref = link.source
+		if not link.target.Parent or not ref then return true end
+		local j = ref.joint
+		if not j.Parent or not j.Enabled then return true end
+		if ref.physical then
+			if not j.IsKinematic or not j.Attachment0 or not j.Attachment1 then return true end
+		elseif j.Part0 ~= link.live or j.Part1 ~= link.target then return true end
+	end
+	return false
+end
+
+function WorldState.avatarPose(rig, animated, physical)
+	local root = rig.root.Parent and rig.root.CFrame or rig.copy.CFrame
+	rig.copy.CFrame = physical and root or root * rig.lift
+	if rig.animated ~= animated then
+		rig.animated = animated
+		for _, link in ipairs(rig.links) do
+			link.motor.Enabled = animated
+			link.part.Anchored = not animated
+		end
+	end
+	if animated then return end
+	for _, link in ipairs(rig.links) do
+		local p, actual = link.part, link.target
+		if not actual.Parent then
+			p.LocalTransparencyModifier = 1
+		elseif rig.fit or physical then
+			p.CFrame = actual.CFrame * link.offset
+		else
+			local pose = link.bind0:Inverse() * link.live.CFrame:ToObjectSpace(actual.CFrame) * link.bind1
+			p.CFrame = link.base.CFrame * link.a * pose * link.b:Inverse()
+		end
+	end
 end
 
 function WorldState.avatarFirstPerson(char, rec, model)
 	if char ~= LocalPlayer.Character then return end
-	local inside = false
-	table.insert(rec.conns, RunService.RenderStepped:Connect(function()
-		local head = char:FindFirstChild("Head")
-		local camera = workspace.CurrentCamera
-		local now = head ~= nil and camera ~= nil and (camera.CFrame.Position - head.Position).Magnitude < 1.5
-		if now == inside then return end
-		inside = now
+	local camera, head = workspace.CurrentCamera, char:FindFirstChild("Head")
+	local inside = head ~= nil and camera ~= nil and (camera.CFrame.Position - head.Position).Magnitude < 1.5
+	if inside ~= rec.inside then
+		rec.inside = inside
 		for _, d in ipairs(model:GetDescendants()) do
-			if d:IsA("BasePart") or d:IsA("Decal") then d.LocalTransparencyModifier = now and 1 or 0 end
+			if d:IsA("BasePart") or d:IsA("Decal") then d.LocalTransparencyModifier = inside and 1 or 0 end
 		end
-	end))
+	end
+	for _, item in ipairs(rec.hidden) do
+		local p = item[1]
+		if item[2] == "LocalTransparencyModifier" and p.Parent and p.LocalTransparencyModifier ~= 1 then
+			item[3] = p.LocalTransparencyModifier
+			p.LocalTransparencyModifier = 1
+		end
+	end
+end
+
+function WorldState.avatarFrame(char, rec)
+	local rig, model = rec.rig, rec.model
+	if not char.Parent or not rec.hum.Parent then
+		WorldState.avatarRestore(char)
+		return
+	end
+	if not model then return end
+	if not model.Parent then
+		if not rec.rebuild then
+			rec.rebuild = true
+			task.defer(function()
+				if WorldState.avatar.applied[char] ~= rec then return end
+				if char.Parent and rec.hum.Health > 0 then
+					WorldState.avatarRedress(char, rec.look)
+				else
+					WorldState.avatarRestore(char)
+				end
+			end)
+		end
+		return
+	end
+	if workspace.CurrentCamera and model.Parent ~= workspace.CurrentCamera then model.Parent = workspace.CurrentCamera end
+	WorldState.avatarFirstPerson(char, rec, model)
+	if rec.follow then
+		for _, item in ipairs(rec.follow) do
+			if item.target.Parent then
+				item.part.CFrame = item.target.CFrame * item.offset
+			else
+				item.part.LocalTransparencyModifier = 1
+			end
+		end
+		return
+	end
+	if not rig then return end
+	if rig.refresh then
+		rig.refresh = nil
+		local current = WorldState.avatarJointMap(char)
+		for _, link in ipairs(rig.links) do
+			link.source = current[link.target.Name]
+			if link.source then link.bind0, link.bind1 = link.source.c0, link.source.c1 end
+		end
+	end
+	local physical = WorldState.avatarPhysical(rig)
+	local animate = false
+	if rec.shadow then
+		local ok, playing = pcall(rec.shadow.step, physical)
+		if not ok then WorldState.avatarShadowStop(char) else animate = playing == true end
+	end
+	WorldState.avatarPose(rig, animate, physical)
+end
+
+function WorldState.avatarStep()
+	for char, rec in pairs(WorldState.avatar.applied) do
+		local ok = pcall(WorldState.avatarFrame, char, rec)
+		if not ok and WorldState.avatar.applied[char] == rec then
+			WorldState.avatarRestore(char)
+			WorldState.avatarStatus("The appearance was restored because the character rig changed.")
+		end
+	end
 end
 
 function WorldState.avatarWatchSize(char, hum, look, rec, model)
@@ -18277,19 +18390,18 @@ function WorldState.avatarWatchSize(char, hum, look, rec, model)
 	end
 	for _, part in ipairs(char:GetChildren()) do
 		if part:IsA("BasePart") and (WorldState.avatarLimbs[part.Name] or part.Name == "HumanoidRootPart") then
-			table.insert(rec.conns, part:GetPropertyChangedSignal("Size"):Connect(again))
+			WorldState.avatarListen(rec, part:GetPropertyChangedSignal("Size"), again)
 		end
 	end
-	table.insert(rec.conns, hum:GetPropertyChangedSignal("HipHeight"):Connect(again))
+	WorldState.avatarListen(rec, hum:GetPropertyChangedSignal("HipHeight"), again)
 end
 
 function WorldState.avatarRedress(char, look)
 	local A = WorldState.avatar
 	local rec = A.applied[char]
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not (rec and hum) then return end
-	WorldState.avatarUnhide(rec)
-	local ok, err = pcall(WorldState.avatarDress, char, hum, look, rec)
+	if not (rec and hum and rec.look == look and hum.Health > 0) then return end
+	WorldState.avatarApply(char, hum, look, rec.owner)
 end
 
 WorldState.avatarMoveSlots = { idle = true, walk = true, run = true, jump = true, fall = true, climb = true, swim = true, swimidle = true }
@@ -18390,279 +18502,324 @@ function WorldState.avatarAnimSet(look, desc)
 	return set
 end
 
-function WorldState.avatarAnimReset(char)
+function WorldState.avatarAnimate(char, look, rec)
 	local A = WorldState.avatar
-	local saved = A.animOrig and A.animOrig[char]
-	local animate = char and char:FindFirstChild("Animate")
-	if not (saved and animate) then return end
-	for slot, list in pairs(saved) do
-		local target = animate:FindFirstChild(slot)
-		if target then WorldState.avatarSwapAnims(target, list) end
-	end
-end
-
-function WorldState.avatarAnimate(char, look, force)
-	local A = WorldState.avatar
-	local animate = char:FindFirstChild("Animate")
-	if not animate then return false end
-	A.animOrig = A.animOrig or setmetatable({}, { __mode = "k" })
-	if not A.animOrig[char] then
-		local saved = {}
-		for _, slot in ipairs(animate:GetChildren()) do
-			local list = {}
-			for _, a in ipairs(slot:GetChildren()) do
-				if a:IsA("Animation") then list[#list + 1] = { name = a.Name, id = a.AnimationId } end
-			end
-			if #list > 0 then saved[slot.Name] = list end
-		end
-		A.animOrig[char] = saved
-	end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local lookR15 = look ~= nil and look:FindFirstChild("UpperTorso") ~= nil
-	if (Config.AvatarAnimations == false and not force) or not hum or hum.RigType ~= Enum.HumanoidRigType.R15 or not lookR15 then
-		WorldState.avatarAnimReset(char)
-		return false
-	end
+	if not rec.rig or Config.AvatarAnimations == false then return end
+	local model = rec.model
 	local desc = (look == A.look and A.desc) or (A.descOf and A.descOf[look])
 	local set = WorldState.avatarAnimSet(look, desc)
-	if not char.Parent or A.applied[char] == nil then return false end
-	local swapped, custom = {}, false
-	for slot, list in pairs(set) do
-		local target = animate:FindFirstChild(slot)
-		if target then
-			WorldState.avatarSwapAnims(target, list)
-			swapped[#swapped + 1] = slot
-			for _, entry in ipairs(list) do
-				local n = tostring(entry.id):match("%d+")
-				if n and not WorldState.avatarStockAnims[n] then custom = true end
-			end
-		end
-	end
-	if char == LocalPlayer.Character and not force then
-		table.sort(swapped)
-		if #swapped == 0 then
-			WorldState.avatarStatus("No animations found for " .. look.Name .. ".")
-		elseif custom then
-			WorldState.avatarStatus("Animations from " .. look.Name .. ": " .. table.concat(swapped, ", ") .. ".")
-		else
-			WorldState.avatarStatus(look.Name .. " uses Roblox's default animations.")
-		end
-	end
-	return true
-end
-function WorldState.avatarSwapAnims(target, list)
-	local mine = {}
-	for _, a in ipairs(target:GetChildren()) do
-		if a:IsA("Animation") then mine[#mine + 1] = a end
-	end
-	if #list == 0 then return end
-	for i, a in ipairs(mine) do
-		local want
-		for _, entry in ipairs(list) do
-			if entry.name == a.Name then want = entry.id end
-		end
-		if not want then want = (list[i] or list[#list]).id end
-		if want and want ~= a.AnimationId then
-			local fresh = a:Clone()
-			fresh.AnimationId = want
-			a:Destroy()
-			fresh.Parent = target
-		end
-	end
+	if A.applied[char] ~= rec or rec.model ~= model or not char.Parent or Config.AvatarAnimations == false then return end
+	WorldState.avatarShadow(char, rec, set)
 end
 
 WorldState.avatarStockSlots = {
 	["507766666"] = "idle", ["507766951"] = "idle", ["507766388"] = "idle", ["507777826"] = "walk", ["507767714"] = "run",
 	["507765000"] = "jump", ["507767968"] = "fall", ["507765644"] = "climb", ["507784897"] = "swim", ["507785072"] = "swimidle",
 }
+for _, ids in pairs(WorldState.avatarPacks) do
+	for i, slot in ipairs({ "run", "walk", "jump", "idle", "idle", "fall", "swim", "swimidle", "climb" }) do
+		WorldState.avatarStockSlots[ids[i]] = slot
+	end
+end
 
 function WorldState.avatarShadowStop(char)
-	local A = WorldState.avatar
-	local shadow = A.shadows and char and A.shadows[char]
-	if shadow then
-		A.shadows[char] = nil
+	local rec = char and WorldState.avatar.applied[char]
+	if rec and rec.shadow then
+		local shadow = rec.shadow
+		rec.shadow = nil
 		pcall(shadow.stop)
 	end
 end
 
-function WorldState.avatarShadow(char, set)
-	local A = WorldState.avatar
-	A.shadows = A.shadows or setmetatable({}, { __mode = "k" })
+function WorldState.avatarShadow(char, rec, set)
+	if not (rec.rig and type(set) == "table" and next(set)) then return false end
 	WorldState.avatarShadowStop(char)
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local animator = hum and hum:FindFirstChildOfClass("Animator")
-	if not animator or hum.RigType ~= Enum.HumanoidRigType.R15 or type(set) ~= "table" or not next(set) then return false end
-	local slotOf = {}
-	for id, slot in pairs(WorldState.avatarStockSlots) do slotOf[id] = { slot = slot } end
-	local animate = char:FindFirstChild("Animate")
-	for _, config in ipairs(animate and animate:GetChildren() or {}) do
-		if WorldState.avatarMoveSlots[config.Name] then
-			for _, a in ipairs(config:GetChildren()) do
-				local n = a:IsA("Animation") and tostring(a.AnimationId):match("%d+")
-				if n then slotOf[n] = { slot = config.Name, name = a.Name } end
-			end
-		end
+	local rig, model = rec.rig, rec.model
+	local animator = rig.body:FindFirstChildOfClass("Animator")
+	if not animator then
+		animator = Instance.new("Animator")
+		animator.Parent = rig.body
 	end
-	local loaded, ours, active = {}, {}, {}
+	local loaded, playing, wanted, shadow = {}, {}, {}, {}
 	local function trackFor(entry)
-		local track = loaded[entry.id]
-		if track then return track end
+		if loaded[entry.id] ~= nil then return loaded[entry.id] end
 		local anim = Instance.new("Animation")
 		anim.AnimationId = entry.id
-		local ok, result = pcall(animator.LoadAnimation, animator, anim)
-		if ok and result then
-			loaded[entry.id] = result
-			ours[result] = true
-			return result
-		end
+		anim.Parent = animator
+		local ok, track = pcall(animator.LoadAnimation, animator, anim)
+		if not ok or not track then anim:Destroy(); loaded[entry.id] = false; return end
+		loaded[entry.id] = track
+		return track
 	end
-	local function pick(info)
-		local list = set[info.slot]
-		if not list or #list == 0 then return end
-		for _, entry in ipairs(list) do
-			if info.name and entry.name == info.name then return entry end
+	local function pause()
+		for track in pairs(playing) do
+			playing[track] = nil
+			pcall(track.Stop, track, 0)
 		end
-		return list[1]
+		return false
 	end
-	local shadow = {}
-	local step
 	function shadow.stop()
-		if step then step:Disconnect() end
-		for track, info in pairs(active) do
-			pcall(function()
-				if track.IsPlaying then track:AdjustWeight(info.weight, 0.1) end
-			end)
+		pause()
+		for _, track in pairs(loaded) do
+			if track then pcall(track.Destroy, track) end
 		end
-		for _, track in pairs(loaded) do pcall(function() track:Stop(0.1) end) end
-		table.clear(active)
+		table.clear(loaded)
 	end
-	step = RunService.Stepped:Connect(function()
-		if not char.Parent or not animator.Parent then
-			WorldState.avatarShadowStop(char)
-			return
-		end
-		local ok, tracks = pcall(animator.GetPlayingAnimationTracks, animator)
-		local seen = {}
-		for _, track in ipairs(ok and tracks or {}) do
-			if not ours[track] then
-				local info = active[track]
-				if not info then
-					local anim = track.Animation
-					local n = anim and tostring(anim.AnimationId):match("%d+")
-					local entry = n and slotOf[n] and pick(slotOf[n])
-					local rep = entry and tostring(entry.id):match("%d+") ~= n and trackFor(entry)
-					if rep then
-						info = { rep = rep, weight = track.WeightTarget > 0.01 and track.WeightTarget or 1 }
-						active[track] = info
-						pcall(function() rep.Priority = track.Priority end)
-						rep:Play(0.15, info.weight, track.Speed)
-					end
-				end
-				if info then
-					seen[track] = true
-					if track.WeightTarget > 0.002 then
-						info.weight = track.WeightTarget
-						track:AdjustWeight(0.001, 0)
-					end
-					if not info.rep.IsPlaying then info.rep:Play(0.1, info.weight, track.Speed) end
-					if math.abs(info.rep.WeightTarget - info.weight) > 0.01 then info.rep:AdjustWeight(info.weight, 0.1) end
-					if math.abs(info.rep.Speed - track.Speed) > 0.01 then info.rep:AdjustSpeed(track.Speed) end
+	function shadow.step(physical)
+		if physical or Config.AvatarAnimations == false or rec.model ~= model then return pause() end
+		local live = rig.hum:FindFirstChildOfClass("Animator")
+		if not live or live == animator then return pause() end
+		table.clear(wanted)
+		local change = false
+		for _, track in ipairs(live:GetPlayingAnimationTracks()) do
+			local weight = track.WeightCurrent
+			if weight > 0.001 or track.WeightTarget > 0.001 then
+				local anim = track.Animation
+				local id = anim and tostring(anim.AnimationId):match("%d+")
+				local slot = id and WorldState.avatarStockSlots[id]
+				if not slot or track.Priority ~= Enum.AnimationPriority.Core then return pause() end
+				local list = set[slot]
+				local entry = list and (slot == "idle" and id == "507766951" and list[2] or list[1])
+				local target = entry and entry.id or anim.AnimationId
+				if tostring(target):match("%d+") ~= id then change = true end
+				local prior = wanted[target]
+				if prior then
+					prior.weight = math.min(1, prior.weight + weight)
+				else
+					wanted[target] = { id = target, weight = weight, source = track }
 				end
 			end
 		end
-		for track, info in pairs(active) do
-			if not seen[track] then
-				active[track] = nil
-				local shared = false
-				for _, other in pairs(active) do
-					if other.rep == info.rep then shared = true end
-				end
-				if not shared then info.rep:Stop(0.15) end
+		if not change then return pause() end
+		local ready = false
+		for _, entry in pairs(wanted) do
+			local track = trackFor(entry)
+			if not track or track.Length <= 0 then return pause() end
+			entry.track = track
+			if entry.weight > 0.001 then ready = true end
+		end
+		if not ready then return pause() end
+		for track, id in pairs(playing) do
+			if not wanted[id] then track:Stop(0); playing[track] = nil end
+		end
+		for id, entry in pairs(wanted) do
+			local track, from = entry.track, entry.source
+			if not playing[track] or not track.IsPlaying then
+				track.Looped = from.Looped
+				track:Play(0, entry.weight, from.Speed)
+				playing[track] = id
+				if from.Length > 0 then track.TimePosition = math.clamp(from.TimePosition / from.Length, 0, 0.999) * track.Length end
+			else
+				if math.abs(track.WeightTarget - entry.weight) > 0.005 then track:AdjustWeight(entry.weight, 0.04) end
+				if math.abs(track.Speed - from.Speed) > 0.01 then track:AdjustSpeed(from.Speed) end
 			end
 		end
-	end)
-	A.shadows[char] = shadow
+		return true
+	end
+	rec.shadow = shadow
 	return true
 end
 
-function WorldState.avatarPartScale(src, target)
-	local anchor
-	for _, m in ipairs(target:GetChildren()) do
-		if m:IsA("Motor6D") and m.Part1 == target then
-			anchor = m.Name .. "RigAttachment"
-			break
-		end
+WorldState.avatarChain = {
+	{ "HumanoidRootPart", "LowerTorso", "Root", "Waist" },
+	{ "LowerTorso", "UpperTorso", "Waist", "Neck" },
+	{ "UpperTorso", "Head", "Neck" },
+}
+for _, side in ipairs({ "Left", "Right" }) do
+	for _, spec in ipairs({
+		{ "UpperTorso", side .. "UpperArm", side .. "Shoulder", side .. "Elbow" },
+		{ side .. "UpperArm", side .. "LowerArm", side .. "Elbow", side .. "Wrist" },
+		{ side .. "LowerArm", side .. "Hand", side .. "Wrist" },
+		{ "LowerTorso", side .. "UpperLeg", side .. "Hip", side .. "Knee" },
+		{ side .. "UpperLeg", side .. "LowerLeg", side .. "Knee", side .. "Ankle" },
+		{ side .. "LowerLeg", side .. "Foot", side .. "Ankle" },
+	}) do
+		table.insert(WorldState.avatarChain, spec)
 	end
-	local a1 = anchor and src:FindFirstChild(anchor)
-	local a2 = anchor and target:FindFirstChild(anchor)
-	if not (a1 and a2 and a1:IsA("Attachment") and a2:IsA("Attachment")) then anchor, a1, a2 = nil, nil, nil end
-	local best, k = 0.05, nil
-	if anchor then
-		for _, b1 in ipairs(src:GetChildren()) do
-			if b1:IsA("Attachment") and b1.Name ~= anchor and b1.Name:find("RigAttachment", 1, true) then
-				local b2 = target:FindFirstChild(b1.Name)
-				if b2 and b2:IsA("Attachment") then
-					local ds = (b1.Position - a1.Position).Magnitude
-					if ds > best then best, k = ds, (b2.Position - a2.Position).Magnitude / ds end
+end
+
+function WorldState.avatarAnchor(part, joint)
+	local att = part and joint and part:FindFirstChild(joint .. "RigAttachment")
+	if att and att:IsA("Attachment") then return att.CFrame end
+end
+
+function WorldState.avatarPartScale(src, target)
+	local function ratio(to, from)
+		if from < 0.015 or to < 0.015 then return 1 end
+		return math.clamp(to / from, 0.25, 4)
+	end
+	local a, b = src.Size, target.Size
+	local k = Vector3.new(ratio(b.X, a.X), ratio(b.Y, a.Y), ratio(b.Z, a.Z))
+	local start, finish
+	for _, spec in ipairs(WorldState.avatarChain) do
+		if spec[2] == src.Name then start, finish = spec[3], spec[4]; break end
+	end
+	local anchor = WorldState.avatarAnchor
+	local sa, ta = anchor(src, start), anchor(target, start)
+	if not (sa and ta) then return k, CFrame.new() end
+	local sb, tb = anchor(src, finish), anchor(target, finish)
+	local rotation = CFrame.new()
+	local center, goal = sa.Position, ta.Position
+	if sb and tb then
+		local ds, dt = sb.Position - center, tb.Position - goal
+		local remaining = dt:Dot(dt) - (ds.X * k.X) ^ 2 - (ds.Z * k.Z) ^ 2
+		if remaining > 0 and math.abs(ds.Y) > 0.05 and ds.Y * dt.Y > 0 then
+			local y = math.sqrt(remaining) / math.abs(ds.Y)
+			if y > k.Y * 0.65 and y < k.Y * 1.45 then
+				k = Vector3.new(k.X, y, k.Z)
+				local fitted = ds * k
+				local axis = fitted:Cross(dt)
+				local dot = fitted:Dot(dt)
+				if axis.Magnitude > 0.00001 and dot > 0.9 * fitted.Magnitude * dt.Magnitude then
+					rotation = CFrame.fromAxisAngle(axis.Unit, math.atan2(axis.Magnitude, dot))
 				end
 			end
 		end
+		center, goal = (center + sb.Position) * 0.5, (goal + tb.Position) * 0.5
 	end
-	if not k then
-		local a, b = target.Size, src.Size
-		k = (b.X > 0 and b.Y > 0 and b.Z > 0) and (a.X / b.X + a.Y / b.Y + a.Z / b.Z) / 3 or 1
-	end
-	return math.clamp(k, 0.4, 2.5), anchor
+	local shifted = goal - rotation:VectorToWorldSpace(center * k)
+	if shifted.Magnitude > b.Magnitude * 0.45 then return k, CFrame.new() end
+	return k, CFrame.new(shifted) * rotation
 end
 
 function WorldState.avatarScalePart(part, k)
-	if math.abs(k - 1) < 0.001 then return end
+	if typeof(k) == "number" then k = Vector3.new(k, k, k) end
+	if (k - Vector3.one).Magnitude < 0.0001 then return end
 	if not part:IsA("MeshPart") then
 		local mesh = part:FindFirstChildWhichIsA("SpecialMesh")
-		if mesh and mesh.MeshType == Enum.MeshType.FileMesh then pcall(function() mesh.Scale = mesh.Scale * k end) end
+		if mesh and mesh.MeshType == Enum.MeshType.FileMesh then
+			mesh.Scale = mesh.Scale * k
+			mesh.Offset = mesh.Offset * k
+		end
 	end
-	pcall(function() part.Size = part.Size * k end)
+	part.Size = part.Size * k
 	for _, att in ipairs(part:GetChildren()) do
-		if att:IsA("Attachment") then pcall(function() att.Position = att.Position * k end) end
+		if att:IsA("Attachment") then att.Position = att.Position * k end
 	end
 end
 
 function WorldState.avatarFitPart(part, target)
 	if not (part:IsA("BasePart") and target:IsA("BasePart")) then return end
-	local from, to = part.Size, target.Size
-	if not part:IsA("MeshPart") then
-		local mesh = part:FindFirstChildWhichIsA("SpecialMesh")
-		if mesh and mesh.MeshType == Enum.MeshType.FileMesh and from.X > 0 and from.Y > 0 and from.Z > 0 then
-			pcall(function() mesh.Scale = mesh.Scale * Vector3.new(to.X / from.X, to.Y / from.Y, to.Z / from.Z) end)
-		end
-	end
-	pcall(function() part.Size = to end)
+	local k = WorldState.avatarPartScale(part, target)
+	WorldState.avatarScalePart(part, k)
 end
 
 function WorldState.avatarScaleAccessory(acc, k)
-	if math.abs(k - 1) < 0.01 then return end
-	if acc:FindFirstChildWhichIsA("WrapLayer", true) then return end
+	if not k or acc:FindFirstChildWhichIsA("WrapLayer", true) then return end
+	local handle = acc:FindFirstChild("Handle")
+	if not (handle and handle:IsA("BasePart")) then return end
+	local origin = handle.CFrame
 	for _, d in ipairs(acc:GetDescendants()) do
 		if d:IsA("BasePart") then
-			if not d:IsA("MeshPart") then
-				local mesh = d:FindFirstChildWhichIsA("SpecialMesh")
-				if mesh and mesh.MeshType == Enum.MeshType.FileMesh then pcall(function() mesh.Scale = mesh.Scale * k end) end
+			if d ~= handle then
+				local rel = origin:ToObjectSpace(d.CFrame)
+				d.CFrame = origin * CFrame.new(rel.Position * k) * rel.Rotation
 			end
-			pcall(function() d.Size = d.Size * k end)
-		elseif d:IsA("Attachment") then
-			pcall(function() d.Position = d.Position * k end)
+			WorldState.avatarScalePart(d, k)
 		end
 	end
+end
+
+function WorldState.avatarMatch(part, target)
+	local k, offset = WorldState.avatarPartScale(part, target)
+	WorldState.avatarScalePart(part, k)
+	for _, att in ipairs(part:GetChildren()) do
+		if att:IsA("Attachment") and att.Name:match("RigAttachment$") then
+			local actual = target:FindFirstChild(att.Name)
+			if actual and actual:IsA("Attachment") then att.CFrame = offset:ToObjectSpace(actual.CFrame) end
+		end
+	end
+	return k, offset
+end
+
+function WorldState.avatarJointMap(char)
+	local map = {}
+	for _, j in ipairs(char:GetDescendants()) do
+		if j:IsA("Motor6D") and j.Part0 and j.Part1 and j.Part0.Parent == char and j.Part1.Parent == char then
+			map[j.Part1.Name] = { joint = j, parent = j.Part0, c0 = j.C0, c1 = j.C1 }
+		elseif j.ClassName == "AnimationConstraint" then
+			local a, b = j.Attachment0, j.Attachment1
+			if a and b and a.Parent and b.Parent and a.Parent.Parent == char and b.Parent.Parent == char then
+				for _, spec in ipairs(WorldState.avatarChain) do
+					if a.Parent.Name == spec[2] and b.Parent.Name == spec[1] then a, b = b, a; break end
+				end
+				map[b.Parent.Name] = { joint = j, parent = a.Parent, c0 = a.CFrame, c1 = b.CFrame, physical = true }
+			end
+		end
+	end
+	return map
+end
+
+function WorldState.avatarLayout(model, char, fit)
+	local matches, scales, offsets = {}, {}, {}
+	local motors, actual = WorldState.avatarJointMap(model), WorldState.avatarJointMap(char)
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if not (root and char:FindFirstChild("HumanoidRootPart")) then return end
+	for _, spec in ipairs(WorldState.avatarChain) do
+		local src, target = model:FindFirstChild(spec[2]), char:FindFirstChild(spec[2])
+		if not (src and target and src:IsA("BasePart") and target:IsA("BasePart")) then return end
+	end
+	local h = model:FindFirstChildOfClass("Humanoid")
+	if h then h.AutomaticScalingEnabled = false end
+	for _, spec in ipairs(WorldState.avatarChain) do
+		local part = model:FindFirstChild(spec[2])
+		local target = char:FindFirstChild(spec[2])
+		local base = model:FindFirstChild(spec[1])
+		local live = char:FindFirstChild(spec[1])
+		local k, offset = Vector3.one, CFrame.new()
+		if fit then k, offset = WorldState.avatarMatch(part, target) end
+		scales[part], offsets[part] = k, offset
+		local source, real = motors[part.Name], actual[target.Name]
+		if real and real.parent ~= live then real = nil end
+		local anchor = WorldState.avatarAnchor
+		local c0 = anchor(live, spec[3]) or (real and real.c0)
+		local c1 = anchor(target, spec[3]) or (real and real.c1)
+		local a = anchor(base, spec[3]) or (source and source.c0)
+		local b = anchor(part, spec[3]) or (source and source.c1)
+		if fit and c0 and c1 then
+			a = (offsets[base] or CFrame.new()):ToObjectSpace(c0)
+			b = offset:ToObjectSpace(c1)
+		end
+		if not (a and b) then return end
+		matches[#matches + 1] = {
+			part = part, target = target, base = base, live = live, offset = offset,
+			source = real, bind0 = c0 or a, bind1 = c1 or b, name = spec[3], a = a, b = b,
+		}
+	end
+	for _, j in ipairs(model:GetDescendants()) do
+		if not j:FindFirstAncestorWhichIsA("Accoutrement") and (j:IsA("Motor6D") or j:IsA("Constraint") or j:IsA("WeldConstraint")) then j:Destroy() end
+	end
+	for _, link in ipairs(matches) do
+		local joint = Instance.new("Motor6D")
+		joint.Name = link.name
+		joint.Part0, joint.Part1 = link.base, link.part
+		joint.C0, joint.C1 = link.a, link.b
+		joint.Parent = link.part
+		link.motor = joint
+	end
+	for _, acc in ipairs(model:GetChildren()) do
+		local handle = acc:IsA("Accoutrement") and acc:FindFirstChild("Handle")
+		local att = handle and handle:FindFirstChildWhichIsA("Attachment")
+		if att then
+			for part, k in pairs(scales) do
+				if part:FindFirstChild(att.Name) then
+					if fit then WorldState.avatarScaleAccessory(acc, k) end
+					break
+				end
+			end
+		end
+	end
+	return matches
 end
 
 function WorldState.avatarEmotes(hum, desc)
 	local A = WorldState.avatar
 	local own = hum:FindFirstChildOfClass("HumanoidDescription")
 	if not (own and desc) or Config.AvatarEmotes == false then return end
-	if not A.emoteOrig then
+	if not A.emoteOrig or A.emoteOrig.owner ~= own then
 		local okE, emotes = pcall(own.GetEmotes, own)
 		local okQ, equipped = pcall(own.GetEquippedEmotes, own)
-		A.emoteOrig = { okE and emotes or nil, okQ and equipped or nil }
+		A.emoteOrig = { okE and emotes or nil, okQ and equipped or nil, owner = own }
 	end
 	local okE, emotes = pcall(desc.GetEmotes, desc)
 	if okE and emotes then pcall(own.SetEmotes, own, emotes) end
@@ -18746,22 +18903,32 @@ function WorldState.avatarItemInfo(id)
 	return item
 end
 
+function WorldState.avatarApply(char, hum, look, owner)
+	local A = WorldState.avatar
+	if A.closed or not char or not char.Parent or not look or not hum or hum.Health <= 0 then return false end
+	local previous = A.applied[char]
+	if previous then WorldState.avatarUnhide(previous) end
+	local rec = { hidden = {}, conns = {}, look = look, owner = owner, hum = hum, inside = false }
+	A.applied[char] = rec
+	local ok = pcall(WorldState.avatarDress, char, hum, look, rec)
+	if A.applied[char] ~= rec then return false end
+	if not ok or not rec.model then
+		WorldState.avatarRestore(char)
+		return false
+	end
+	if rec.rig and Config.AvatarAnimations ~= false then
+		task.spawn(function()
+			pcall(WorldState.avatarAnimate, char, look, rec)
+		end)
+	end
+	return true
+end
+
 function WorldState.avatarWear(char, look)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum or not look or hum.Health <= 0 then return false end
+	if not WorldState.avatarApply(char, hum, look, nil) then return false end
 	local A = WorldState.avatar
-	local rec = A.applied[char]
-	if not rec then
-		rec = { hidden = {} }
-		A.applied[char] = rec
-	end
-	WorldState.avatarUnhide(rec)
-	local ok, err = pcall(WorldState.avatarDress, char, hum, look, rec)
 	pcall(WorldState.avatarEmotes, hum, look == A.look and A.desc or nil)
-	task.spawn(function()
-		if not char:FindFirstChild("Animate") then char:WaitForChild("Animate", 5) end
-		local okA, errA = pcall(WorldState.avatarAnimate, char, look)
-	end)
 	return true
 end
 
@@ -18771,15 +18938,27 @@ function WorldState.avatarRestore(char)
 	if not rec then return false end
 	A.applied[char] = nil
 	WorldState.avatarUnhide(rec)
-	WorldState.avatarAnimReset(char)
-	WorldState.avatarShadowStop(char)
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	local own = char == LocalPlayer.Character and hum and hum:FindFirstChildOfClass("HumanoidDescription")
-	if own and A.emoteOrig then
+	local own = hum and hum:FindFirstChildOfClass("HumanoidDescription")
+	if own and A.emoteOrig and A.emoteOrig.owner == own then
 		if A.emoteOrig[1] then pcall(own.SetEmotes, own, A.emoteOrig[1]) end
 		if A.emoteOrig[2] then pcall(own.SetEquippedEmotes, own, A.emoteOrig[2]) end
+		A.emoteOrig = nil
 	end
 	return true
+end
+
+function WorldState.avatarRefreshOptions()
+	local A = WorldState.avatar
+	local nextFit = Config.AvatarKeepProportions ~= false
+	local nextAnimations = Config.AvatarAnimations ~= false
+	if A.lastFit == nextFit and A.lastAnimations == nextAnimations then return end
+	A.lastFit, A.lastAnimations = nextFit, nextAnimations
+	for char, rec in pairs(A.applied) do
+		if char.Parent and rec.model then WorldState.avatarRedress(char, rec.look) end
+	end
+	if A.preview then WorldState.avatarView() end
+	if A.worn and A.look and (A.recorded or "") == (Config.AvatarWorn or "") then WorldState.avatarRecord() end
 end
 
 function WorldState.avatarSet(log, inst, key, value)
@@ -19228,32 +19407,7 @@ function WorldState.avatarFitPreview(model)
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (hum and hum.RigType == Enum.HumanoidRigType.R15 and char:FindFirstChild("UpperTorso")) then return false end
-	local scales = {}
-	for _, part in ipairs(model:GetChildren()) do
-		local target = part:IsA("BasePart") and WorldState.avatarLimbs[part.Name] and char:FindFirstChild(part.Name)
-		if target and target:IsA("BasePart") then scales[part] = (WorldState.avatarPartScale(part, target)) end
-	end
-	for _, j in ipairs(model:GetDescendants()) do
-		if j:IsA("Motor6D") and not j:FindFirstAncestorWhichIsA("Accoutrement") then
-			local k0, k1 = j.Part0 and scales[j.Part0], j.Part1 and scales[j.Part1]
-			if k0 then j.C0 = CFrame.new(j.C0.Position * k0) * j.C0.Rotation end
-			if k1 then j.C1 = CFrame.new(j.C1.Position * k1) * j.C1.Rotation end
-		end
-	end
-	for part, k in pairs(scales) do WorldState.avatarScalePart(part, k) end
-	for _, acc in ipairs(model:GetChildren()) do
-		local handle = acc:IsA("Accoutrement") and acc:FindFirstChild("Handle")
-		local att = handle and handle:FindFirstChildWhichIsA("Attachment")
-		if att then
-			for part, k in pairs(scales) do
-				if part:FindFirstChild(att.Name) then
-					WorldState.avatarScaleAccessory(acc, k)
-					break
-				end
-			end
-		end
-	end
-	return true
+	return WorldState.avatarLayout(model, char, Config.AvatarKeepProportions ~= false) ~= nil
 end
 
 function WorldState.avatarPreviewStop()
@@ -19378,7 +19532,7 @@ function WorldState.avatarRig(look, rig)
 		WorldState.avatarPair(look, model, map)
 	end
 	WorldState.avatarScrub(model)
-	if rig ~= "R6" and model:FindFirstChild("UpperTorso") and Config.AvatarKeepProportions ~= false then
+	if rig ~= "R6" and model:FindFirstChild("UpperTorso") then
 		pcall(WorldState.avatarFitPreview, model)
 	end
 	pcall(WorldState.avatarSolve, model)
@@ -19789,7 +19943,7 @@ function WorldState.avatarPanel(page)
 	end)
 	local last = {}
 	bind(RunService.RenderStepped, function()
-		local show = Window.Visible and Theme.shownOnScreen(page.frame) and Screen.Enabled ~= false
+		local show = Window.Visible and not Theme.winAnim and Theme.shownOnScreen(page.frame) and Screen.Enabled ~= false
 		if panel.Visible ~= show then
 			panel.Visible = show
 			if not show then
@@ -20059,6 +20213,7 @@ do
 	Alias.sessions = {}
 	Alias.entries = {}
 	Alias.looks = {}
+	Alias.pending = {}
 
 	function Alias.stop(key)
 		key = key or "__config"
@@ -20071,6 +20226,7 @@ do
 	end
 
 	function Alias.stopAll()
+		table.clear(Alias.pending)
 		for key in pairs(Alias.sessions) do Alias.stop(key) end
 	end
 
@@ -20182,6 +20338,7 @@ do
 		local function disconnect(connection)
 			local index = owned[connection]
 			if not index then return end
+			if Connections[index] ~= connection then index = table.find(Connections, connection) or index end
 			owned[connection] = nil
 			connection:Disconnect()
 			if Connections[index] == connection then
@@ -20952,7 +21109,11 @@ do
 			end
 		end)
 		if not started then
-			return Alias.fail(session, "Cannot read CoreGui. " .. tostring(problem))
+			if session.key == "__config" then return Alias.fail(session, "Cannot read CoreGui. " .. tostring(problem)) end
+			session.noGui = true
+			if session.cleanup then pcall(session.cleanup) end
+			Alias.note(session, "CoreGui unavailable. The character and overhead name can still be replaced.")
+			return
 		end
 
 		if not active() or session.textOnly then return end
@@ -21399,6 +21560,9 @@ do
 				local from = pair[1]:lower()
 				if from ~= "" and pair[1] ~= pair[2] then
 					local a, b = lower:find(from, pos, true)
+					while a and ((a > 1 and lower:sub(a - 1, a - 1):match("[%w_]")) or lower:sub(b + 1, b + 1):match("[%w_]")) do
+						a, b = lower:find(from, b + 1, true)
+					end
 					if a and (not bestA or a < bestA or (a == bestA and b > bestB)) then bestA, bestB, bestTo, bestFrom = a, b, pair[2], pair[1] end
 				end
 			end
@@ -21424,205 +21588,164 @@ do
 		Alias.status.Text = n == 0 and "On · Click a player in the list to replace them." or ("On · " .. n .. (n == 1 and " player replaced" or " players replaced"))
 	end
 
+	function Alias.headTag(hum, shown, store)
+		local function sync()
+			if store.closed or not hum.Parent or hum.DisplayName == shown then return end
+			store.before = hum.DisplayName
+			pcall(function() hum.DisplayName = shown end)
+		end
+		store.hum, store.shown, store.before = hum, shown, hum.DisplayName
+		WorldState.avatarListen(store, hum:GetPropertyChangedSignal("DisplayName"), sync)
+		sync()
+	end
+
 	function Alias.nameTags(player, char, display, username, store)
 		local swaps = {}
 		if username and username ~= player.Name then
 			table.insert(swaps, { "@" .. player.Name, "@" .. username })
-			table.insert(swaps, { player.Name, username })
 		end
-		if display and display ~= player.DisplayName then table.insert(swaps, 1, { player.DisplayName, display }) end
+		if display and display ~= player.DisplayName then table.insert(swaps, { player.DisplayName, display }) end
+		if username and username ~= player.Name then table.insert(swaps, { player.Name, username }) end
 		if #swaps == 0 then return end
+		local seen = {}
+		local function belongs(gui)
+			local part = gui.Adornee
+			if part then return part == char or part:IsDescendantOf(char) end
+			return gui:IsDescendantOf(char)
+		end
 		local function fix(label)
-			if store.busy[label] then return end
-			local current = label.Text
-			local original = store.texts[label]
-			if original == nil or (current ~= store.written[label]) then
-				original = current
-				store.texts[label] = original
+			if store.closed or not label.Parent then return end
+			local gui = label:FindFirstAncestorWhichIsA("BillboardGui")
+			local item = store.texts[label]
+			if not gui or not belongs(gui) then
+				if item and label.Text == item.value then label.Text = item.before end
+				store.texts[label] = nil
+				return
 			end
-			local wanted = Alias.swapText(original, swaps)
-			if wanted ~= original then
-				store.replaced = true
-				if store.tag then
-					store.tag:Destroy()
-					store.tag = nil
+			if item and label.Text == item.value then return end
+			local old = label.Text
+			local new = Alias.swapText(old, swaps)
+			if old == new then store.texts[label] = nil; return end
+			store.texts[label] = { before = old, value = new }
+			pcall(function() label.Text = new end)
+		end
+		local function labelAdded(label)
+			if store.closed or seen[label] or not (label:IsA("TextLabel") or label:IsA("TextButton")) then return end
+			seen[label] = true
+			WorldState.avatarListen(store, label:GetPropertyChangedSignal("Text"), function()
+				if not store.closed then task.defer(fix, label) end
+			end)
+			WorldState.avatarListen(store, label.AncestryChanged, function()
+				if not store.closed then task.defer(fix, label) end
+			end)
+			fix(label)
+		end
+		local function watch(gui)
+			if store.closed or seen[gui] or not gui:IsA("BillboardGui") then return end
+			if gui.Name:lower():find("bubblechat", 1, true) then return end
+			seen[gui] = true
+			local active = false
+			local function scan()
+				if store.closed then return end
+				local show = belongs(gui)
+				if not show and not active then return end
+				active = show
+				for _, d in ipairs(gui:GetDescendants()) do
+					if seen[d] and (d:IsA("TextLabel") or d:IsA("TextButton")) then fix(d)
+					elseif show then labelAdded(d) end
 				end
 			end
-			if wanted ~= current then
-				store.busy[label] = true
-				store.written[label] = wanted
-				pcall(function() label.Text = wanted end)
-				store.busy[label] = nil
-			else
-				store.written[label] = current
-			end
-			if not store.watch[label] then
-				store.watch[label] = label:GetPropertyChangedSignal("Text"):Connect(function()
-					if not store.busy[label] then task.defer(fix, label) end
-				end)
-			end
-		end
-		local function scan(gui)
-			for _, d in ipairs(gui:GetDescendants()) do
-				if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then fix(d) end
-			end
-		end
-		local function consider(item)
-			if item:IsA("BillboardGui") then
-				scan(item)
-				if not store.watch[item] then store.watch[item] = item.DescendantAdded:Connect(function(d)
-					if d:IsA("TextLabel") or d:IsA("TextButton") then task.defer(fix, d) end
-				end) end
-			elseif (item:IsA("TextLabel") or item:IsA("TextButton")) and item:FindFirstAncestorWhichIsA("BillboardGui") then
-				task.defer(fix, item)
-			end
-		end
-		for _, d in ipairs(char:GetDescendants()) do consider(d) end
-		table.insert(store.conns, char.DescendantAdded:Connect(consider))
-		local gui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-		if gui then
-			local function adorned(d)
-				if d:IsA("BillboardGui") and d.Adornee and d.Adornee:IsDescendantOf(char) then consider(d) end
-			end
-			for _, d in ipairs(gui:GetDescendants()) do adorned(d) end
-			if store.gui then store.gui:Disconnect() end
-			store.gui = gui.DescendantAdded:Connect(function(d)
-				if d:IsA("BillboardGui") then task.defer(adorned, d) end
+			WorldState.avatarListen(store, gui:GetPropertyChangedSignal("Adornee"), scan)
+			WorldState.avatarListen(store, gui.DescendantAdded, function(d)
+				if active then labelAdded(d) end
 			end)
+			scan()
 		end
-	end
-
-	function Alias.headTag(char, hum, text, store, hidden)
-		if store.tag then
-			store.tag:Destroy()
-			store.tag = nil
+		for _, parent in ipairs({ char, LocalPlayer:FindFirstChildOfClass("PlayerGui") }) do
+			WorldState.avatarListen(store, parent.DescendantAdded, watch)
+			for _, d in ipairs(parent:GetDescendants()) do watch(d) end
 		end
-		if store.replaced then return end
-		local okType, kind = pcall(function() return hum.DisplayDistanceType end)
-		if not okType or kind == Enum.HumanoidDisplayDistanceType.None then
-			if hidden[hum] == nil then return end
-		end
-		local head = char:FindFirstChild("Head")
-		if not (head and head:IsA("BasePart")) then return end
-		if hidden[hum] == nil then hidden[hum] = kind end
-		pcall(function() hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end)
-		table.insert(store.conns, hum:GetPropertyChangedSignal("DisplayDistanceType"):Connect(function()
-			if store.tag and hum.DisplayDistanceType ~= Enum.HumanoidDisplayDistanceType.None then
-				pcall(function() hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end)
-			end
-		end))
-		local gui = Instance.new("BillboardGui")
-		gui.Name = "LogicNameTag"
-		gui.Adornee = head
-		gui.AlwaysOnTop = true
-		gui.LightInfluence = 0
-		gui.Size = UDim2.fromOffset(240, 24)
-		gui.StudsOffsetWorldSpace = Vector3.new(0, head.Size.Y * 0.5 + 1.05, 0)
-		local mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		local okDistance, distance = pcall(function() return mine and mine.NameDisplayDistance end)
-		gui.MaxDistance = okDistance and type(distance) == "number" and distance > 0 and distance or 100
-		local label = Instance.new("TextLabel")
-		label.Name = "Name"
-		label.BackgroundTransparency = 1
-		label.Size = UDim2.fromScale(1, 1)
-		label.Font = Enum.Font.GothamMedium
-		label.TextSize = 18
-		label.TextColor3 = Color3.new(1, 1, 1)
-		label.TextStrokeColor3 = Color3.new(0, 0, 0)
-		label.TextStrokeTransparency = 0.55
-		label.Text = text
-		label.Parent = gui
-		gui.Parent = Screen.Parent or Gui
-		store.tag = gui
-		table.insert(store.conns, RunService.RenderStepped:Connect(function()
-			if store.tag ~= gui then return end
-			gui.Enabled = head.Parent ~= nil and hum.Health > 0
-		end))
 	end
 
 	function Alias.dressPlayer(session, player, entry)
-		local tagged = {}
-		local hidden = {}
-		local conns = {}
-		local store = { texts = setmetatable({}, { __mode = "k" }), written = setmetatable({}, { __mode = "k" }), busy = {}, watch = {}, conns = conns }
-		local function apply(char)
-			if Alias.sessions[session.key] ~= session or not char then return end
-			local hum = char:WaitForChild("Humanoid", 10)
-			if not hum or Alias.sessions[session.key] ~= session then return end
-			local renamed = entry.username ~= nil or (entry.display or "") ~= ""
-			if renamed then
-				local shown = (entry.display or "") ~= "" and entry.display or player.DisplayName
-				if tagged[hum] == nil then tagged[hum] = hum.DisplayName end
-				pcall(function() hum.DisplayName = shown end)
-				table.insert(conns, hum:GetPropertyChangedSignal("DisplayName"):Connect(function()
-					if Alias.sessions[session.key] == session and hum.DisplayName ~= shown then pcall(function() hum.DisplayName = shown end) end
-				end))
-				pcall(Alias.nameTags, player, char, shown, entry.username, store)
-				if player ~= LocalPlayer then pcall(Alias.headTag, char, hum, shown, store, hidden) end
+		local current
+		local lifecycle = { conns = {} }
+		local function release(char)
+			local store = current
+			if not store or (char and store.char ~= char) then return end
+			current = nil
+			store.closed = true
+			WorldState.avatarDisconnect(store.conns)
+			for label, item in pairs(store.texts) do
+				if label.Parent and label.Text == item.value then pcall(function() label.Text = item.before end) end
 			end
+			local hum = store.hum
+			if hum and hum.Parent and hum.DisplayName == store.shown then
+				pcall(function() hum.DisplayName = store.before end)
+			end
+			local rec = WorldState.avatar.applied[store.char]
+			if rec and rec.owner == session then WorldState.avatarRestore(store.char) end
+		end
+		local function apply(char)
+			if Alias.sessions[session.key] ~= session or not char or player.Character ~= char then return end
+			if current and current.char == char then return end
+			release()
+			local store = { char = char, conns = {}, texts = {} }
+			current = store
+			local function active()
+				return current == store and player.Character == char and Alias.sessions[session.key] == session
+			end
+			local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 10)
+			if not hum or not hum:IsA("Humanoid") or not active() then return end
+			if entry.username or (entry.display or "") ~= "" then
+				Alias.headTag(hum, session.display, store)
+				pcall(Alias.nameTags, player, char, session.display, entry.username, store)
+			end
+			WorldState.avatarListen(store, char.ChildAdded, function(child)
+				if active() and child:IsA("Humanoid") and child ~= hum and not hum.Parent then
+					release(char)
+					task.defer(apply, char)
+				end
+			end)
 			if not entry.avatarUser then return end
 			local deadline = clock() + 5
-			while char.Parent and clock() < deadline and not (char:FindFirstChild("Head") and (char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))) do
+			while active() and clock() < deadline and not (char.Parent and char:FindFirstChild("Head") and (char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))) do
 				task.wait()
 			end
-			local mine = player == LocalPlayer and WorldState.avatar.look
+			if not active() or not char.Parent then return end
+			local A = WorldState.avatar
+			local mine = player == LocalPlayer and A.look
 			local look = mine and tostring(mine:GetAttribute("User") or ""):lower() == entry.avatarUser:lower() and mine or Alias.lookFor(entry.avatarUser)
-			if not look then
-				Alias.note(session, "Avatar of @" .. entry.avatarUser .. " could not be loaded.")
+			if not active() or not char.Parent then return end
+			if not look or not WorldState.avatarApply(char, hum, look, session) then
+				if active() then Alias.note(session, "Avatar of @" .. entry.avatarUser .. " could not be loaded.") end
 				return
 			end
-			if Alias.sessions[session.key] ~= session or not char.Parent then return end
-			local A = WorldState.avatar
-			local rec = A.applied[char] or { hidden = {} }
-			A.applied[char] = rec
-			rec.fit = true
-			WorldState.avatarUnhide(rec)
-			local ok, err = pcall(WorldState.avatarDress, char, hum, look, rec)
-			if player == LocalPlayer and A.look ~= look then
-				A.look, A.desc, A.r6, A.worn = look, A.descOf and A.descOf[look] or A.desc, nil, true
-				A.selected = nil
-				A.open[look] = true
+			if not active() then return end
+			if player == LocalPlayer then
 				session.look = look
+				if A.look ~= look then
+					A.look, A.desc, A.r6 = look, A.descOf and A.descOf[look] or nil, nil
+					A.selected = nil
+					A.open[look] = true
+				end
+				A.worn = true
 				Config.AvatarUsername = entry.avatarUser
 				refreshAll()
 				pcall(WorldState.avatarView)
 				pcall(WorldState.avatarExplorer)
-			elseif player == LocalPlayer then
-				session.look = look
-			end
-			if hum.RigType ~= Enum.HumanoidRigType.R15 then return end
-			if not char:FindFirstChild("Animate") then char:WaitForChild("Animate", 5) end
-			if Alias.sessions[session.key] ~= session or not char.Parent then return end
-			if player == LocalPlayer then
-				local okA, errA = pcall(WorldState.avatarAnimate, char, look, true)
-			else
-				local desc = A.descOf and A.descOf[look]
-				local okSet, set = pcall(WorldState.avatarAnimSet, look, desc)
-				if okSet and Alias.sessions[session.key] == session and char.Parent then
-					local okS, errS = pcall(WorldState.avatarShadow, char, set)
-				end
 			end
 		end
-		conns[#conns + 1] = player.CharacterAdded:Connect(function(char) task.spawn(apply, char) end)
-		task.spawn(apply, player.Character)
 		session.dress = function()
-			for _, c in ipairs(conns) do c:Disconnect() end
-			for _, c in pairs(store.watch) do c:Disconnect() end
-			if store.gui then store.gui:Disconnect() end
-			if store.tag then
-				store.tag:Destroy()
-				store.tag = nil
-			end
-			for label, text in pairs(store.texts) do
-				if label.Parent and label.Text == store.written[label] then pcall(function() label.Text = text end) end
-			end
-			for hum, name in pairs(tagged) do pcall(function() hum.DisplayName = name end) end
-			for hum, kind in pairs(hidden) do pcall(function() hum.DisplayDistanceType = kind end) end
-			local char = player.Character
-			if char and WorldState.avatar.applied[char] then WorldState.avatarRestore(char) end
-			if char then WorldState.avatarShadowStop(char) end
-			if session.look and WorldState.avatar.look == session.look then WorldState.avatar.worn = false end
+			WorldState.avatarDisconnect(lifecycle.conns)
+			local rec = current and WorldState.avatar.applied[current.char]
+			local owns = not rec or rec.owner == session
+			release()
+			if owns and session.look and WorldState.avatar.look == session.look then WorldState.avatar.worn = false end
 		end
+		WorldState.avatarListen(lifecycle, player.CharacterRemoving, release)
+		WorldState.avatarListen(lifecycle, player.CharacterAdded, function(char) task.spawn(apply, char) end)
+		task.spawn(apply, player.Character)
 	end
 
 	function Alias.apply(player)
@@ -21650,8 +21773,9 @@ do
 				if not ok then Alias.fail(session, "Could not start Larp Tool. " .. tostring(err)) end
 			end)
 		end
+		if Alias.sessions[key] ~= session then return end
 		Alias.dressPlayer(session, player, entry)
-		if entry.thumbs and entry.username then Alias.wearStart(session, player, entry) end
+		if entry.thumbs and entry.username and not session.noGui then Alias.wearStart(session, player, entry) end
 		Alias.updateStatus()
 		if Alias.renderList then Alias.renderList() end
 	end
@@ -21672,6 +21796,7 @@ do
 	end
 
 	function Alias.commit(player, kind, text)
+		Alias.pending[player.UserId] = nil
 		local entry = Alias.entries[player.UserId]
 		local value = tostring(text):gsub("[%c]", ""):match("^%s*(.-)%s*$")
 		if kind == "display" then
@@ -21698,8 +21823,12 @@ do
 			Alias.enable(player)
 			return
 		end
+		local request = {}
+		Alias.pending[player.UserId] = request
 		task.spawn(function()
 			local id, exact, display = Alias.resolve(value)
+			if Alias.pending[player.UserId] ~= request or not player.Parent then return end
+			Alias.pending[player.UserId] = nil
 			if (kind == "replace" or kind == "character") and not id then
 				Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
 				return
@@ -21707,7 +21836,7 @@ do
 			exact = exact or value
 			local e = Alias.entries[player.UserId] or {}
 			if kind == "replace" then
-				e.username, e.display, e.thumbs, e.userId = exact, display or exact, true, id
+				e.username, e.display, e.thumbs, e.userId = exact, (display or "") ~= "" and display or exact, true, id
 				e.avatarUser = exact
 				e.avatarFromReplace = e.avatarUser ~= nil
 			elseif kind == "character" then
@@ -21790,6 +21919,7 @@ do
 		if entry then
 			table.insert(specs, { "Clear Replacement", function()
 				Theme.closeContextMenu()
+				Alias.pending[player.UserId] = nil
 				Alias.entries[player.UserId] = nil
 				Alias.apply(player)
 			end })
@@ -21921,6 +22051,7 @@ do
 		end
 		bind(Players.PlayerAdded, function() Alias.renderList() end)
 		bind(Players.PlayerRemoving, function(player)
+			Alias.pending[player.UserId] = nil
 			if Alias.entries[player.UserId] then
 				Alias.entries[player.UserId] = nil
 				Alias.stop("p" .. player.UserId)
@@ -21932,14 +22063,15 @@ do
 end
 
 function WorldState.sessionCleanup()
+	WorldState.avatar.closed = true
 	pcall(WorldState.playerAlias.stopAll)
+	pcall(WorldState.avatarPreviewStop)
 	local cas = game:GetService("ContextActionService")
 	pcall(cas.UnbindAction, cas, "LogicAvatarZoom")
 	pcall(cas.UnbindAction, cas, "LogicPreviewZoom")
 	local A = WorldState.avatar
 	A.worn = false
-	local char = LocalPlayer.Character
-	if char and A.applied[char] then pcall(WorldState.avatarRestore, char) end
+	for char in pairs(A.applied) do pcall(WorldState.avatarRestore, char) end
 	if A.preview then pcall(function() A.preview:Destroy() end) end
 end
 
@@ -22012,8 +22144,15 @@ function Theme.inputDialog(title, placeholder, onOk)
 	task.defer(function() if input.Parent then input:CaptureFocus() end end)
 end
 
+bind(LocalPlayer.CharacterRemoving, function(char)
+	if WorldState.avatar.applied[char] then WorldState.avatarRestore(char) end
+end)
+
 bind(LocalPlayer.CharacterAdded, function(char)
 	local A = WorldState.avatar
+	local alias = WorldState.playerAlias
+	local entry = alias.entries[LocalPlayer.UserId]
+	if entry and entry.avatarUser and alias.sessions["p" .. LocalPlayer.UserId] then return end
 	if not (Config.AvatarKeep and A.worn and A.look) then return end
 	task.spawn(function()
 		local hum = char:WaitForChild("Humanoid", 10)
@@ -22022,7 +22161,9 @@ bind(LocalPlayer.CharacterAdded, function(char)
 		while char.Parent and clock() < deadline and not (char:FindFirstChild("Head") and (char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))) do
 			task.wait()
 		end
-		if not char.Parent or not (A.worn and A.look) then return end
+		if A.closed or LocalPlayer.Character ~= char or not char.Parent or not (A.worn and A.look) then return end
+		local current = A.applied[char]
+		if current and current.owner then return end
 		WorldState.avatarWear(char, A.look)
 		local appearance
 		appearance = LocalPlayer.CharacterAppearanceLoaded:Connect(function(loaded)
@@ -23878,13 +24019,10 @@ do
 	createButton(p, "Preview", Theme.Elem, function() WorldState.avatarCopy(false) end)
 	createButton(p, "Load Avatar", Theme.Elem, function() WorldState.avatarCopy(true) end)
 	createToggle(p, "Load Emotes", "AvatarEmotes")
-	createToggle(p, "Load Animations", "AvatarAnimations", { onChange = function() WorldState.avatarRewear() end })
-	createToggle(p, "Keep My Proportions", "AvatarKeepProportions", {
-		onChange = function()
-			WorldState.avatarRewear()
-			if WorldState.playerAlias.redressAll then WorldState.playerAlias.redressAll() end
-		end,
-	})
+	createToggle(p, "Load Animations", "AvatarAnimations", { onChange = WorldState.avatarRefreshOptions })
+	createToggle(p, "Keep My Proportions", "AvatarKeepProportions", { onChange = WorldState.avatarRefreshOptions })
+	A.lastFit, A.lastAnimations = Config.AvatarKeepProportions ~= false, Config.AvatarAnimations ~= false
+	register(WorldState.avatarRefreshOptions)
 
 	createSection(p, "Saved Avatars")
 	WorldState.savedPanel(p)
@@ -24779,6 +24917,7 @@ local IsDestroyed = false
 local function selfDestruct()
 	if IsDestroyed then return end
 	IsDestroyed = true
+	if Theme.windowFinish and Theme.winAnim then Theme.windowFinish(false) end
 	if Theme.flushAutoConfig then pcall(Theme.flushAutoConfig) end
 	Flick3DState.cancelGunPick()
 	Auth.authorized = false
@@ -25227,10 +25366,16 @@ do
 	local p = newPage(WORLD, "Player Alias General")
 	local alias = WorldState.playerAlias
 	createSection(p, "Larp Tool")
-	createToggle(p, "Enabled", "PlayerAliasEnabled", { onChange = alias.sync })
+	createToggle(p, "Enabled", "PlayerAliasEnabled", { onChange = function(enabled)
+		if not enabled then table.clear(alias.pending) end
+		alias.sync()
+	end })
+	createToggle(p, "Keep My Proportions", "AvatarKeepProportions", { onChange = WorldState.avatarRefreshOptions })
+	createToggle(p, "Load Animations", "AvatarAnimations", { onChange = WorldState.avatarRefreshOptions })
+	Theme.note(p, "Shared with Avatar. Each replacement fits the original character in this game.", Theme.Sub)
 
 	createSection(p, "Server Players")
-	Theme.note(p, "Click a player to replace them with another user. Replace With User changes the name, pictures, profile items, avatar and animations together. Right-click for Set Display Name, Change Username (exact text), Change Character, Copy Username and Clear. Only you see these changes.", Theme.Sub)
+	Theme.note(p, "Click a player to replace them with another user. Replace With User updates the overhead name, profile, pictures and avatar on this device. Right-click for Set Display Name, Change Username (exact text), Change Character, Copy Username and Clear. Only you see these changes.", Theme.Sub)
 	alias.buildList(p)
 
 	createSection(p, "Status")
@@ -26807,6 +26952,7 @@ PillAim.MouseButton1Click:Connect(function()
 end)
 
 MinBtn.MouseButton1Click:Connect(function()
+	if Theme.winAnim then return end
 	Theme.closeDropdown()
 	Theme.closeDD()
 	Minimized = not Minimized
@@ -26996,131 +27142,118 @@ TitleBar.InputBegan:Connect(function(input)
 end)
 
 function Theme.windowToggle(show)
-	if show == WindowShown and Window.Visible == show and not Theme.animState[Window] then return end
+	if show == WindowShown and (Theme.winAnim or Window.Visible == show) then return end
 	Theme.closeDropdown()
 	Theme.closeDD()
 	if Theme.closeContextMenu then Theme.closeContextMenu() end
 	if Theme.hideDesc then Theme.hideDesc() end
+	if WinDrag and WinDrag.resize and Theme.resizeEnd then Theme.resizeEnd() end
+	WinDrag, DragSlider = nil, nil
 	WindowShown = show
 	UIDirty = true
 	if show then Theme.snapOnce = true end
-	Theme.winAnim = true
-	Theme.windowShutter(show, function() Theme.winAnim = false end)
+	Theme.windowShutter(show)
 end
 
-function Theme.windowShutter(show, done)
+function Theme.windowFinish(show)
+	local st = Theme.windowMotion
+	Theme.windowMotion, Theme.winAnim = nil, false
+	Window.Visible = show
+	if st then
+		for _, edge in ipairs(st.lines) do edge:Destroy() end
+	end
 	local stage, inner = Theme.stage, Theme.stageInner
-	Theme.animCancel(Window)
-	if not (stage and inner and Window.Parent == inner and Theme.animOn()) or (not show and not Window.Visible) then
-		Window.Visible = show
-		done()
+	if not (stage and inner) then return end
+	stage.ClipsDescendants = false
+	stage.Position, inner.Position = UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
+	stage.Size, inner.Size = UDim2.fromScale(1, 1), UDim2.fromScale(1, 1)
+end
+
+function Theme.windowFrame(dt)
+	local st = Theme.windowMotion
+	if not st then return end
+	if not Theme.animOn() or Config.UIAnimWindow == false or Screen.AbsoluteSize ~= st.screen
+		or Window.AbsoluteSize ~= st.size or not Window.Parent then
+		Theme.windowFinish(WindowShown)
+		return
+	end
+	local duration = (WindowShown and 0.29 or 0.215) * (Theme.animSpeeds[Config.UIAnimSpeed] or 1)
+	local t = math.clamp(st.progress + (WindowShown and dt or -dt) / duration, 0, 1)
+	st.progress = t
+	if (WindowShown and t >= 1) or (not WindowShown and t <= 0) then
+		Theme.windowFinish(WindowShown)
+		return
+	end
+	local function smooth(a, b)
+		local x = math.clamp((t - a) / (b - a), 0, 1)
+		return x * x * (3 - 2 * x)
+	end
+	local horizontal = smooth(0, 0.63)
+	local vertical = smooth(0.12, 1)
+	local w = math.floor(st.halfX * horizontal + 0.5)
+	local h = math.max(1, math.floor(st.halfY * vertical + 0.5))
+	Theme.stage.Size = UDim2.fromOffset(w * 2, h * 2)
+	local opacity = smooth(0, 0.17) * (1 - smooth(0.25, 0.94))
+	for _, line in ipairs(st.lines) do line.BackgroundTransparency = 1 - opacity * 0.85 end
+end
+
+function Theme.windowShutter(show)
+	local stage, inner = Theme.stage, Theme.stageInner
+	if not (stage and inner and Window.Parent == inner and Theme.animOn()) or Config.UIAnimWindow == false
+		or (not show and not Window.Visible) then
+		Theme.windowFinish(show)
+		return
+	end
+	if Theme.windowMotion then
+		Theme.windowFrame(0)
 		return
 	end
 	Window.Visible = true
 	local origin, screen = Screen.AbsolutePosition, Screen.AbsoluteSize
-	local tp, ts = Window.AbsolutePosition, Window.AbsoluteSize
-	local x0, y0, x1, y1 = tp.X - 2, tp.Y - 2, tp.X + ts.X + 2, tp.Y + ts.Y + 2
-	for _, child in ipairs(Window:GetChildren()) do
-		if child:IsA("GuiObject") and child.Visible then
-			local cp, cs = child.AbsolutePosition, child.AbsoluteSize
-			x0, y0 = math.min(x0, cp.X), math.min(y0, cp.Y)
-			x1, y1 = math.max(x1, cp.X + cs.X), math.max(y1, cp.Y + cs.Y)
-		end
+	local pos, size = Window.AbsolutePosition, Window.AbsoluteSize
+	if size.X <= 0 or size.Y <= 0 or screen.X <= 0 or screen.Y <= 0 then
+		Theme.windowFinish(show)
+		return
 	end
-	local W, H = math.floor(x1 - x0 + 0.5), math.floor(y1 - y0 + 0.5)
-	local cx, cy = (x0 + x1) / 2 - origin.X, (y0 + y1) / 2 - origin.Y
+	local cx = math.floor(pos.X - origin.X + size.X * 0.5 + 0.5)
+	local cy = math.floor(pos.Y - origin.Y + size.Y * 0.5 + 0.5)
+	local st = {
+		progress = show and 0 or 1, screen = screen, size = size, lines = {},
+		halfX = math.ceil(size.X * 0.5) + 3, halfY = math.ceil(size.Y * 0.5) + 3,
+	}
+	Theme.windowMotion, Theme.winAnim = st, true
 	inner.Size = UDim2.fromOffset(screen.X, screen.Y)
-	inner.Position = UDim2.new(0.5, screen.X / 2 - cx, 0.5, screen.Y / 2 - cy)
+	inner.Position = UDim2.new(0.5, screen.X * 0.5 - cx, 0.5, screen.Y * 0.5 - cy)
 	stage.Position = UDim2.fromOffset(cx, cy)
 	stage.ClipsDescendants = true
-	local center = UDim2.fromOffset(cx, cy)
-	local lines = {}
-	for i = 1, 2 do
+	for i = 0, 1 do
 		local line = Instance.new("Frame")
 		line.Name = "ShutterLine"
-		line.AnchorPoint = Vector2.new(0.5, 0.5)
-		line.BackgroundColor3 = Color3.new(1, 1, 1)
 		line.BorderSizePixel = 0
 		line.Active = false
+		line.AnchorPoint = Vector2.new(0.5, i)
+		line.Position = UDim2.fromScale(0.5, i)
+		line.Size = UDim2.new(1, 0, 0, 1)
+		line.BackgroundColor3 = Color3.new(1, 1, 1)
 		line.ZIndex = 400
 		local gradient = Instance.new("UIGradient")
 		gradient.Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Theme.SliderBottom),
+			ColorSequenceKeypoint.new(0, Theme.Accent),
 			ColorSequenceKeypoint.new(0.5, Theme.Text),
-			ColorSequenceKeypoint.new(1, Theme.SliderBottom),
+			ColorSequenceKeypoint.new(1, Theme.Accent),
 		})
 		gradient.Transparency = NumberSequence.new({
 			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.22, 0.3),
 			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(0.78, 0.3),
 			NumberSequenceKeypoint.new(1, 1),
 		})
 		gradient.Parent = line
-		line.Parent = Screen
-		lines[i] = line
+		line.Parent = stage
+		st.lines[#st.lines + 1] = line
 	end
-	local st = { tweens = {} }
-	st.finish = function(cancelled)
-		for _, line in ipairs(lines) do line:Destroy() end
-		stage.ClipsDescendants = false
-		stage.Position = UDim2.fromScale(0.5, 0.5)
-		stage.Size = UDim2.fromScale(1, 1)
-		inner.Position = UDim2.fromScale(0.5, 0.5)
-		inner.Size = UDim2.fromScale(1, 1)
-		if cancelled then return end
-		if not show then Window.Visible = false end
-		done()
-	end
-	Theme.animState[Window] = st
-	local function play(obj, t, props, style, direction)
-		local tw = TweenService:Create(obj, TweenInfo.new(t, style, direction or Enum.EasingDirection.Out), props)
-		table.insert(st.tweens, tw)
-		tw:Play()
-		return tw
-	end
-	local function after(tw, fn)
-		tw.Completed:Connect(function(state)
-			if state == Enum.PlaybackState.Completed and Theme.animState[Window] == st then fn() end
-		end)
-	end
-	local function finish()
-		Theme.animState[Window] = nil
-		st.finish(false)
-	end
-	if show then
-		stage.Size = UDim2.fromOffset(0, 2)
-		for _, line in ipairs(lines) do
-			line.Position = center
-			line.Size = UDim2.fromOffset(0, 1)
-			line.BackgroundTransparency = 0
-		end
-		local first = play(stage, 0.09, { Size = UDim2.fromOffset(W, 2) }, Enum.EasingStyle.Quad)
-		for _, line in ipairs(lines) do play(line, 0.09, { Size = UDim2.fromOffset(W, 1) }, Enum.EasingStyle.Quad) end
-		after(first, function()
-			local open = play(stage, 0.24, { Size = UDim2.fromOffset(W, H) }, Enum.EasingStyle.Quint)
-			play(lines[1], 0.24, { Position = center - UDim2.fromOffset(0, H / 2), BackgroundTransparency = 1 }, Enum.EasingStyle.Quint)
-			play(lines[2], 0.24, { Position = center + UDim2.fromOffset(0, H / 2), BackgroundTransparency = 1 }, Enum.EasingStyle.Quint)
-			after(open, finish)
-		end)
-	else
-		stage.Size = UDim2.fromOffset(W, H)
-		lines[1].Position = center - UDim2.fromOffset(0, H / 2)
-		lines[2].Position = center + UDim2.fromOffset(0, H / 2)
-		for _, line in ipairs(lines) do
-			line.Size = UDim2.fromOffset(W, 1)
-			line.BackgroundTransparency = 0.7
-		end
-		local fold = play(stage, 0.14, { Size = UDim2.fromOffset(W, 2) }, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
-		for _, line in ipairs(lines) do
-			play(line, 0.14, { Position = center, BackgroundTransparency = 0 }, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
-		end
-		after(fold, function()
-			local close = play(stage, 0.08, { Size = UDim2.fromOffset(0, 2) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-			for _, line in ipairs(lines) do
-				play(line, 0.08, { Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 0.4 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-			end
-			after(close, finish)
-		end)
-	end
+	Theme.windowFrame(0)
 end
 
 Theme.modeBinds = {
@@ -27431,6 +27564,8 @@ bind(RunService.RenderStepped, function(dt)
 	if not Auth.authorized then return end
 	FrameId += 1
 	Camera = workspace.CurrentCamera
+	if Theme.winAnim then Theme.windowFrame(dt) end
+	if next(WorldState.avatar.applied) then WorldState.avatarStep() end
 
 	movementStep()
 	uiStep()
@@ -27441,7 +27576,7 @@ bind(RunService.RenderStepped, function(dt)
 	updateStatus()
 	do
 		local visCat = Categories.Visuals
-		Visuals2D.previewStep(dt, Config.VESPPreview == true and WindowShown and not Minimized
+		Visuals2D.previewStep(dt, Config.VESPPreview == true and WindowShown and not Theme.winAnim and not Minimized
 			and ActiveCategory == "Visuals" and visCat ~= nil and string.sub(visCat.active or "", 1, 4) == "ESP ")
 		Visuals2D.placePicker()
 	end
