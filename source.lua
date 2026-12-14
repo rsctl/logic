@@ -2790,6 +2790,17 @@ function Theme.loadStep(progress, text)
 end
 
 
+function Theme.windowWarm()
+	local inner, win = Theme.stageInner, Theme.windowRef
+	if not inner or not win or win.Visible or win.Parent ~= inner then return end
+	local home = inner.Position
+	inner.Position = UDim2.new(0.5, 100000, 0.5, 0)
+	win.Visible = true
+	for _ = 1, 3 do task.wait() end
+	if not WindowShown then win.Visible = false end
+	inner.Position = home
+end
+
 function Theme.bootFinish()
 	local B = Theme.boot
 	local L = B.loading
@@ -2806,6 +2817,7 @@ function Theme.bootFinish()
 		L.status.Text = "Loading your game config..."
 		local started = os.clock()
 		while not B.configReady and os.clock() - started < 4 and Screen.Parent do task.wait(0.05) end
+		pcall(Theme.windowWarm)
 		L.target = 1
 		L.status.Text = "Ready"
 		started = os.clock()
@@ -11811,6 +11823,7 @@ Theme.stageInner.Position = UDim2.fromScale(0.5, 0.5)
 Theme.stageInner.Size = UDim2.fromScale(1, 1)
 Theme.stageInner.Parent = Theme.stage
 Window.Parent = Theme.stageInner
+Theme.windowRef = Window
 local WindowScale = Instance.new("UIScale")
 WindowScale.Parent = Window
 Window.Visible = false
@@ -31821,32 +31834,18 @@ function Theme.fitText(l)
 	local family = ""
 	pcall(function() family = l.FontFace.Family end)
 	if family:find("BuilderIcons", 1, true) then return end
-	local conns
+	local conn
 	local function check()
-		if l.TextScaled then return end
-		local width = l.AbsoluteSize.X
-		if width <= 1 or l.Text == "" then return end
-		local pad = l:FindFirstChildOfClass("UIPadding")
-		local scale = math.max(WindowScale.Scale, 0.01)
-		local avail = width / scale - (pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0)
-		if Theme.textSize(l).X <= avail + 1 then return end
+		if l.TextScaled or l.TextFits or l.Text == "" or l.AbsoluteSize.X <= 1 then return end
+		if conn then conn:Disconnect() end
 		local c = Instance.new("UITextSizeConstraint")
 		c.Name = "LogicFit"
 		c.MaxTextSize = math.max(1, math.floor(l.TextSize + 0.5))
 		c.MinTextSize = math.min(8, c.MaxTextSize)
 		c.Parent = l
 		l.TextScaled = true
-		for _, conn in ipairs(conns) do conn:Disconnect() end
-		l:GetPropertyChangedSignal("TextSize"):Connect(function()
-			if l.TextScaled then return end
-			c.MaxTextSize = math.max(1, math.floor(l.TextSize + 0.5))
-			c.MinTextSize = math.min(8, c.MaxTextSize)
-		end)
 	end
-	conns = {
-		l:GetPropertyChangedSignal("AbsoluteSize"):Connect(check),
-		l:GetPropertyChangedSignal("Text"):Connect(check),
-	}
+	conn = l:GetPropertyChangedSignal("TextFits"):Connect(check)
 	check()
 end
 
