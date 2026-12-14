@@ -23796,6 +23796,44 @@ do
 		end
 	end
 
+	function Alias.normalize(clone, row)
+		local parent = row.Parent
+		if not parent then return end
+		local mouse = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+		local best, bestDist = nil, -1
+		for _, sib in ipairs(parent:GetChildren()) do
+			if sib:IsA("GuiObject") and sib ~= clone and sib.Name ~= "LocalFakeLabel" and sib.Name ~= "LocalFakePlayer"
+				and sib.ClassName == row.ClassName and sib.AbsoluteSize.X > 0 then
+				local center = sib.AbsolutePosition + sib.AbsoluteSize / 2
+				local dist = (center - mouse).Magnitude
+				if dist > bestDist then best, bestDist = sib, dist end
+			end
+		end
+		if not best then return end
+		local index = {}
+		local list = best:GetDescendants()
+		table.insert(list, 1, best)
+		for _, d in ipairs(list) do index[d == best and "" or Alias.pathOf(best, d)] = d end
+		local mine = clone:GetDescendants()
+		table.insert(mine, 1, clone)
+		for _, d in ipairs(mine) do
+			local ref = index[d == clone and "" or Alias.pathOf(clone, d)]
+			if ref and ref.ClassName == d.ClassName then
+				if d:IsA("GuiObject") then
+					for _, prop in ipairs({ "Position", "Size", "AnchorPoint", "Rotation", "BackgroundColor3", "BackgroundTransparency" }) do
+						pcall(function() d[prop] = ref[prop] end)
+					end
+				elseif d:IsA("UIScale") then
+					d.Scale = ref.Scale
+				elseif d:IsA("UIStroke") then
+					pcall(function()
+						d.Transparency, d.Color, d.Thickness = ref.Transparency, ref.Color, ref.Thickness
+					end)
+				end
+			end
+		end
+	end
+
 	function Alias.fakeClick(clone, fake, area)
 		fake.friendButtons = fake.friendButtons or {}
 		local list = clone:GetDescendants()
@@ -23848,14 +23886,15 @@ do
 		for _, spec in ipairs({ { "list", "row", "LocalFakePlayer" }, { "menu", "menuRow", "LocalFakeLabel" } }) do
 			local area, slot = spec[1], spec[2]
 			local clone, source = fake[slot], fake[slot .. "Source"]
-			if area == "menu" and clone and clone.Parent and source and source.Parent == clone.Parent and not Alias.onScreen(source) then
-				local okOpen, open = pcall(function() return GuiService.MenuIsOpen end)
-				if okOpen and open then
-					pcall(function() clone:Destroy() end)
-					clone, fake[slot] = nil, nil
-				end
+			local okOpen, open = pcall(function() return GuiService.MenuIsOpen end)
+			local menuOpen = okOpen and open
+			if area == "menu" and clone and clone.Parent and menuOpen and not Alias.onScreen(clone.Parent) then
+				pcall(function() clone:Destroy() end)
+				clone, fake[slot] = nil, nil
 			end
-			if clone and clone.Parent and source and source.Parent == clone.Parent then
+			if area == "menu" and clone and clone.Parent then
+				if source and source.Parent == clone.Parent then pcall(Alias.fakeSlot, source, clone, fake) end
+			elseif clone and clone.Parent and source and source.Parent == clone.Parent then
 				pcall(Alias.fakeSlot, source, clone, fake)
 			elseif now >= (fake[slot .. "Next"] or 0) then
 				fake[slot .. "Next"] = now + 1
@@ -23876,6 +23915,7 @@ do
 						pcall(Alias.fakeTexts, clone, fake, player, area)
 						clone.Name = spec[3]
 						clone.Parent = row.Parent
+						if area == "menu" then pcall(Alias.normalize, clone, row) end
 						pcall(Alias.fakeClick, clone, fake, area)
 						if area == "list" then task.spawn(pcall, Alias.fakeIcon, clone, fake) end
 						fake[slot], fake[slot .. "Source"] = clone, row
