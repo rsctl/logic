@@ -337,7 +337,7 @@ local Config = {
 	A3DShotRoundOutput = true,
 
 	A3DFreeDynamic = false,
-	A3DDynamicEase = 0,
+	A3DDynamicEase = 50,
 	A3DDynamicInterval = 0,
 	A3DDynamicThreshold = 0,
 	A3DDynamicRadius = 0,
@@ -1014,7 +1014,16 @@ local function computeStep(dx, dy, dt, p, noRound, bypassDeadzone)
 	local mode = C[K.SmoothMode]
 	local alpha
 	if mode == "Instant" then
-		alpha = 1
+		local sx, sy = dx, dy
+		if C[K.RoundOutput] and not noRound then
+			local r = Rem[p]
+			sx += r[1]
+			sy += r[2]
+			local rx, ry = math.round(sx), math.round(sy)
+			r[1], r[2] = sx - rx, sy - ry
+			sx, sy = rx, ry
+		end
+		return sx, sy
 	elseif mode == "Factor" then
 		alpha = C[K.Factor]
 	elseif mode == "Constant" then
@@ -1023,6 +1032,9 @@ local function computeStep(dx, dy, dt, p, noRound, bypassDeadzone)
 		local speed = C[K.Speed]
 		if p == "Flick" or p == "A3DFlick" or p == "A3DShot" then
 			speed = 0.4 + 119.6 * (math.clamp(speed, 1, 100) / 100) ^ 2
+		elseif p == "A3D" then
+			speed = math.clamp(speed, 1, 120)
+			speed *= 1 + 7 * (speed / 120) ^ 4
 		end
 		alpha = 1 - math.exp(-speed * dt)
 	end
@@ -1087,7 +1099,13 @@ function Flick.speedOf(prefix)
 	if prefix == "Flick" or prefix == "A3DFlick" or prefix == "A3DShot" then
 		return 0.4 + 119.6 * (math.clamp(value, 1, 100) / 100) ^ 2
 	end
+	if prefix == "A3D" then return Flick.trackRate(value) end
 	return value
+end
+
+function Flick.trackRate(value)
+	local v = math.clamp(value or 1, 1, 120)
+	return v * (1 + 7 * (v / 120) ^ 4)
 end
 
 function Flick.rate(prefix, dist)
@@ -9309,8 +9327,10 @@ function Dyn.step(cx, cy, now)
 	if Dyn.root ~= root then Dyn.setRoot(root) end
 
 	local ease = math.clamp(Config.A3DDynamicEase or 0, 0, 100) / 100
-	if ease > 0 and now - Dyn.lastSwitch < 0.12 + 0.18 * ease then return nil end
-	local currentDistance = Dyn.measure(current, cx, cy, now)
+	if now - Dyn.lastSwitch < 0.04 + 0.22 * (1 - ease) then return nil end
+	local currentDistance, currentRadius = Dyn.measure(current, cx, cy, now)
+	currentRadius = currentRadius or 0
+	if currentDistance and currentDistance <= currentRadius * (0.55 + 0.4 * ease) then return nil end
 	local best, bestDistance, bestScore = nil, math.huge, math.huge
 	local radius = Config.A3DDynamicRadius
 	for i = 1, Dyn.count do
@@ -9318,7 +9338,7 @@ function Dyn.step(cx, cy, now)
 		if part ~= current then
 			local distance, partRadius = Dyn.measure(part, cx, cy, now)
 			if distance and (radius <= 0 or distance <= radius) then
-				local score = distance - ease * 1.5 * (partRadius or 0)
+				local score = math.max(0, distance - (partRadius or 0)) + distance * 0.05
 				if score < bestScore then
 					best, bestDistance, bestScore = part, distance, score
 				end
@@ -9326,7 +9346,12 @@ function Dyn.step(cx, cy, now)
 		end
 	end
 	if not best then return nil end
-	if currentDistance and bestScore + Config.A3DDynamicThreshold >= currentDistance then return nil end
+	if currentDistance then
+		local currentScore = math.max(0, currentDistance - currentRadius) + currentDistance * 0.05
+		local margin = (1 - ease) * (currentRadius * 0.6 + 6) + Config.A3DDynamicThreshold
+		if bestScore + margin >= currentScore then return nil end
+	end
+	Dyn.blend = { from = current, to = best, start = now, dur = 0.05 + 0.2 * (1 - ease) }
 
 	local newTarget = {
 		part = best,
@@ -10759,6 +10784,22 @@ function Flick3DState.lockedCounts(camera, sx, sy)
 		return 0, 0
 	end
 	L.lockWait = 0
+	local sent = L.lockSent
+	if sent and L.lockLook and look:Dot(L.lockLook) <= 0.99999999 then
+		L.lockSent = nil
+		local prev = L.lockLook
+		local dyaw = math.atan2(-look.X, -look.Z) - math.atan2(-prev.X, -prev.Z)
+		dyaw = (dyaw + math.pi) % (math.pi * 2) - math.pi
+		local dpitch = math.asin(math.clamp(look.Y, -1, 1)) - math.asin(math.clamp(prev.Y, -1, 1))
+		if math.abs(sent[1]) >= 4 then
+			local r = -dyaw / (sent[1] * sent[3])
+			if r > 0.3 and r < 3 then L.gainX = math.clamp(L.gainX + (L.gainX * r - L.gainX) * 0.5, 0.2, 5) end
+		end
+		if math.abs(sent[2]) >= 4 then
+			local r = -dpitch / (sent[2] * sent[4])
+			if r > 0.3 and r < 3 then L.gainY = math.clamp(L.gainY + (L.gainY * r - L.gainY) * 0.5, 0.2, 5) end
+		end
+	end
 	local view = camera.ViewportSize
 	local f = (view.Y * 0.5) / math.tan(math.rad(math.clamp(camera.FieldOfView, 1, 120)) * 0.5)
 	local okSens, sens = pcall(function() return UserSettings():GetService("UserGameSettings").MouseSensitivity end)
@@ -10767,12 +10808,15 @@ function Flick3DState.lockedCounts(camera, sx, sy)
 	local cx, cy = mouse.X - view.X * 0.5, mouse.Y - view.Y * 0.5
 	local yaw = math.atan((cx + sx) / f) - math.atan(cx / f)
 	local pitch = math.atan((cy + sy) / f) - math.atan(cy / f)
-	local px = yaw / (math.rad(0.5) * sens) + L.lockRem[1]
-	local py = pitch / (math.rad(0.5) * 0.77 * sens) + L.lockRem[2]
+	L.gainX, L.gainY = L.gainX or 1, L.gainY or 1
+	local perX, perY = math.rad(0.5) * sens * L.gainX, math.rad(0.5) * 0.77 * sens * L.gainY
+	local px = yaw / perX + L.lockRem[1]
+	local py = pitch / perY + L.lockRem[2]
 	local ix, iy = math.round(px), math.round(py)
 	L.lockRem[1], L.lockRem[2] = px - ix, py - iy
 	if ix ~= 0 or iy ~= 0 then
 		L.lockFrame, L.lockLook = FrameId, look
+		L.lockSent = { ix, iy, perX, perY }
 	end
 	return ix, iy
 end
@@ -11270,6 +11314,16 @@ local function aim3DStep(dt)
 		familyAimOffset = Target3D.groupSignature and A3DGroup.aimOffset(part) or Target3D.localOffset
 	end
 	local worldPosition = get3DAimWorldPos(part, familyAimOffset)
+	local blend = Dyn.blend
+	if blend then
+		local a = (now - blend.start) / blend.dur
+		if blend.to ~= part or a >= 1 or not blend.from.Parent then
+			Dyn.blend = nil
+		else
+			a = a * a * (3 - 2 * a)
+			worldPosition = get3DAimWorldPos(blend.from, nil):Lerp(worldPosition, a)
+		end
+	end
 	if Config.A3DPredictionEnabled and Config.A3DPredictionPing then
 		worldPosition += A3DGroup.pingPredict(camera, part, now, 0)
 	elseif Config.A3DPredictionEnabled then
@@ -11392,18 +11446,19 @@ local function aim3DStep(dt)
 		if flicking and trackDistance <= deadzone then Flick.stop(Flick.s3D, now) end
 		if trackDistance > deadzone and trackDistance >= 0.001 then
 			local alpha
+			local instant = not flicking and Config.A3DSmoothMode == "Instant"
 			if flicking then
 				alpha = Flick.alpha(flickProfile, trackDistance, dt)
-			elseif Config.A3DSmoothMode == "Instant" then
+			elseif instant then
 				alpha = 1
 			elseif Config.A3DSmoothMode == "Factor" then
 				alpha = Config.A3DFactor
 			elseif Config.A3DSmoothMode == "Constant" then
 				alpha = math.min(1, Config.A3DPixelsPerSecond * dt / trackDistance)
 			else
-				alpha = 1 - math.exp(-Config.A3DSpeed * dt)
+				alpha = 1 - math.exp(-Flick.trackRate(Config.A3DSpeed) * dt)
 			end
-			if not flicking then
+			if not flicking and not instant then
 				alpha = math.clamp(alpha * Config.A3DStrength * Flick3DState.easeGain(trackDistance), 0, 1)
 				if blendW < 1 then
 
@@ -11434,7 +11489,8 @@ local function aim3DStep(dt)
 						or CFrame.lookAt(cameraPosition, lookPosition)
 					local relative = currentCFrame:ToObjectSpace(desiredCFrame)
 					local pitch, yaw, roll = relative:ToOrientation()
-					local alphaX, alphaY = Flick.axisAlpha(flicking and flickProfile or "A3D", alpha)
+					local alphaX, alphaY = alpha, alpha
+					if not instant then alphaX, alphaY = Flick.axisAlpha(flicking and flickProfile or "A3D", alpha) end
 					local newCFrame = currentCFrame * CFrame.fromOrientation(pitch * alphaY, yaw * alphaX, roll * alpha)
 
 					if newCFrame.X == newCFrame.X and newCFrame.LookVector.X == newCFrame.LookVector.X then
@@ -12537,7 +12593,7 @@ Theme.help = {
 	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
 	A3DRightClickStop = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
 	A3DFreeDynamic = "Switch to the body part nearest your cursor as you move across the target.",
-	A3DDynamicEase = "Raise this to switch parts sooner. Lower it if tracking jumps between nearby parts.",
+	A3DDynamicEase = "Raise this to switch parts sooner and glide faster. Lower it if tracking jumps between nearby parts.",
 	A3DMaxStuds = "Ignore targets beyond this distance in studs. Set 0 to remove the distance limit.",
 	A3DMarkers = "Main switch for every marker. Turn it on to choose which markers are drawn; turn it off to hide all of them at once.",
 	A3DShowMarker = "Show the calculated aim point so you can compare the predicted position with the target's current position.",
@@ -27815,7 +27871,7 @@ do
 		desc = "Mouse Move: moves your cursor, works like your own hand. Camera: turns the camera smoothly, ideal for first person.",
 	})
 	createSection(p, "Targeting")
-	createCycle(p, "Target Source", "A3DTargetSource", { "Memory", "Select With Cursor (Recommended for Bots)" }, {
+	createCycle(p, "Target Source", "A3DTargetSource", { "Memory", "Select With Cursor" }, {
 		lock = a3dLocked,
 		desc = "Memory: follows other players automatically. Select With Cursor: point at a bot or NPC and press the select key to train on it and every target like it.",
 	})
@@ -27826,7 +27882,7 @@ do
 			desc = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 		})
 	end)
-	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor (Recommended for Bots)" end, function()
+	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" end, function()
 		Theme.multiCycle(p, "Body Parts", "A3DCursorPart", { "Selected Part", "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }, {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
 			marks = true,
@@ -27835,7 +27891,7 @@ do
 	end)
 
 
-	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor (Recommended for Bots)" end, function()
+	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" end, function()
 		createSection(p, "Aim Point")
 		createCycle(p, "Aim At", "A3DAimPoint", { "HitPoint", "PartCenter", "Random Point" }, {
 			desc = "HitPoint: aims at the exact spot you selected, on every similar target. PartCenter: aims at the middle of the part, the most stable option. Random Point: every new target gets its own random spot inside the part, so your aim never hits the same place twice in a row.",
@@ -27883,7 +27939,7 @@ do
 	Theme.conditional(p, function() return Config.A3DFreeDynamic end, function()
 		createSlider(p, "Switch Ease (%)", "A3DDynamicEase", 0, 100, 1, {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = "How easily it switches between body parts. Higher = switches as soon as you move toward another part; lower = stays on the current part longer.",
+			desc = "How easily it switches between body parts. It compares how close your cursor is to the edge of each part, not its center, and never switches while the cursor is on the current part. Higher = switches as soon as another part is closer and glides there faster; lower = holds the current part until you clearly move to another one and glides more softly.",
 		})
 	end)
 
@@ -27925,7 +27981,7 @@ do
 			createCycle(p, "Mark", "A3DSelMarkerMode", { "All Targets", "Selected Only" }, {
 				desc = "All Targets: every instance in Selection > Current Selection gets a ring and the one you selected stays solid. Selected Only: just the target you picked.",
 			})
-			Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor (Recommended for Bots)" end, function()
+			Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" end, function()
 				createCycle(p, "Marker Point", "A3DSelMarkerPoint", { "Selected Point", "Part Center" }, {
 					desc = "Selected Point: the marker sits exactly where you pressed the Select Key. Part Center: the marker sits in the middle of the part.",
 				})
@@ -27947,7 +28003,7 @@ do
 	register(function()
 		local category = Categories["Aim"]
 		if not category then return end
-		local visible = Config.A3DTargetSource == "Select With Cursor (Recommended for Bots)"
+		local visible = Config.A3DTargetSource == "Select With Cursor"
 		local tabButton = category.tabButtons["3D Selection"]
 		if tabButton then
 			tabButton:SetAttribute("CondHidden", not visible)
@@ -29395,6 +29451,7 @@ do
 			local v = decode(encoded)
 			if k == "A3DMode" and (v == "Click" or v == "Flick") then v = "Toggle" end
 			if k == "AimMode" and v == "Click" then v = "Toggle" end
+			if k == "A3DTargetSource" and v == "Select With Cursor (Recommended for Bots)" then v = "Select With Cursor" end
 			if Theme.skipProfileKey(k, type(profile.game) == "table" and profile.game.gameId ~= nil) then
 			elseif compatible(k, v) then pending[k] = v else table.insert(skipped, tostring(k)) end
 		end
@@ -30778,6 +30835,41 @@ do
 	end
 	Theme.resizeEnd = function()
 		if not hover then light(nil) end
+		if Theme.ghost then Theme.ghost.Visible = false end
+	end
+	Theme.resizeGhost = function(wd, w, h, sx, sy, scale)
+		local g = Theme.ghost
+		if not g or not g.Parent then
+			g = Instance.new("Frame")
+			g.Name = "ResizeGhost"
+			g.BackgroundColor3 = Theme.Accent
+			g.BackgroundTransparency = 0.93
+			g.BorderSizePixel = 0
+			g.Active = false
+			g.ZIndex = 200
+			g.Parent = Screen
+			Instance.new("UICorner", g).CornerRadius = Theme.Round
+			local st = Theme.border(g, Theme.Accent)
+			st.Transparency = 0.2
+			local label = Instance.new("TextLabel")
+			label.Name = "Dims"
+			label.AnchorPoint = Vector2.new(0.5, 0.5)
+			label.Position = UDim2.fromScale(0.5, 0.5)
+			label.Size = UDim2.fromOffset(120, 20)
+			label.BackgroundTransparency = 1
+			Theme.label(label, 15, Theme.Text)
+			label.ZIndex = 201
+			label.Parent = g
+			Theme.ghost = g
+		end
+		if not wd.origin then
+			wd.origin = Window.AbsolutePosition - Screen.AbsolutePosition
+		end
+		g.BackgroundColor3 = Theme.Accent
+		g.Position = UDim2.fromOffset(wd.origin.X + sx * scale, wd.origin.Y + sy * scale)
+		g.Size = UDim2.fromOffset(w * scale, h * scale)
+		g.Dims.Text = w .. " x " .. h
+		g.Visible = true
 	end
 end
 
@@ -30974,20 +31066,13 @@ bind(UserInputService.InputChanged, function(input)
 				wd.apply = function()
 					local g = wd.goal
 					wd.goal = nil
-					wd.at = os.clock()
 					if not g or g[1] == Window.Size and g[2] == Window.Position then return end
 					FULL_SIZE = g[1]
 					Window.Size = g[1]
 					Window.Position = g[2]
 				end
 			end
-			if not wd.timer then
-				wd.timer = true
-				task.delay(math.max(0, 0.05 - (os.clock() - (wd.at or 0))), function()
-					wd.timer = nil
-					if WinDrag == wd then wd.apply() end
-				end)
-			end
+			Theme.resizeGhost(wd, w, h, (rx < 0 and (w0 - w) or 0), (ry < 0 and (h0 - h) or 0), scale)
 		else
 			Window.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
 		end
