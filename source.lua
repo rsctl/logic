@@ -12074,7 +12074,7 @@ Theme.help = {
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
 	AvatarAnimations = "Uses the loaded avatar's movement pack (idle, walk, run, jump, fall, climb, swim). On your character it is set in your own Animate script, the way Roblox applies animation packs, so other players see it too. If the game does not allow animation packs, the loaded animations are played over your movement. Tool and emote animations are never replaced. Shared with Larp Tool.",
-	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Each part keeps its own shape and joints, follows your real joints every frame, and tools or game equipment attached to your body are moved onto the loaded body on your screen. Turn off to use the loaded user's own scales.",
+	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Each part keeps its own shape and joints and follows your real joints every frame; while you hold a tool the loaded hand is placed on your real grip so the tool stays in its hand, and tools are never modified. Turn off to use the loaded user's own scales.",
 	PlayerAliasKeepProportions = "On: the loaded avatar is rebuilt with the body scales of the player you replace, the way Roblox scales avatars, with no stretching. Off: it keeps the scales of the user you loaded.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
@@ -18810,7 +18810,24 @@ function WorldState.avatarChainRig(copy, char, hum, copyHum, copyRoot, root)
 		weld.Parent = part
 		local r, v = real[name], vis[name]
 		pcall(function() v.Transform = r.Transform end)
-		chain[#chain + 1] = { real = r, vis = v, c0 = r.C0, c1 = r.C1 }
+		local entry = { real = r, vis = v, c0 = r.C0, c1 = r.C1 }
+		if name == "RightHand" or name == "LeftHand" then
+			local side = name == "RightHand" and "Right" or "Left"
+			local ga = target:FindFirstChild(side .. "GripAttachment")
+			local gb = part:FindFirstChild(side .. "GripAttachment")
+			local grip = Instance.new("Weld")
+			grip.Name = "LogicSkinGrip"
+			grip.Part0, grip.Part1 = target, part
+			if ga and gb and ga:IsA("Attachment") and gb:IsA("Attachment") then
+				grip.C0, grip.C1 = ga.CFrame, gb.CFrame
+			else
+				grip.C0, grip.C1 = c0, c1
+			end
+			grip.Enabled = false
+			grip.Parent = part
+			entry.grip, entry.hand, entry.gripName = grip, target, side .. "Grip"
+		end
+		chain[#chain + 1] = entry
 		links[#links + 1] = { part = part, target = target, weld = weld }
 	end
 	return { chain = chain, links = links, rootWeld = rootWeld }
@@ -18833,10 +18850,24 @@ function WorldState.avatarSync()
 			local loose = WorldState.avatarChainLoose(rig)
 			if rig.loose ~= loose then
 				rig.loose = loose
-				for _, j in ipairs(rig.chain) do j.vis.Enabled = not loose end
+				for _, j in ipairs(rig.chain) do
+					j.vis.Enabled = not loose
+					if j.grip then j.grip.Enabled, j.held = false, nil end
+				end
 				for _, l in ipairs(rig.links) do l.weld.Enabled = loose end
 			end
 			if not loose then
+				for _, j in ipairs(rig.chain) do
+					if j.grip then
+						local tool = j.hand:FindFirstChild(j.gripName)
+						local held = tool ~= nil and tool:IsA("JointInstance") and tool.Part1 ~= nil
+						if held ~= j.held then
+							j.held = held
+							j.vis.Enabled = not held
+							j.grip.Enabled = held
+						end
+					end
+				end
 				for _, j in ipairs(rig.chain) do
 					local r = j.real
 					local t = r.Transform
@@ -19025,16 +19056,6 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	end
 	for _, target in ipairs(char:GetChildren()) do hide(target) end
 	for _, h in ipairs(rec.hidden) do rig.skip[h[1]] = true end
-	if rig.chain then
-		for _, d in ipairs(char:GetDescendants()) do pcall(WorldState.avatarRetarget, rec, rig, d) end
-		WorldState.avatarListen(rec, char.DescendantAdded, function(d)
-			if d:IsA("JointInstance") or d:IsA("WeldConstraint") then
-				task.defer(function()
-					if rec.rig == rig then pcall(WorldState.avatarRetarget, rec, rig, d) end
-				end)
-			end
-		end)
-	end
 	for real, list in pairs(mirrors) do
 		local now = real.Transparency
 		if now ~= 1 and now > 0 then
