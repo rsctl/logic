@@ -9662,7 +9662,7 @@ function A3DGroup.rtt(now)
 		if N.dp.value and not N.dp.missing then
 			raw, source = N.dp.value, N.dp.frozen and "Data Ping, unchanged" or "Data Ping"
 		elseif ping > 0 then
-			raw, source = ping * 2, N.np.frozen and "2x network ping (estimate, unchanged)" or "2x network ping (estimate)"
+			raw, source = ping + 0.015, N.np.frozen and "network ping (estimate, unchanged)" or "network ping (estimate)"
 		elseif G.rttValue then
 			raw, source = G.rttValue, "last value (no fresh source)"
 		else
@@ -9672,7 +9672,7 @@ function A3DGroup.rtt(now)
 		N.source = source
 		G.rttValue = G.rttValue and (G.rttValue + (raw - G.rttValue) * 0.5) or raw
 	end
-	return G.rttValue or ping * 2
+	return G.rttValue or ping
 end
 
 function A3DGroup.netText(now)
@@ -10546,8 +10546,8 @@ function A3DGroup.weaponClick()
 		moving = vel and Vector3.new(vel.X, 0, vel.Z).Magnitude >= 2 or false,
 		lead = (G.ppInfo.time and now - G.ppInfo.time < 0.25) and G.ppInfo.lead or 0,
 		distance = part and (part.Position - camera.CFrame.Position).Magnitude or 0,
-		win = 0.7 + math.min(G.rttValue or (G.pingValue or 0) * 2, 0.9),
-		rtt = G.rttValue or (G.pingValue or 0) * 2,
+		win = 0.7 + math.min(G.rttValue or (G.pingValue or 0), 0.9),
+		rtt = G.rttValue or (G.pingValue or 0),
 	}
 	if s.hum and G.wlHp[s.hum] == nil then G.wlHp[s.hum] = s.hum.Health end
 	if #G.wlShots >= 24 then table.remove(G.wlShots, 1) end
@@ -11294,7 +11294,7 @@ function Flick3DState.viewWatch(camera)
 	Flick3DState.lockRem[1], Flick3DState.lockRem[2] = 0, 0
 	Flick3DState.freeRem[1], Flick3DState.freeRem[2] = 0, 0
 	Flick3DState.lockSent, Flick3DState.freeSent, Flick3DState.lockLook, Flick3DState.lastAim = nil, nil, nil, nil
-	Flick3DState.anomaly("view", "view changed", what, 0.05)
+	Flick3DState.anomaly("view", "view changed", what)
 end
 
 function Flick3DState.lockedCounts(camera, sx, sy)
