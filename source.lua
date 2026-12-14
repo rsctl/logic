@@ -24409,10 +24409,12 @@ do
 		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 3), UDim.new(0, 6)
 		pad.Parent = list
 		local empty = Instance.new("TextLabel")
-		empty.Size = UDim2.new(1, 0, 0, 22)
+		empty.Size = UDim2.new(1, -8, 0, 0)
+		empty.AutomaticSize = Enum.AutomaticSize.Y
+		empty.TextWrapped = true
 		empty.BackgroundTransparency = 1
 		empty.TextXAlignment = Enum.TextXAlignment.Left
-		empty.Text = "  Right-click here to add a fake player."
+		empty.Text = "Right-click here to add a fake player."
 		Theme.label(empty, 14, Theme.Sub)
 		empty.LayoutOrder = 0
 		empty.Parent = list
@@ -25555,10 +25557,11 @@ function WorldState.waypointPanel(page)
 	pad.PaddingRight = UDim.new(0, 6)
 	pad.Parent = list
 	local empty = Instance.new("TextLabel")
-	empty.Size = UDim2.new(1, 0, 0, 20)
+	empty.Size = UDim2.new(1, -8, 0, 0)
 	empty.BackgroundTransparency = 1
 	empty.Text = "No saved waypoints. Right-click to save your position."
-	empty.TextTruncate = Enum.TextTruncate.AtEnd
+	empty.TextWrapped = true
+	empty.AutomaticSize = Enum.AutomaticSize.Y
 	Theme.label(empty, 14, Theme.Sub)
 	empty.LayoutOrder = 0
 	empty.Parent = list
@@ -26012,10 +26015,11 @@ function WorldState.savedPanel(page)
 	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 3), UDim.new(0, 6)
 	pad.Parent = view
 	local empty = Instance.new("TextLabel")
-	empty.Size = UDim2.new(1, 0, 0, 20)
+	empty.Size = UDim2.new(1, -8, 0, 0)
 	empty.BackgroundTransparency = 1
 	empty.Text = "No saved avatars. Right-click to save the current one."
-	empty.TextTruncate = Enum.TextTruncate.AtEnd
+	empty.TextWrapped = true
+	empty.AutomaticSize = Enum.AutomaticSize.Y
 	Theme.label(empty, 14, Theme.Sub)
 	empty.LayoutOrder = 0
 	empty.Parent = view
@@ -29140,7 +29144,7 @@ do
 		pad.PaddingTop = UDim.new(0, 3); pad.PaddingBottom = UDim.new(0, 3)
 		pad.PaddingLeft = UDim.new(0, 3); pad.PaddingRight = UDim.new(0, 6); pad.Parent = list
 		local empty = Instance.new("TextLabel")
-		empty.Size = UDim2.new(1, 0, 0, 20); empty.BackgroundTransparency = 1
+		empty.Size = UDim2.new(1, -8, 0, 0); empty.AutomaticSize = Enum.AutomaticSize.Y; empty.TextWrapped = true; empty.BackgroundTransparency = 1
 		empty.Text = "No saved configs. Right-click to create one."; Theme.label(empty, 14, Theme.Sub)
 		empty.LayoutOrder = 0; empty.Parent = list
 		local marqueeBox = Instance.new("Frame")
@@ -30923,4 +30927,29 @@ end)
 end
 
 xpcall(buildUI, function() end)
+
+function Theme.fitText(l)
+	if not (l:IsA("TextLabel") or l:IsA("TextButton")) or l.TextScaled then return end
+	if l.AutomaticSize ~= Enum.AutomaticSize.None or l:FindFirstChildOfClass("UITextSizeConstraint") then return end
+	local size = l.Size
+	if size.Y.Scale == 0 and size.Y.Offset <= 0 then return end
+	local family = ""
+	pcall(function() family = l.FontFace.Family end)
+	if family:find("BuilderIcons", 1, true) then return end
+	local c = Instance.new("UITextSizeConstraint")
+	c.Name = "LogicFit"
+	c.MaxTextSize = math.max(1, math.floor(l.TextSize + 0.5))
+	c.MinTextSize = math.min(8, c.MaxTextSize)
+	c.Parent = l
+	l.TextScaled = true
+	l:GetPropertyChangedSignal("TextSize"):Connect(function()
+		c.MaxTextSize = math.max(1, math.floor(l.TextSize + 0.5))
+		c.MinTextSize = math.min(8, c.MaxTextSize)
+	end)
+end
+
+for _, d in ipairs(Screen:GetDescendants()) do pcall(Theme.fitText, d) end
+Screen.DescendantAdded:Connect(function(d)
+	if d:IsA("TextLabel") or d:IsA("TextButton") then task.defer(function() if d.Parent then pcall(Theme.fitText, d) end end) end
+end)
 if not pcall(Theme.bootFinish) then pcall(Theme.windowToggle, true) end
