@@ -10878,6 +10878,27 @@ function Flick3DState.reached(camera, part, x, y, finishReached)
 end
 
 Flick3DState.lockRem = { 0, 0 }
+Flick3DState.gainLog = {}
+
+function Flick3DState.gainSample(key, value, current)
+	if value < 0.4 or value > 2.5 then return current end
+	local log = Flick3DState.gainLog[key]
+	if not log then
+		log = {}
+		Flick3DState.gainLog[key] = log
+	end
+	log[#log + 1] = value
+	if #log > 9 then table.remove(log, 1) end
+	if #log < 5 then return current end
+	local sorted = table.clone(log)
+	table.sort(sorted)
+	local n = #sorted
+	local med = sorted[math.ceil(n / 2)]
+	local spread = (sorted[math.ceil(n * 0.75)] - sorted[math.max(1, math.floor(n * 0.25))]) / med
+	if spread > 0.25 then return current + (1 - current) * 0.1 end
+	return math.clamp(current + (med - current) * 0.5, 0.5, 2)
+end
+
 Flick3DState.freeRem = { 0, 0 }
 Flick3DState.freeGain = { 1, 1, 1 }
 
@@ -10897,12 +10918,10 @@ function Flick3DState.freeCounts(sx, sy)
 			local camera = workspace.CurrentCamera
 			local vs = camera and camera.ViewportSize
 			local edge = not vs or mouse.X <= 1 or mouse.Y <= 1 or mouse.X >= vs.X - 2 or mouse.Y >= vs.Y - 2
-			if c2 >= 16 and not edge and not sent[7] and (ax ~= 0 or ay ~= 0) then
+			if c2 >= 36 and not edge and not sent[7] and (ax ~= 0 or ay ~= 0) then
 				local r = (ax * sent[1] + ay * sent[2]) / c2
-				if r > 0.25 and r < 4 then
-					local g = L.freeGain
-					g[sent[6]] = math.clamp(g[sent[6]] + (r - g[sent[6]]) * 0.5, 0.25, 4)
-				end
+				local g = L.freeGain
+				g[sent[6]] = Flick3DState.gainSample("f" .. sent[6], r, g[sent[6]])
 			end
 		end
 	end
@@ -10953,13 +10972,11 @@ function Flick3DState.lockedCounts(camera, sx, sy)
 		local dyaw = math.atan2(-look.X, -look.Z) - math.atan2(-prev.X, -prev.Z)
 		dyaw = (dyaw + math.pi) % (math.pi * 2) - math.pi
 		local dpitch = math.asin(math.clamp(look.Y, -1, 1)) - math.asin(math.clamp(prev.Y, -1, 1))
-		if math.abs(sent[1]) >= 4 then
-			local r = -dyaw / (sent[1] * sent[3])
-			if r > 0.3 and r < 3 then L.gainX = math.clamp(L.gainX + (L.gainX * r - L.gainX) * 0.5, 0.2, 5) end
+		if math.abs(sent[1]) >= 6 then
+			L.gainX = Flick3DState.gainSample("lx", L.gainX * (-dyaw / (sent[1] * sent[3])), L.gainX)
 		end
-		if math.abs(sent[2]) >= 4 then
-			local r = -dpitch / (sent[2] * sent[4])
-			if r > 0.3 and r < 3 then L.gainY = math.clamp(L.gainY + (L.gainY * r - L.gainY) * 0.5, 0.2, 5) end
+		if math.abs(sent[2]) >= 6 then
+			L.gainY = Flick3DState.gainSample("ly", L.gainY * (-dpitch / (sent[2] * sent[4])), L.gainY)
 		end
 	end
 	local view = camera.ViewportSize
