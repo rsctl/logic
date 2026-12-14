@@ -11868,8 +11868,8 @@ Theme.help = {
 	AvatarKorbloxSide = "Pick the leg that the Korblox preset replaces.",
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
-	AvatarAnimations = "Use the replacement R15 movement pack on the visual copy. Game animations, death and ragdoll take priority. Shared with Larp Tool.",
-	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Turn off to use the loaded user's own scales.",
+	AvatarAnimations = "Uses the loaded avatar's movement pack (idle, walk, run, jump, fall, climb, swim). On your character it is set in your own Animate script, the way Roblox applies animation packs, so other players see it too. Custom animations made by the game, tools and emotes are never replaced. Shared with Larp Tool.",
+	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Keep it on so tools and game equipment line up with the loaded body. Turn off to use the loaded user's own scales.",
 	PlayerAliasKeepProportions = "On: the loaded avatar is rebuilt with the body scales of the player you replace, the way Roblox scales avatars, with no stretching. Off: it keeps the scales of the user you loaded.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
@@ -14082,6 +14082,9 @@ Visuals2D.overlay.IgnoreGuiInset = true
 Visuals2D.overlay.DisplayOrder = 80
 Visuals2D.overlay.ZIndexBehavior = Enum.ZIndexBehavior.Global
 Visuals2D.overlay.Parent = Gui
+bind(GuiService.MenuOpened, function() Visuals2D.overlay.Enabled = false end)
+bind(GuiService.MenuClosed, function() Visuals2D.overlay.Enabled = true end)
+pcall(function() Visuals2D.overlay.Enabled = not GuiService.MenuIsOpen end)
 
 Visuals2D.root = Instance.new("Frame")
 Visuals2D.root.Name = "OverlayRoot"
@@ -18147,6 +18150,7 @@ end
 
 function WorldState.avatarUnhide(rec)
 	if rec.shadow then pcall(rec.shadow.stop); rec.shadow = nil end
+	if rec.animBack then WorldState.avatarAnimRestore(rec) end
 	rec.rig = nil
 	WorldState.avatarDisconnect(rec.conns)
 	rec.conns = {}
@@ -18263,14 +18267,18 @@ function WorldState.avatarDress(char, hum, look, rec)
 				else
 					WorldState.avatarFitPart(part, target)
 				end
-				part.Anchored = true
+				WorldState.avatarSkinPart(part)
 				part.CFrame = target.CFrame * offset
 				part.CastShadow = target.CastShadow
+				local weld = Instance.new("Weld")
+				weld.Name = "LogicSkinWeld"
+				weld.Part0, weld.Part1, weld.C0 = target, part, offset
+				weld.Parent = part
 				rec.follow[#rec.follow + 1] = { part = part, target = target, offset = offset }
 				part.Parent = model
-				WorldState.avatarHide(rec, target, "LocalTransparencyModifier", 1)
+				WorldState.avatarHide(rec, target, "Transparency", 1)
 				for _, d in ipairs(target:GetChildren()) do
-					if d:IsA("Decal") then WorldState.avatarHide(rec, d, "LocalTransparencyModifier", 1) end
+					if d:IsA("Decal") then WorldState.avatarHide(rec, d, "Transparency", 1) end
 				end
 			end
 		end
@@ -18287,10 +18295,11 @@ function WorldState.avatarDress(char, hum, look, rec)
 			if copy then copy.Parent = model end
 		end
 	end
+	local worn = WorldState.avatarWorn(char, hum)
 	for _, d in ipairs(char:GetChildren()) do
-		if d:IsA("Accoutrement") then
+		if d:IsA("Accoutrement") and worn[d] then
 			for _, p in ipairs(d:GetDescendants()) do
-				if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "LocalTransparencyModifier", 1) end
+				if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "Transparency", 1) end
 			end
 		end
 	end
@@ -18328,6 +18337,9 @@ function WorldState.avatarDress(char, hum, look, rec)
 		fake.EvaluateStateMachine = false
 	end)
 	fake.Parent = model
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("BasePart") then WorldState.avatarSkinPart(d) end
+	end
 	local colors = model:FindFirstChildOfClass("BodyColors")
 	if colors then WorldState.avatarPaint(model, colors) end
 	model.Parent = workspace.CurrentCamera or char
@@ -18336,10 +18348,10 @@ function WorldState.avatarDress(char, hum, look, rec)
 	WorldState.avatarListen(rec, char.ChildAdded, function(child)
 		if rec.model ~= model then return end
 		if child:IsA("Accoutrement") then
-			task.defer(function()
-				if rec.model ~= model then return end
+			task.delay(0.1, function()
+				if rec.model ~= model or not WorldState.avatarWorn(char, hum)[child] then return end
 				for _, p in ipairs(child:GetDescendants()) do
-					if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "LocalTransparencyModifier", 1) end
+					if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "Transparency", 1) end
 				end
 			end)
 		elseif child:IsA("BasePart") and WorldState.avatarLimbs[child.Name] then
@@ -18472,9 +18484,82 @@ function WorldState.avatarAdopt(model, donor)
 	if h1 and h2 then pcall(function() h1.HipHeight = h2.HipHeight end) end
 end
 
+WorldState.avatarWeldAt = {
+	LowerTorso = "Root", UpperTorso = "Waist", Head = "Neck",
+	LeftUpperArm = "LeftShoulder", LeftLowerArm = "LeftWrist", LeftHand = "LeftWrist",
+	RightUpperArm = "RightShoulder", RightLowerArm = "RightWrist", RightHand = "RightWrist",
+	LeftUpperLeg = "LeftHip", LeftLowerLeg = "LeftAnkle", LeftFoot = "LeftAnkle",
+	RightUpperLeg = "RightHip", RightLowerLeg = "RightAnkle", RightFoot = "RightAnkle",
+}
+
+function WorldState.avatarSkinPart(part)
+	part.Anchored = false
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.Massless = true
+	pcall(function() part.RootPriority = -127 end)
+	pcall(function() part.EnableFluidForces = false end)
+end
+
+function WorldState.avatarWorn(char, hum)
+	local worn, found = {}, false
+	local desc = hum and hum:FindFirstChildOfClass("HumanoidDescription")
+	for _, d in ipairs(desc and desc:GetChildren() or {}) do
+		if d:IsA("AccessoryDescription") then
+			local ok, inst = pcall(function() return d.Instance end)
+			if ok and typeof(inst) == "Instance" then
+				worn[inst] = true
+				found = true
+			end
+		end
+	end
+	if found then return worn end
+	for _, acc in ipairs(char:GetChildren()) do
+		if acc:IsA("Accoutrement") then
+			local ok, kind = pcall(function() return acc.AccessoryType end)
+			if acc.ClassName == "Hat" or (ok and kind ~= Enum.AccessoryType.Unknown) then worn[acc] = true end
+		end
+	end
+	return worn
+end
+
+function WorldState.avatarWeldRig(copy, char)
+	for name in pairs(WorldState.avatarWeldAt) do
+		local part, target = copy:FindFirstChild(name), char:FindFirstChild(name)
+		if not (part and target and part:IsA("BasePart") and target:IsA("BasePart")) then return nil end
+	end
+	for _, j in ipairs(copy:GetDescendants()) do
+		if not j:FindFirstAncestorWhichIsA("Accoutrement") and (j:IsA("JointInstance") or j:IsA("Constraint") or j:IsA("WeldConstraint")) then
+			j:Destroy()
+		end
+	end
+	local links = {}
+	for name, joint in pairs(WorldState.avatarWeldAt) do
+		local part, target = copy:FindFirstChild(name), char:FindFirstChild(name)
+		local a = target:FindFirstChild(joint .. "RigAttachment")
+		local b = part:FindFirstChild(joint .. "RigAttachment")
+		local c0, c1 = CFrame.new(), CFrame.new()
+		if a and b and a:IsA("Attachment") and b:IsA("Attachment") then c0, c1 = a.CFrame, b.CFrame end
+		WorldState.avatarSkinPart(part)
+		part.CFrame = target.CFrame * c0 * c1:Inverse()
+		local weld = Instance.new("Weld")
+		weld.Name = "LogicSkinWeld"
+		weld.Part0, weld.Part1 = target, part
+		weld.C0, weld.C1 = c0, c1
+		weld.Parent = part
+		links[#links + 1] = { part = part, target = target, weld = weld }
+	end
+	return links
+end
+
 function WorldState.avatarDressRig(char, hum, source, look, rec)
 	local root = char:FindFirstChild("HumanoidRootPart")
 	if not (root and root:IsA("BasePart")) then return false end
+	for name in pairs(WorldState.avatarWeldAt) do
+		local target = char:FindFirstChild(name)
+		if not (target and target:IsA("BasePart")) then return false end
+	end
 	local copy = WorldState.avatarKeep(source)
 	local copyRoot = copy and copy:FindFirstChild("HumanoidRootPart")
 	local copyHum = copy and copy:FindFirstChildOfClass("Humanoid")
@@ -18503,21 +18588,19 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	copyHum.BreakJointsOnDeath = false
 	copyHum.AutomaticScalingEnabled = false
 	if donor then WorldState.avatarAdopt(copy, donor) end
-	local fit = false
-	local links = WorldState.avatarLayout(copy, char, fit)
+	local links = WorldState.avatarWeldRig(copy, char)
 	if not links then
 		rec.model = nil
 		copy:Destroy()
 		return false
 	end
-	copy.PrimaryPart = copyRoot
 	copyRoot.Transparency = 1
 	copyRoot.Anchored = true
-	local floor = copyHum.HipHeight + copyRoot.Size.Y * 0.5 - hum.HipHeight - root.Size.Y * 0.5
-	local rig = { root = root, copy = copyRoot, hum = hum, body = copyHum, links = links,
-		fit = fit, lift = CFrame.new(0, fit and 0 or floor, 0) }
+	copyRoot.CFrame = root.CFrame
+	local rig = { root = root, copy = copyRoot, hum = hum, body = copyHum, links = links, welded = true, extras = {} }
 	rec.rig = rig
-	WorldState.avatarPose(rig, false, WorldState.avatarPhysical(rig))
+	local twin = {}
+	for _, link in ipairs(links) do twin[link.part] = link.target end
 	for _, acc in ipairs(copy:GetChildren()) do
 		if acc:IsA("Accoutrement") then
 			local handle = acc:FindFirstChild("Handle")
@@ -18527,34 +18610,85 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 						or (j.Part0 and not j.Part0:IsDescendantOf(acc)) or (j.Part1 and not j.Part1:IsDescendantOf(acc))) then j:Destroy() end
 				end
 				WorldState.avatarAttach(copy, acc)
+				local weld = handle:FindFirstChild("AccessoryWeld")
+				local ref = weld and (twin[weld.Part1] or twin[weld.Part0]) or char:FindFirstChild("Head")
+				for _, d in ipairs(acc:GetDescendants()) do
+					if d:IsA("BasePart") then
+						WorldState.avatarSkinPart(d)
+						rig.extras[#rig.extras + 1] = { inst = d, ref = ref, base = d.Transparency }
+					elseif d:IsA("Decal") then
+						rig.extras[#rig.extras + 1] = { inst = d, ref = ref, base = d.Transparency }
+					end
+				end
 			end
+		end
+	end
+	for _, link in ipairs(links) do
+		for _, d in ipairs(link.part:GetChildren()) do
+			if d:IsA("Decal") then rig.extras[#rig.extras + 1] = { inst = d, ref = link.target, base = d.Transparency } end
 		end
 	end
 	local colors = copy:FindFirstChildOfClass("BodyColors")
 	if colors then WorldState.avatarPaint(copy, colors) end
 	copy.Parent = workspace.CurrentCamera or char
+	local mirrors = {}
+	for _, link in ipairs(links) do mirrors[link.target] = { { link.part, link.part.Transparency } } end
+	for _, e in ipairs(rig.extras) do
+		if e.ref then
+			mirrors[e.ref] = mirrors[e.ref] or {}
+			table.insert(mirrors[e.ref], { e.inst, e.base })
+		end
+	end
+	local function watch(inst)
+		local entry = rec.hidden[#rec.hidden]
+		if not (entry and entry[1] == inst) then return end
+		WorldState.avatarListen(rec, inst:GetPropertyChangedSignal("Transparency"), function()
+			if rec.rig ~= rig then return end
+			local now = inst.Transparency
+			if now == 1 then return end
+			entry[3] = now
+			if A3DGroup.masked then A3DGroup.masked[inst] = now end
+			inst.Transparency = 1
+			for _, pair in ipairs(mirrors[inst] or {}) do pair[1].Transparency = math.max(pair[2], now) end
+		end)
+	end
+	local worn = WorldState.avatarWorn(char, hum)
 	local function hide(target)
 		if WorldState.avatarIsBody(target) then
-			WorldState.avatarHide(rec, target, "LocalTransparencyModifier", 1)
+			WorldState.avatarHide(rec, target, "Transparency", 1)
+			watch(target)
 			for _, d in ipairs(target:GetChildren()) do
-				if d:IsA("Decal") then WorldState.avatarHide(rec, d, "LocalTransparencyModifier", 1) end
+				if d:IsA("Decal") then
+					WorldState.avatarHide(rec, d, "Transparency", 1)
+					watch(d)
+				end
 			end
-		elseif target:IsA("Accoutrement") then
+		elseif target:IsA("Accoutrement") and worn[target] then
 			for _, p in ipairs(target:GetDescendants()) do
-				if p:IsA("BasePart") or p:IsA("Decal") then WorldState.avatarHide(rec, p, "LocalTransparencyModifier", 1) end
+				if p:IsA("BasePart") or p:IsA("Decal") then
+					WorldState.avatarHide(rec, p, "Transparency", 1)
+					watch(p)
+				end
 			end
 		end
 	end
 	for _, target in ipairs(char:GetChildren()) do hide(target) end
+	for real, list in pairs(mirrors) do
+		local now = real.Transparency
+		if now ~= 1 and now > 0 then
+			for _, pair in ipairs(list) do pair[1].Transparency = math.max(pair[2], now) end
+		end
+	end
 	WorldState.avatarWatchSize(char, hum, look, rec, copy)
-	WorldState.avatarFirstPerson(char, rec, copy)
-	WorldState.avatarListen(rec, char.DescendantAdded, function(item)
-		if item:IsA("Motor6D") or item.ClassName == "AnimationConstraint" then rig.refresh = true end
-	end)
 	WorldState.avatarListen(rec, char.ChildAdded, function(child)
 		if rec.model ~= copy then return end
 		if child:IsA("Accoutrement") then
-			task.defer(function() if rec.model == copy and child.Parent == char then hide(child) end end)
+			task.delay(0.1, function()
+				if rec.model == copy and child.Parent == char then
+					worn = WorldState.avatarWorn(char, hum)
+					hide(child)
+				end
+			end)
 		elseif WorldState.avatarIsBody(child) or child.Name == "HumanoidRootPart" then
 			task.defer(function()
 				if rec.model == copy and char.Parent and hum.Health > 0 then WorldState.avatarRedress(char, look) end
@@ -18564,6 +18698,23 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	return true
 end
 
+function WorldState.avatarMirror(rec, rig)
+	for _, link in ipairs(rig.links) do
+		local t = link.target
+		if t.Parent then
+			local ltm = t.LocalTransparencyModifier
+			if link.part.LocalTransparencyModifier ~= ltm then link.part.LocalTransparencyModifier = ltm end
+		elseif link.part.LocalTransparencyModifier ~= 1 then
+			link.part.LocalTransparencyModifier = 1
+		end
+	end
+	for _, e in ipairs(rig.extras) do
+		local ref = e.ref
+		local ltm = ref and ref.Parent and ref.LocalTransparencyModifier or 0
+		if e.inst.LocalTransparencyModifier ~= ltm then e.inst.LocalTransparencyModifier = ltm end
+	end
+end
+
 function WorldState.avatarPhysical(rig)
 	local h = rig.hum
 	if h.Health <= 0 or h.PlatformStand or not rig.root.Parent then return true end
@@ -18571,6 +18722,7 @@ function WorldState.avatarPhysical(rig)
 	if state ~= Enum.HumanoidStateType.Running and state ~= Enum.HumanoidStateType.RunningNoPhysics
 		and state ~= Enum.HumanoidStateType.Jumping and state ~= Enum.HumanoidStateType.Freefall
 		and state ~= Enum.HumanoidStateType.Swimming and state ~= Enum.HumanoidStateType.Climbing then return true end
+	if rig.welded then return false end
 	for _, link in ipairs(rig.links) do
 		local ref = link.source
 		if not link.target.Parent or not ref then return true end
@@ -18664,17 +18816,22 @@ function WorldState.avatarFrame(char, rec)
 		return
 	end
 	if workspace.CurrentCamera and model.Parent ~= workspace.CurrentCamera then model.Parent = workspace.CurrentCamera end
-	WorldState.avatarFirstPerson(char, rec, model)
-	if rec.follow then
-		for _, item in ipairs(rec.follow) do
-			if item.target.Parent then
-				item.part.CFrame = item.target.CFrame * item.offset
-			else
-				item.part.LocalTransparencyModifier = 1
-			end
+	if rig and rig.welded then
+		WorldState.avatarMirror(rec, rig)
+		if rec.shadow then
+			local ok = pcall(rec.shadow.step, WorldState.avatarPhysical(rig))
+			if not ok then WorldState.avatarShadowStop(char) end
 		end
 		return
 	end
+	if rec.follow then
+		for _, item in ipairs(rec.follow) do
+			local ltm = item.target.Parent and item.target.LocalTransparencyModifier or 1
+			if item.part.LocalTransparencyModifier ~= ltm then item.part.LocalTransparencyModifier = ltm end
+		end
+		return
+	end
+	WorldState.avatarFirstPerson(char, rec, model)
 	if not rig then return end
 	if rig.refresh then
 		rig.refresh = nil
@@ -18912,6 +19069,7 @@ function WorldState.avatarAnimate(char, look, rec)
 	local desc = (look == A.look and A.desc) or (A.descOf and A.descOf[look])
 	local set = WorldState.avatarAnimSet(look, desc)
 	if A.applied[char] ~= rec or rec.model ~= model or not char.Parent or Config.AvatarAnimations == false then return end
+	if char == LocalPlayer.Character and WorldState.avatarAnimOverride(char, rec.hum, set, rec) then return end
 	WorldState.avatarShadow(char, rec, set)
 end
 
@@ -18934,30 +19092,102 @@ function WorldState.avatarShadowStop(char)
 	end
 end
 
+WorldState.avatarPackField = {
+	idle = "IdleAnimation", walk = "WalkAnimation", run = "RunAnimation", jump = "JumpAnimation",
+	fall = "FallAnimation", climb = "ClimbAnimation", swim = "SwimAnimation", swimidle = "SwimAnimation",
+}
+
+function WorldState.avatarKnownAnim(id)
+	if WorldState.avatarStockSlots[id] then return true end
+	if not WorldState.avatarPackIds then
+		local all = {}
+		for _, ids in pairs(WorldState.avatarPacks) do
+			for _, n in ipairs(ids) do all[n] = true end
+		end
+		WorldState.avatarPackIds = all
+	end
+	return WorldState.avatarPackIds[id] == true
+end
+
+function WorldState.avatarOwnPack(hum, slot)
+	local desc = hum and hum:FindFirstChildOfClass("HumanoidDescription")
+	local field = WorldState.avatarPackField[slot]
+	local ok, value = pcall(function() return desc and field and desc[field] end)
+	return ok and type(value) == "number" and value ~= 0
+end
+
+function WorldState.avatarAnimOverride(char, hum, set, rec)
+	local animate = char:FindFirstChild("Animate")
+	if not animate then return false end
+	local allow = animate:GetAttribute("PerCharacterAnimationPacks") == true
+	if not allow then
+		local ok, value = pcall(function() return game:GetService("StarterPlayer").AllowCustomAnimations end)
+		allow = not ok or value ~= false
+	end
+	if not allow then return false end
+	rec.animBack = rec.animBack or {}
+	local done = false
+	for slot, list in pairs(set) do
+		local folder = animate:FindFirstChild(slot)
+		local anims = {}
+		for _, a in ipairs(folder and folder:GetChildren() or {}) do
+			if a:IsA("Animation") then anims[#anims + 1] = a end
+		end
+		if #anims > 0 and #list > 0 then
+			local avatarOwned = true
+			for _, a in ipairs(anims) do
+				local n = tostring(a.AnimationId):match("%d+")
+				if not (n and (WorldState.avatarKnownAnim(n) or WorldState.avatarOwnPack(hum, slot))) then avatarOwned = false end
+			end
+			if avatarOwned then
+				for i, a in ipairs(anims) do
+					local entry = list[math.min(i, #list)]
+					if a.AnimationId ~= entry.id then
+						table.insert(rec.animBack, { a, a.AnimationId, entry.id })
+						a.AnimationId = entry.id
+					end
+					done = true
+				end
+			end
+		end
+	end
+	return done
+end
+
+function WorldState.avatarAnimRestore(rec)
+	for i = #(rec.animBack or {}), 1, -1 do
+		local item = rec.animBack[i]
+		pcall(function()
+			if item[1].AnimationId == item[3] then item[1].AnimationId = item[2] end
+		end)
+	end
+	rec.animBack = nil
+end
+
 function WorldState.avatarShadow(char, rec, set)
 	if not (rec.rig and type(set) == "table" and next(set)) then return false end
 	WorldState.avatarShadowStop(char)
 	local rig, model = rec.rig, rec.model
-	local animator = rig.body:FindFirstChildOfClass("Animator")
-	if not animator then
-		animator = Instance.new("Animator")
-		animator.Parent = rig.body
-	end
-	local loaded, playing, wanted, shadow = {}, {}, {}, {}
+	local hum = rig.hum
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if not animator then return false end
+	local loaded, mine, playing, wanted, shadow = {}, {}, {}, {}, {}
 	local function trackFor(entry)
 		if loaded[entry.id] ~= nil then return loaded[entry.id] end
 		local anim = Instance.new("Animation")
 		anim.AnimationId = entry.id
-		anim.Parent = animator
 		local ok, track = pcall(animator.LoadAnimation, animator, anim)
-		if not ok or not track then anim:Destroy(); loaded[entry.id] = false; return end
-		loaded[entry.id] = track
+		if not ok or not track then
+			loaded[entry.id] = false
+			return
+		end
+		loaded[entry.id], mine[track] = track, true
 		return track
 	end
 	local function pause()
 		for track in pairs(playing) do
 			playing[track] = nil
-			pcall(track.Stop, track, 0)
+			pcall(track.Stop, track, 0.15)
 		end
 		return false
 	end
@@ -18967,60 +19197,44 @@ function WorldState.avatarShadow(char, rec, set)
 			if track then pcall(track.Destroy, track) end
 		end
 		table.clear(loaded)
+		table.clear(mine)
 	end
 	local map, index, mapAt = nil, nil, 0
 	function shadow.step(physical)
-		if physical or Config.AvatarAnimations == false or rec.model ~= model then return pause() end
-		local live = rig.hum:FindFirstChildOfClass("Animator")
-		if live == animator then return pause() end
+		if physical or Config.AvatarAnimations == false or rec.model ~= model or not animator.Parent then return pause() end
 		local now = clock()
 		if not map or now >= mapAt then
-			map, index = WorldState.avatarLiveSlots(rig.hum.Parent)
+			map, index = WorldState.avatarLiveSlots(char)
 			mapAt = now + 2
 		end
 		table.clear(wanted)
-		local change, seen, guess = false, false, nil
-		local tracks = {}
-		if live then
-			local ok, list = pcall(live.GetPlayingAnimationTracks, live)
-			if ok and type(list) == "table" then tracks = list end
-		end
-		for _, track in ipairs(tracks) do
-			local weight = track.WeightCurrent
-			if weight > 0.001 or track.WeightTarget > 0.001 then
-				seen = true
-				local anim = track.Animation
-				local source = anim and tostring(anim.AnimationId) or ""
-				local id = source:match("%d+")
-				local slot = id and map[id]
-				if not slot and id and track.Priority == Enum.AnimationPriority.Core then
-					if guess == nil then
-						local mix = WorldState.avatarStateMix(rig.hum, rig.root)
-						guess = mix[1] and mix[1][1] or false
-					end
-					slot = guess or nil
-				end
-				local target = source
-				local list = slot and set[slot]
-				if list then
-					local entry = list[(id and index[id]) or 1] or list[1]
-					if tostring(entry.id):match("%d+") ~= id then
-						change = true
-						target = entry.id
-					end
-				end
-				if target ~= "" then
-					local prior = wanted[target]
+		local seen, change = false, false
+		local ok, tracks = pcall(animator.GetPlayingAnimationTracks, animator)
+		for _, track in ipairs(ok and tracks or {}) do
+			if not mine[track] then
+				local weight = track.WeightCurrent
+				if weight > 0.02 or track.WeightTarget > 0.02 then
+					seen = true
+					if track.Priority ~= Enum.AnimationPriority.Core then return pause() end
+					local anim = track.Animation
+					local id = anim and tostring(anim.AnimationId):match("%d+")
+					local slot = id and map[id]
+					if not (slot and (WorldState.avatarKnownAnim(id) or WorldState.avatarOwnPack(hum, slot))) then return pause() end
+					local list = set[slot]
+					local entry = list and (list[index[id] or 1] or list[1])
+					if not entry then return pause() end
+					if tostring(entry.id):match("%d+") ~= id then change = true end
+					local prior = wanted[entry.id]
 					if prior then
 						prior.weight = math.min(1, prior.weight + weight)
 					else
-						wanted[target] = { id = target, weight = weight, source = track }
+						wanted[entry.id] = { id = entry.id, weight = weight, source = track }
 					end
 				end
 			end
 		end
 		if not seen then
-			for _, part in ipairs(WorldState.avatarStateMix(rig.hum, rig.root)) do
+			for _, part in ipairs(WorldState.avatarStateMix(hum, rig.root)) do
 				local list = set[part[1]]
 				if list and list[1] then
 					wanted[list[1].id] = { id = list[1].id, weight = part[2], speed = part[3], looped = part[1] ~= "jump" }
@@ -19042,28 +19256,28 @@ function WorldState.avatarShadow(char, rec, set)
 		if not ready then return pause() end
 		for track, id in pairs(playing) do
 			if not wanted[id] then
-				pcall(track.Stop, track, 0.1)
+				pcall(track.Stop, track, 0.15)
 				playing[track] = nil
 			end
 		end
 		for id, entry in pairs(wanted) do
 			local track, from = entry.track, entry.source
 			local speed = from and from.Speed or entry.speed or 1
+			local weight = math.max(entry.weight, 0.001)
 			if not playing[track] or not track.IsPlaying then
 				if from then track.Looped = from.Looped else track.Looped = entry.looped ~= false end
-				pcall(function() track.Priority = from and from.Priority or Enum.AnimationPriority.Core end)
-				track:Play(0.1, math.max(entry.weight, 0.001), speed)
+				pcall(function() track.Priority = Enum.AnimationPriority.Idle end)
+				track:Play(0.1, weight, speed)
 				playing[track] = id
 				if from and from.Length > 0 then track.TimePosition = math.clamp(from.TimePosition / from.Length, 0, 0.999) * track.Length end
 			else
-				if math.abs(track.WeightTarget - entry.weight) > 0.005 then track:AdjustWeight(math.max(entry.weight, 0.001), 0.1) end
+				if math.abs(track.WeightTarget - weight) > 0.005 then track:AdjustWeight(weight, 0.1) end
 				if math.abs(track.Speed - speed) > 0.01 then track:AdjustSpeed(speed) end
 			end
 		end
 		return true
 	end
 	rec.shadow = shadow
-	rig.still = 0
 	return true
 end
 
@@ -22215,6 +22429,10 @@ do
 		text = tostring(text or ""):gsub("[%c]", " "):match("^%s*(.-)%s*$")
 		if text == "" then return end
 		fake.lastSay = text
+		if fake.blocked then
+			Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " is blocked, so the message is hidden.")
+			return
+		end
 		local shown = Alias.fakeShown(fake)
 		local color, hex = Alias.nameColor(fake.name)
 		local head = fake.model and fake.model:FindFirstChild("Head")
@@ -22244,7 +22462,194 @@ do
 		pcall(service.InspectPlayerFromUserId, service, fake.thumbId or fake.userId)
 	end
 
-	function Alias.fakeTexts(clone, fake, source)
+	function Alias.fakeFont(weight)
+		local ok, face = pcall(function()
+			return Font.new("rbxasset://fonts/families/BuilderSans.json", weight or Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+		end)
+		return ok and face or nil
+	end
+
+	function Alias.fakeGlyph(parent, glyph, size, position)
+		local icon = Instance.new("TextLabel")
+		icon.Name = "Glyph"
+		icon.BackgroundTransparency = 1
+		icon.Size = UDim2.fromOffset(size, size)
+		icon.Position = position
+		icon.TextColor3 = Color3.new(1, 1, 1)
+		icon.TextScaled = true
+		icon.Text = glyph
+		local ok, face = pcall(function() return Font.new(Alias.badgeFont, Enum.FontWeight.Regular, Enum.FontStyle.Normal) end)
+		if ok and face then icon.FontFace = face else icon.Text = "" end
+		icon.Parent = parent
+		return icon
+	end
+
+	function Alias.fakeDropClose()
+		local drop = Alias.fakeDropFrame
+		Alias.fakeDropFrame = nil
+		if drop then pcall(function() drop:Destroy() end) end
+	end
+
+	function Alias.fakeFriend(fake)
+		fake.friend = not fake.friend or nil
+		Alias.fakeFriendIcons(fake)
+		pcall(function()
+			game:GetService("StarterGui"):SetCore("SendNotification", {
+				Title = fake.friend and "Friend Request Sent" or "Friend Request Canceled",
+				Text = Alias.fakeShown(fake) .. " (@" .. fake.name .. ")",
+				Icon = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150",
+				Duration = 4,
+			})
+		end)
+	end
+
+	function Alias.fakeFriendIcons(fake)
+		for _, button in ipairs(fake.friendButtons or {}) do
+			for _, d in ipairs(button:GetDescendants()) do
+				if d:IsA("TextLabel") then
+					local family = ""
+					pcall(function() family = d.FontFace.Family end)
+					if family:find("BuilderIcons", 1, true) then
+						d:SetAttribute("LogicGlyph", d:GetAttribute("LogicGlyph") or d.Text)
+						d.Text = fake.friend and "person-clock" or d:GetAttribute("LogicGlyph")
+					end
+				end
+			end
+		end
+	end
+
+	function Alias.fakeBlock(fake)
+		fake.blocked = not fake.blocked or nil
+		Theme.notify("Larp Tool", (fake.blocked and "Blocked " or "Unblocked ") .. Alias.fakeShown(fake) .. ".")
+	end
+
+	function Alias.fakeReport(fake)
+		Theme.inputDialog("Report " .. Alias.fakeShown(fake) .. " (@" .. fake.name .. ")", "What happened?", function()
+			pcall(function()
+				game:GetService("StarterGui"):SetCore("SendNotification", {
+					Title = "Thanks for your report",
+					Text = "We received your report about @" .. fake.name .. ".",
+					Duration = 4,
+				})
+			end)
+		end)
+	end
+
+	function Alias.fakeDrop(fake, anchor)
+		Alias.fakeDropClose()
+		local width, headH, itemH = 300, 76, 48
+		local items = {
+			{ fake.friend and "person-clock" or "person-plus", fake.friend and "Cancel friend request" or "Friend request", function() Alias.fakeFriend(fake) end },
+			{ "magnifying-glass-plus", "Examine Avatar", function() Alias.fakeProfile(fake) end },
+			{ "circle-slash", fake.blocked and "Unblock" or "Block", function() Alias.fakeBlock(fake) end },
+			{ "flag", "Report Abuse", function() Alias.fakeReport(fake) end },
+		}
+		local shield = Instance.new("TextButton")
+		shield.Name = "LogicFakeDrop"
+		shield.Size = UDim2.fromScale(1, 1)
+		shield.BackgroundTransparency = 1
+		shield.BorderSizePixel = 0
+		shield.Text = ""
+		shield.AutoButtonColor = false
+		shield.Selectable = false
+		shield.ZIndex = 400
+		shield.Parent = Screen
+		shield.MouseButton1Click:Connect(Alias.fakeDropClose)
+		shield.MouseButton2Click:Connect(Alias.fakeDropClose)
+		Alias.fakeDropFrame = shield
+		local box = Instance.new("TextButton")
+		box.Text = ""
+		box.AutoButtonColor = false
+		box.Selectable = false
+		box.Size = UDim2.fromOffset(width, headH + itemH * #items)
+		box.BackgroundColor3 = Color3.fromRGB(57, 59, 61)
+		box.BackgroundTransparency = 0.08
+		box.BorderSizePixel = 0
+		box.ZIndex = 401
+		box.ClipsDescendants = true
+		box.Parent = shield
+		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
+		local origin = Screen.AbsolutePosition
+		local view = Screen.AbsoluteSize
+		local x, y
+		if anchor and anchor.Parent then
+			local at = anchor.AbsolutePosition - origin
+			x, y = at.X - width - 6, at.Y
+			if x < 4 then x = at.X + anchor.AbsoluteSize.X + 6 end
+		else
+			local at = Theme.screenPoint()
+			x, y = at.X + 4, at.Y + 4
+		end
+		x = math.clamp(x, 4, math.max(4, view.X - width - 4))
+		y = math.clamp(y, 4, math.max(4, view.Y - box.Size.Y.Offset - 4))
+		box.Position = UDim2.fromOffset(x, y)
+		local medium, bold = Alias.fakeFont(Enum.FontWeight.Medium), Alias.fakeFont(Enum.FontWeight.Bold)
+		local thumb = Instance.new("ImageLabel")
+		thumb.Position = UDim2.fromOffset(8, 6)
+		thumb.Size = UDim2.fromOffset(64, 64)
+		thumb.BackgroundColor3 = Color3.fromRGB(80, 82, 86)
+		thumb.BorderSizePixel = 0
+		thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150"
+		thumb.ZIndex = 402
+		thumb.Parent = box
+		Instance.new("UICorner", thumb).CornerRadius = UDim.new(0, 6)
+		for i, spec in ipairs({ { Alias.fakeShown(fake), bold, 20, Color3.new(1, 1, 1), 18 }, { "@" .. fake.name, medium, 16, Color3.fromRGB(190, 190, 190), 42 } }) do
+			local label = Instance.new("TextLabel")
+			label.BackgroundTransparency = 1
+			label.Position = UDim2.fromOffset(84, spec[5])
+			label.Size = UDim2.new(1, -92, 0, 20)
+			label.TextXAlignment = Enum.TextXAlignment.Left
+			label.TextTruncate = Enum.TextTruncate.AtEnd
+			label.TextColor3 = spec[4]
+			label.TextSize = spec[3]
+			if spec[2] then label.FontFace = spec[2] else label.Font = i == 1 and Enum.Font.GothamBold or Enum.Font.Gotham end
+			label.Text = spec[1]
+			label.ZIndex = 402
+			label.Parent = box
+		end
+		for i, spec in ipairs(items) do
+			local top = headH + itemH * (i - 1)
+			local line = Instance.new("Frame")
+			line.Position = UDim2.fromOffset(0, top)
+			line.Size = UDim2.new(1, 0, 0, 1)
+			line.BackgroundColor3 = Color3.new(1, 1, 1)
+			line.BackgroundTransparency = 0.85
+			line.BorderSizePixel = 0
+			line.ZIndex = 402
+			line.Parent = box
+			local row = Instance.new("TextButton")
+			row.Position = UDim2.fromOffset(0, top + 1)
+			row.Size = UDim2.new(1, 0, 0, itemH - 1)
+			row.BackgroundColor3 = Color3.new(1, 1, 1)
+			row.BackgroundTransparency = 1
+			row.BorderSizePixel = 0
+			row.AutoButtonColor = false
+			row.Text = ""
+			row.ZIndex = 402
+			row.Parent = box
+			row.MouseEnter:Connect(function() row.BackgroundTransparency = 0.92 end)
+			row.MouseLeave:Connect(function() row.BackgroundTransparency = 1 end)
+			local icon = Alias.fakeGlyph(row, spec[1], 24, UDim2.fromOffset(14, (itemH - 25) / 2))
+			icon.ZIndex = 403
+			local label = Instance.new("TextLabel")
+			label.BackgroundTransparency = 1
+			label.Position = UDim2.fromOffset(52, 0)
+			label.Size = UDim2.new(1, -60, 1, 0)
+			label.TextXAlignment = Enum.TextXAlignment.Left
+			label.TextColor3 = Color3.new(1, 1, 1)
+			label.TextSize = 18
+			if medium then label.FontFace = medium else label.Font = Enum.Font.GothamMedium end
+			label.Text = spec[2]
+			label.ZIndex = 403
+			label.Parent = row
+			row.MouseButton1Click:Connect(function()
+				Alias.fakeDropClose()
+				pcall(spec[3])
+			end)
+		end
+	end
+
+	function Alias.fakeTexts(clone, fake, source, area)
 		source = source or LocalPlayer
 		local session = Alias.sessions["p" .. source.UserId]
 		local shown = session and session.display
@@ -22259,7 +22664,7 @@ do
 				local family = ""
 				pcall(function() family = d.FontFace.Family end)
 				if family:find("BuilderIcons", 1, true) then
-					d.TextTransparency = 1
+					if area ~= "menu" then d.TextTransparency = 1 end
 				elseif name == "PlayerName" or name == "DisplayNameLabel" or text == source.DisplayName or (shown and text == shown) then
 					d.Text = display
 				elseif name == "NameLabel" or text == "@" .. source.Name then
@@ -22382,7 +22787,20 @@ do
 		end
 	end
 
-	function Alias.fakeClick(clone, fake)
+	function Alias.fakeClick(clone, fake, area)
+		fake.friendButtons = fake.friendButtons or {}
+		local list = clone:GetDescendants()
+		table.insert(list, clone)
+		for _, d in ipairs(list) do
+			if d:IsA("GuiButton") and d.Name ~= "LocalFakeClick" then
+				if area == "menu" and d ~= clone and d:GetAttribute("LogicSmall") then
+					table.insert(fake.friendButtons, d)
+					d.MouseButton1Click:Connect(function() pcall(Alias.fakeFriend, fake) end)
+				else
+					d.MouseButton1Click:Connect(function() pcall(Alias.fakeDrop, fake, area == "list" and clone or nil) end)
+				end
+			end
+		end
 		local hit = Instance.new("TextButton")
 		hit.Name = "LocalFakeClick"
 		hit.BackgroundTransparency = 1
@@ -22390,9 +22808,10 @@ do
 		hit.Text = ""
 		hit.AutoButtonColor = false
 		hit.Size = UDim2.fromScale(1, 1)
-		hit.ZIndex = 100
+		hit.ZIndex = 0
 		hit.Parent = clone
-		hit.MouseButton1Click:Connect(function() pcall(Alias.fakeProfile, fake) end)
+		hit.MouseButton1Click:Connect(function() pcall(Alias.fakeDrop, fake, area == "list" and clone or nil) end)
+		Alias.fakeFriendIcons(fake)
 	end
 
 	function Alias.fakeIcon(clone, fake)
@@ -22426,10 +22845,19 @@ do
 					if clone then pcall(function() clone:Destroy() end) end
 					clone = WorldState.avatarKeep(row)
 					if clone then
-						pcall(Alias.fakeTexts, clone, fake, player)
+						local src, dst = row:GetDescendants(), clone:GetDescendants()
+						if #src == #dst then
+							for i, d in ipairs(dst) do
+								if d:IsA("GuiButton") then
+									local size = src[i].AbsoluteSize
+									if size.X > 0 and size.X <= 64 and size.Y <= 64 then d:SetAttribute("LogicSmall", true) end
+								end
+							end
+						end
+						pcall(Alias.fakeTexts, clone, fake, player, area)
 						clone.Name = spec[3]
 						clone.Parent = row.Parent
-						pcall(Alias.fakeClick, clone, fake)
+						pcall(Alias.fakeClick, clone, fake, area)
 						if area == "list" then task.spawn(pcall, Alias.fakeIcon, clone, fake) end
 						fake[slot], fake[slot .. "Source"] = clone, row
 						pcall(Alias.fakeSlot, row, clone, fake)
@@ -22456,6 +22884,7 @@ do
 		local index = table.find(Alias.fakes, fake)
 		if index then table.remove(Alias.fakes, index) end
 		if Alias.placing and Alias.placing.fake == fake then Alias.placing.finish(false) end
+		Alias.fakeDropClose()
 		if fake.track then pcall(function() fake.track:Stop(0) end) end
 		if fake.model then pcall(function() fake.model:Destroy() end) end
 		if fake.row then pcall(function() fake.row:Destroy() end) end
@@ -22764,8 +23193,8 @@ do
 				sub.Parent = button
 				r = { button = button, bar = bar, icon = icon, name = name, sub = sub }
 				F.rows[i] = r
-				button.MouseEnter:Connect(function() button.BackgroundTransparency = 0 end)
-				button.MouseLeave:Connect(function() button.BackgroundTransparency = 1 end)
+				button.MouseEnter:Connect(function() button.BackgroundTransparency = 0; r.hover = true end)
+				button.MouseLeave:Connect(function() button.BackgroundTransparency = 1; r.hover = false end)
 				button.MouseButton1Click:Connect(function() if r.fake then Alias.fakeMenu(r.fake) end end)
 				button.MouseButton2Click:Connect(function() if r.fake then Alias.fakeMenu(r.fake) end end)
 			end
@@ -22792,9 +23221,33 @@ do
 		end
 	end
 
+	function Alias.fakeAddMenu()
+		local specs = {
+			{ header = "Fake Players" },
+			{ "Add Fake Player...", function()
+				Theme.closeContextMenu()
+				Theme.inputDialog("Add a fake player (username)", "Roblox username", function(text)
+					Config.PlayerAliasFakeName = text
+					Alias.fakeAdd(text)
+				end)
+			end },
+		}
+		if #Alias.fakes > 0 then
+			table.insert(specs, { "Bring All to Me", function()
+				Theme.closeContextMenu()
+				for _, fake in ipairs(Alias.fakes) do Alias.fakePlace(fake) end
+				Alias.fakeRender()
+			end })
+			table.insert(specs, "-")
+			table.insert(specs, { "Remove All", function()
+				Theme.closeContextMenu()
+				for _, fake in ipairs(table.clone(Alias.fakes)) do Alias.fakeRemove(fake) end
+			end, danger = true })
+		end
+		Theme.contextMenu(Theme.screenPoint(), "Fake Players", specs)
+	end
+
 	function Alias.fakePanel(page)
-		Theme.actionRow(page, "Username", "Add", function() Alias.fakeAdd(Config.PlayerAliasFakeName) end,
-			{ key = "PlayerAliasFakeName", placeholder = "Roblox username" })
 		local holder = Instance.new("Frame")
 		holder.Name = "FakePlayers"
 		holder.Size = UDim2.new(1, 0, 0, 150)
@@ -22825,11 +23278,18 @@ do
 		empty.Size = UDim2.new(1, 0, 0, 22)
 		empty.BackgroundTransparency = 1
 		empty.TextXAlignment = Enum.TextXAlignment.Left
-		empty.Text = "  No fake players yet."
+		empty.Text = "  Right-click here to add a fake player."
 		Theme.label(empty, 14, Theme.Sub)
 		empty.LayoutOrder = 0
 		empty.Parent = list
 		Alias.fakeList = { list = list, empty = empty, rows = {} }
+		list.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton2 then return end
+			for _, r in ipairs(Alias.fakeList.rows) do
+				if r.hover and r.button.Visible then return end
+			end
+			pcall(Alias.fakeAddMenu)
+		end)
 		Alias.fakeRender()
 		task.spawn(function()
 			while list.Parent do
@@ -26947,7 +27407,7 @@ do
 	alias.buildList(p)
 
 	createSection(p, "Fake Players")
-	Theme.note(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab, click them to view their profile) and in the In this server list of the Roblox menu (Esc). Click or right-click a fake player for options: rename, change character, move it with the mouse or to exact coordinates, and make it say something in the chat.", Theme.Sub)
+	Theme.note(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab, click them to view their profile) and in the In this server list of the Roblox menu (Esc). Right-click the list to add one. Click or right-click a fake player for options: rename, change character, move it with the mouse or to exact coordinates, and make it say something in the chat. Clicking it in the player list or in the Esc menu opens the same menu Roblox shows for real players.", Theme.Sub)
 	alias.fakePanel(p)
 
 	createSection(p, "Status")
