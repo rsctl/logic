@@ -227,6 +227,7 @@ local Config = {
 	A3DOffsetY = 0,
 	A3DMaxStuds = 0,
 	A3DStopOffscreen = true,
+	A3DMarkers = true,
 	A3DShowMarker = true,
 	A3DSelMarker = true,
 	A3DHoverHighlight = true,
@@ -3990,7 +3991,7 @@ end
 function H2D.selMarkerStep(tracking)
 	local sel = H2D.lastSel
 	local obj = sel and sel.obj
-	if tracking or not Config.A3DSelMarker or not Config.SelMarker or not Config.AimMaster or not (obj and obj.Parent and H2D.members[obj]) then
+	if tracking or not Config.A3DMarkers or not Config.A3DSelMarker or not Config.SelMarker or not Config.AimMaster or not (obj and obj.Parent and H2D.members[obj]) then
 		H2D.ring("SelMarker2D", 0, 0, false)
 		return
 	end
@@ -6114,7 +6115,7 @@ function A3DGroup.selMarker(camera, part, show)
 	end
 	local picked = A3DGroup.picked
 	if picked and (not picked.Parent or (A3DGroup.count > 0 and not A3DGroup.index[picked])) then picked = nil end
-	if Config.A3DSelMarker then
+	if Config.A3DMarkers and Config.A3DSelMarker then
 		local norm = Config.A3DSelMarkerPoint == "Selected Point" and A3DGroup.pickedNorm or nil
 		if Config.A3DSelMarkerMode == "Selected Only" then
 			H2D.selAllHide()
@@ -6142,7 +6143,7 @@ function A3DGroup.selMarker(camera, part, show)
 		H2D.ring("SelMarker3D", 0, 0, false)
 		H2D.selAllHide()
 	end
-	local tp = Config.A3DTargetMarker and part and part.Parent and project(part, nil)
+	local tp = Config.A3DMarkers and Config.A3DTargetMarker and part and part.Parent and project(part, nil)
 	if tp then
 		H2D.targetMark(tp.X, tp.Y, true, Config.A3DTargetMarkerColor)
 	else
@@ -9115,8 +9116,8 @@ function H2D.unifiedSync()
 	C.Priority = C.A3DPriority
 	C.HitboxAimPoint = H2D.aimPointMap[C.A3DAimPoint] or "Center"
 	C.RandomPrecision, C.RandomSpread = C.A3DRandomPrecision, C.A3DRandomSpread
-	C.ShowMarker, C.MarkerColor = C.A3DShowMarker, C.A3DMarkerColor
-	C.SelMarker, C.SelMarkerColor = C.A3DSelMarker, C.A3DSelMarkerColor
+	C.ShowMarker, C.MarkerColor = C.A3DMarkers and C.A3DShowMarker, C.A3DMarkerColor
+	C.SelMarker, C.SelMarkerColor = C.A3DMarkers and C.A3DSelMarker, C.A3DSelMarkerColor
 	C.SelMarkerPoint = C.A3DSelMarkerPoint == "Part Center" and "Center" or "Selected Point"
 	C.HoverHighlight = C.A3DHoverHighlight
 	C.HitboxSelection, C.HitboxArea = C.A3DHitboxSelection, C.A3DHitboxSelection
@@ -10872,7 +10873,7 @@ local function aim3DStep(dt)
 	local trackDX, trackDY = aimX - trackAnchorX, aimY - trackAnchorY
 	local trackDistance = sqrt(trackDX * trackDX + trackDY * trackDY)
 	local markerX, markerY = aimX, aimY
-	setA3DMarker(Config.A3DShowMarker and trackingActive and not behindCamera, markerX, markerY)
+	setA3DMarker(Config.A3DMarkers and Config.A3DShowMarker and trackingActive and not behindCamera, markerX, markerY)
 	A3DGroup.selMarker(camera, part, not trackingActive and not behindCamera)
 
 	if Config.A3DOnlyInFOV and not Config.A3DGlobalMode then
@@ -12101,6 +12102,7 @@ Theme.help = {
 	A3DFreeDynamic = "Switch to the body part nearest your cursor as you move across the target.",
 	A3DDynamicEase = "Raise this to switch parts sooner. Lower it if tracking jumps between nearby parts.",
 	A3DMaxStuds = "Ignore targets beyond this distance in studs. Set 0 to remove the distance limit.",
+	A3DMarkers = "Main switch for every marker. Turn it on to choose which markers are drawn; turn it off to hide all of them at once.",
 	A3DShowMarker = "Show the calculated aim point so you can compare the predicted position with the target's current position.",
 	A3DMarkerColor = "Pick a color that separates the aim point from the other markers.",
 	A3DSelMarker = "Mark your selection so you can check which objects matched before tracking.",
@@ -27433,37 +27435,51 @@ do
 		desc = "Only targets within this distance from you are tracked, so it ignores far-away enemies and focuses on the ones that matter. 0 = no limit.",
 	})
 	createSection(p, "Markers")
-	createToggle(p, "Aim Point Marker", "A3DShowMarker", { desc = "Marks the exact point being aimed at while the assist tracks, so you always know where it is going." })
-	Theme.conditional(p, function() return Config.A3DShowMarker end, function()
-		Visuals2D.createColorButton(p, "Aim Point Color", "A3DMarkerColor")
-	end)
-	createToggle(p, "Selection Marker", "A3DSelMarker", {
+	createToggle(p, "Markers", "A3DMarkers", {
 		onChange = function(on)
-			Config.SelMarker = on
 			if not on then
+				setA3DMarker(false)
 				H2D.ring("SelMarker2D", 0, 0, false)
 				H2D.ring("SelMarker3D", 0, 0, false)
 				H2D.selAllHide()
+				H2D.targetMark(0, 0, false)
 			end
 		end,
-		desc = "Shows which target you selected with the Select Key, for both 2D and 3D targets. It never changes or clears your selection.",
+		desc = "Main switch for every marker. Turn it on to choose which markers are drawn; turn it off to hide all of them at once.",
 	})
-	Theme.conditional(p, function() return Config.A3DSelMarker end, function()
-		createCycle(p, "Mark", "A3DSelMarkerMode", { "All Targets", "Selected Only" }, {
-			desc = "All Targets: every instance in Selection > Current Selection gets a ring and the one you selected stays solid. Selected Only: just the target you picked.",
-		})
-		Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor (Recommended for Bots)" end, function()
-			createCycle(p, "Marker Point", "A3DSelMarkerPoint", { "Selected Point", "Part Center" }, {
-				desc = "Selected Point: the marker sits exactly where you pressed the Select Key. Part Center: the marker sits in the middle of the part.",
-			})
+	Theme.conditional(p, function() return Config.A3DMarkers end, function()
+		createToggle(p, "Aim Point Marker", "A3DShowMarker", { desc = "Marks the exact point being aimed at while the assist tracks, so you always know where it is going." })
+		Theme.conditional(p, function() return Config.A3DShowMarker end, function()
+			Visuals2D.createColorButton(p, "Aim Point Color", "A3DMarkerColor")
 		end)
-		Visuals2D.createColorButton(p, "Selection Color", "A3DSelMarkerColor")
-	end)
-	createToggle(p, "Target Marker", "A3DTargetMarker", {
-		lock = Theme.only3D, lockText = "3D only", showLocked = true,
-	})
-	Theme.conditional(p, function() return Config.A3DTargetMarker end, function()
-		Visuals2D.createColorButton(p, "Target Color", "A3DTargetMarkerColor")
+		createToggle(p, "Selection Marker", "A3DSelMarker", {
+			onChange = function(on)
+				Config.SelMarker = on
+				if not on then
+					H2D.ring("SelMarker2D", 0, 0, false)
+					H2D.ring("SelMarker3D", 0, 0, false)
+					H2D.selAllHide()
+				end
+			end,
+			desc = "Shows which target you selected with the Select Key, for both 2D and 3D targets. It never changes or clears your selection.",
+		})
+		Theme.conditional(p, function() return Config.A3DSelMarker end, function()
+			createCycle(p, "Mark", "A3DSelMarkerMode", { "All Targets", "Selected Only" }, {
+				desc = "All Targets: every instance in Selection > Current Selection gets a ring and the one you selected stays solid. Selected Only: just the target you picked.",
+			})
+			Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor (Recommended for Bots)" end, function()
+				createCycle(p, "Marker Point", "A3DSelMarkerPoint", { "Selected Point", "Part Center" }, {
+					desc = "Selected Point: the marker sits exactly where you pressed the Select Key. Part Center: the marker sits in the middle of the part.",
+				})
+			end)
+			Visuals2D.createColorButton(p, "Selection Color", "A3DSelMarkerColor")
+		end)
+		createToggle(p, "Target Marker", "A3DTargetMarker", {
+			lock = Theme.only3D, lockText = "3D only", showLocked = true,
+		})
+		Theme.conditional(p, function() return Config.A3DTargetMarker end, function()
+			Visuals2D.createColorButton(p, "Target Color", "A3DTargetMarkerColor")
+		end)
 	end)
 
 end
