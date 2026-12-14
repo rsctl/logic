@@ -602,6 +602,7 @@ local Config = {
 	UIAnimMinimize = true,
 	UIAnimMenu = true,
 	UILayout = "Frames",
+	UITheme = "LogisticOne",
 	UIAnimNotify = true,
 }
 local Defaults = table.clone(Config)
@@ -2257,7 +2258,7 @@ do
 end
 
 Theme.globalKeys = {
-	CPUMode = true, UILayout = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
+	CPUMode = true, UILayout = true, UITheme = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
 	UIAnimWindow = true, UIAnimMinimize = true, UIAnimMenu = true, UIAnimNotify = true,
 }
 Theme.unsavedKeys = {
@@ -2304,6 +2305,7 @@ function Theme.prefsLoad()
 	if not Perf.Profiles[Config.CPUMode] then Config.CPUMode = "Auto" end
 	if not Theme.animSpeeds[Config.UIAnimSpeed] then Config.UIAnimSpeed = "Normal" end
 	if Config.UILayout ~= "List" then Config.UILayout = "Frames" end
+	if not Theme.palette(Config.UITheme) then Config.UITheme = "LogisticOne" end
 	Theme.prefsLast = raw
 end
 
@@ -2723,7 +2725,116 @@ function Theme.bootFinish()
 	open()
 end
 
+Theme.paletteKeys = { "Window", "Title", "Panel", "Elem", "Accent", "Off", "Text", "Sub", "Body", "Border", "Section", "TabBorder", "TabOn", "TabOff", "TabOnText", "TabOffText", "Hover", "TitleText", "SliderTop", "SliderBottom", "Well", "FrameLine", "WellLine", "SectionShade", "KeyEmpty" }
+Theme.palettes = {
+	{ "LogisticOne", "4040400505050A0A0A0707076A8DD85A242DFAFAFAA1A1A10808082828286A8DD81F1F1F0A0A0A050505A1A1A1FAFAFA2062CEFAFAFAA0BEF92062CE0303031616161F1F1F2062CE404040" },
+	{ "Classic", "57585F0C0D111414141111117A84914E2628D2D2D2A1A1A61414163333359A9DAE2B2B2D111111101010A1A1A6D2D2D2606066C8C6C599A0A94E50570D0D0D2424262A2A2C464A55525254" },
+	{ "designbyte", "3B3B3B0000000A0A0A03030351F0A8591D31F0F0F096969605050525252751F0A819191A0A0A0A000000969696F0F0F0216A49F0F0F09EFFA1216A4900000011111219191A216A493B3B3B" },
+	{ "Claude +", "52514A1B1B192C2C2B1B1B19D97757602A27F1F1EFB7B5A92626243E3E38D9775731302D2C2C2B262624B7B5A9F1F1EF833F29F1F1EFEDA382833F291B1B1922222031302D833F2952514A" },
+	{ "Vescrow 1.2", "363559020409060A1304060D0F2EA92E0D18FDFCFE9999A804070E1B1A420F2EA9151434060A130204099999A8FDFCFE091B61FDFCFE6377C7091B610102050E0F26151434091B61363559" },
+	{ "Terminal", "00530800000005050502020200FF4159000000FF41008F11020202003B0000FF41002C00050505000000008F1100FF41008C2400FF4159FF84008C24000000001E00002C00008C24005308" },
+	{ "claude blu 2", "474A4E1111112425261919195795D95F2323B6BBC3A9B1B71A1B1C383B3E5795D92E3033242526111111A9B1B7B6BBC3385A7FB6BBC392BAE6385A7F0A0A0A2426282E3033385A7F474A4E" },
+	{ "Whatsapp", "414F570B141A1F2C34131E2400A884592423E9EDEF8696A01520272A394200A8842230381F2C340B141A8696A0E9EDEF056554E9EDEF59C6AF056554070C101A262E223038056554414F57" },
+	{ "Amber Mono 2.0", "5956510A0A0A1717170F0F0FE171004A0609F5F5F5A6A09B10101044403BE1710036322F1717170A0A0AA6A09BF5F5F5804304F5F5F5ECA35980430406060627252236322F804304595651" },
+	{ "india", "3939390A0A0A050505080808FF9933601717EBEBEB999999080808212121FF99331B1B1B0505050A0A0A999999EBEBEB915921EBEBEBFFBD7A9159210606061616161B1B1B915921393939" },
+	{ "Terminal Dark Russian", "5555550505050D0D0D080808C116152E0505EBEBEB808080090909404040C116153131310D0D0D050505808080EBEBEB6C0E0EEBEBEBD768676C0E0E0303032222223131316C0E0E555555" },
+	{ "Codex", "4B4B4B1111111A1A1A1515150169CC591B1AFCFCFCA0A0A01616163333330169CC2A2A2A1A1A1A111111A0A0A0FCFCFC084178FCFCFC5A9EDE0841780A0A0A2222222A2A2A0841784B4B4B" },
+	{ "T-800 mk101", "4D444B0000001717170909099F07122E0809D2C4DEC2B6CF0C0C0C3B32379F07122C2629171717000000C2B6CFD2C4DE57040AD2C4DEC15E6557040A0000001E191C2C262957040A4D444B" },
+	{ "Celestial", "45494C12121217181C14141658D3DB61171CE7E9EA8B98A51415172F333658D3DB282B2D17181C1212128B98A5E7E9EA387C81E7E9EA92E2E8387C810B0B0B202224282B2D387C8145494C" },
+	{ "Stillwater", "3F47520F1419161C2412171D7AB0D0573435E5E9EE8590A012181E28313D7AB0D0222A34161C240F14198590A0E5E9EE4A6A7EE5E9EEA9CCE04A6A7E090C0F1C222B222A344A6A7E3F4752" },
+	{ "openprofile", "3939390A0A0A1414140E0E0EF3BC16601717EBEBEB9999990F0F0F212121F3BC161B1B1B1414140A0A0A999999EBEBEB8A6C11EBEBEBF7D3688A6C110606061616161B1B1B8A6C11393939" },
+	{ "Black", "2E2E2E000000080808030303FFFFFF591300FFFFFFA1A1A1040404111111FFFFFF0D0D0D080808000000A1A1A1FFFFFF8C8C8CFFFFFFFFFFFF8C8C8C0000000808080D0D0D8C8C8C2E2E2E" },
+	{ "Florense", "303030030303000000020202FFFFFF5B5B5BFAFAFA999999020202141414FFFFFF101010000000030303999999FAFAFA8E8E8EFAFAFAFFFFFF8E8E8E0202020C0C0C1010108E8E8E303030" },
+}
+
+function Theme.palette(name)
+	for _, e in ipairs(Theme.palettes) do
+		if e[1] == name then
+			local p = {}
+			for i, k in ipairs(Theme.paletteKeys) do
+				local h = string.sub(e[2], i * 6 - 5, i * 6)
+				p[k] = Color3.fromRGB(tonumber(string.sub(h, 1, 2), 16), tonumber(string.sub(h, 3, 4), 16), tonumber(string.sub(h, 5, 6), 16))
+			end
+			return p
+		end
+	end
+	return nil
+end
+
+function Theme.paletteNames()
+	local list = {}
+	for _, e in ipairs(Theme.palettes) do list[#list + 1] = e[1] end
+	return list
+end
+
+function Theme.rgbKey(c)
+	return math.floor(c.R * 255 + 0.5) * 65536 + math.floor(c.G * 255 + 0.5) * 256 + math.floor(c.B * 255 + 0.5)
+end
+
+function Theme.setTheme(name)
+	local p = Theme.palette(name)
+	if not p then return false end
+	local map = {}
+	for _, k in ipairs(Theme.paletteKeys) do
+		local old = Theme[k]
+		if typeof(old) == "Color3" then
+			local key = Theme.rgbKey(old)
+			if map[key] == nil then map[key] = p[k] end
+		end
+	end
+	local oldAccent = Theme.Accent
+	for k, v in pairs(p) do Theme[k] = v end
+	Theme.themeApplied = name
+	for _, key in ipairs({ "FOVColor", "A3DFOVColor" }) do
+		if typeof(Config[key]) == "Color3" and typeof(oldAccent) == "Color3" and Theme.rgbKey(Config[key]) == Theme.rgbKey(oldAccent) then Config[key] = p.Accent end
+		if typeof(Defaults[key]) == "Color3" and typeof(oldAccent) == "Color3" and Theme.rgbKey(Defaults[key]) == Theme.rgbKey(oldAccent) then Defaults[key] = p.Accent end
+	end
+	local function swap(c)
+		return map[Theme.rgbKey(c)]
+	end
+	local function walk(root)
+		if not root or not root.Parent then return end
+		for _, d in ipairs(root:GetDescendants()) do
+			if d:IsA("GuiObject") then
+				local n = swap(d.BackgroundColor3)
+				if n then d.BackgroundColor3 = n end
+				if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+					n = swap(d.TextColor3)
+					if n then d.TextColor3 = n end
+					if d:IsA("TextBox") then
+						n = swap(d.PlaceholderColor3)
+						if n then d.PlaceholderColor3 = n end
+					end
+				elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
+					n = swap(d.ImageColor3)
+					if n then d.ImageColor3 = n end
+				end
+				if d:IsA("ScrollingFrame") then
+					n = swap(d.ScrollBarImageColor3)
+					if n then d.ScrollBarImageColor3 = n end
+				end
+			elseif d:IsA("UIStroke") then
+				local n = swap(d.Color)
+				if n then d.Color = n end
+			elseif d:IsA("UIGradient") then
+				local kps, changed = {}, false
+				for i, kp in ipairs(d.Color.Keypoints) do
+					local n = swap(kp.Value)
+					if n then changed = true end
+					kps[i] = ColorSequenceKeypoint.new(kp.Time, n or kp.Value)
+				end
+				if changed then d.Color = ColorSequence.new(kps) end
+			end
+		end
+	end
+	pcall(walk, Screen)
+	pcall(walk, Theme.notifyGui)
+	pcall(walk, Theme.boot.overlay)
+	return true
+end
+
 Theme.prefsLoad()
+Theme.setTheme(Config.UITheme)
 
 function Theme.notifyHost()
 	local host = Theme.notifyGui
@@ -12019,6 +12130,7 @@ Theme.help = {
 	UIAnimWindow = "Animate the main window when you open or close it.",
 	UIAnimMinimize = "Smoothly collapse the window to its title bar and expand it again.",
 	UILayout = "Frames groups settings side by side. List stacks them in a single scrolling column.",
+	UITheme = "Colors of the whole menu, the loader and the default FOV color. It is saved for every game. Colors made from mixes of the theme finish updating the next time you run the script.",
 	UIAnimMenu = "Animate menus, help popups, dialogs and the color picker as they open.",
 	UIAnimNotify = "Slide notifications into view and animate their progress indicator.",
 	VESPMode = "Choose continuous ESP, a press-to-toggle shortcut or a hold-to-view shortcut.",
@@ -28582,6 +28694,16 @@ do
 	local layoutBox = Theme.groupBox(root, left, "Layout")
 	createCycle(layoutBox, "Tab Layout", "UILayout", { "Frames", "List" })
 	Theme.explain(layoutBox, "List: one scrolling list per tab, options from top to bottom. Frames: busy tabs are split into boxes side by side.")
+	local look = Theme.groupBox(root, right, "Theme")
+	createCycle(look, "Theme", "UITheme", Theme.paletteNames(), {
+		desc = "Colors of the whole menu, the loader and the default FOV color. It is saved for every game. Colors made from mixes of the theme finish updating the next time you run the script.",
+	})
+	register(function()
+		if Config.UITheme ~= Theme.themeApplied and Theme.setTheme(Config.UITheme) then
+			Theme.prefsSave()
+			task.defer(refreshAll)
+		end
+	end)
 	local help = Theme.groupBox(root, right, "Quick Help")
 	Theme.explain(help, "Right-click an option's name to see what it does and to reset it. Right-click a tab or category to reset all of it. Right-click the config list to create, load or edit configs. A dot next to a tab means you changed something in it.")
 end
