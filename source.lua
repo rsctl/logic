@@ -1900,34 +1900,34 @@ local function pickTarget()
 end
 
 local Theme = {
-	Window = Color3.fromRGB(87, 88, 95),
-	Title = Color3.fromRGB(12, 13, 17),
-	Panel = Color3.fromRGB(20, 20, 20),
-	Elem = Color3.fromRGB(17, 17, 17),
-	Accent = Color3.fromRGB(122, 132, 145),
-	Off = Color3.fromRGB(78, 38, 40),
+	Window = Color3.fromRGB(59, 59, 59),
+	Title = Color3.fromRGB(0, 0, 0),
+	Panel = Color3.fromRGB(10, 10, 10),
+	Elem = Color3.fromRGB(3, 3, 3),
+	Accent = Color3.fromRGB(81, 240, 168),
+	Off = Color3.fromRGB(89, 29, 49),
 	Warn = Color3.fromRGB(92, 72, 34),
-	Text = Color3.fromRGB(210, 210, 210),
-	Sub = Color3.fromRGB(161, 161, 166),
-	Body = Color3.fromRGB(20, 20, 22),
-	Border = Color3.fromRGB(51, 51, 53),
-	Section = Color3.fromRGB(154, 157, 174),
-	TabBorder = Color3.fromRGB(43, 43, 45),
-	TabOn = Color3.fromRGB(17, 17, 17),
-	TabOff = Color3.fromRGB(16, 16, 16),
-	TabOnText = Color3.fromRGB(161, 161, 166),
-	TabOffText = Color3.fromRGB(210, 210, 210),
-	Hover = Color3.fromRGB(96, 96, 102),
-	TitleText = Color3.fromRGB(200, 198, 197),
-	SliderTop = Color3.fromRGB(153, 160, 169),
-	SliderBottom = Color3.fromRGB(78, 80, 87),
-	Well = Color3.fromRGB(13, 13, 13),
-	FrameLine = Color3.fromRGB(36, 36, 38),
-	WellLine = Color3.fromRGB(42, 42, 44),
-	SectionShade = Color3.fromRGB(70, 74, 85),
-	KeyEmpty = Color3.fromRGB(82, 82, 84),
+	Text = Color3.fromRGB(240, 240, 240),
+	Sub = Color3.fromRGB(150, 150, 150),
+	Body = Color3.fromRGB(5, 5, 5),
+	Border = Color3.fromRGB(37, 37, 39),
+	Section = Color3.fromRGB(81, 240, 168),
+	TabBorder = Color3.fromRGB(25, 25, 26),
+	TabOn = Color3.fromRGB(10, 10, 10),
+	TabOff = Color3.fromRGB(0, 0, 0),
+	TabOnText = Color3.fromRGB(150, 150, 150),
+	TabOffText = Color3.fromRGB(240, 240, 240),
+	Hover = Color3.fromRGB(33, 106, 73),
+	TitleText = Color3.fromRGB(240, 240, 240),
+	SliderTop = Color3.fromRGB(158, 255, 161),
+	SliderBottom = Color3.fromRGB(33, 106, 73),
+	Well = Color3.fromRGB(0, 0, 0),
+	FrameLine = Color3.fromRGB(17, 17, 18),
+	WellLine = Color3.fromRGB(25, 25, 26),
+	SectionShade = Color3.fromRGB(33, 106, 73),
+	KeyEmpty = Color3.fromRGB(59, 59, 59),
 	Corner = UDim.new(0, 0),
-	Round = UDim.new(0, 4),
+	Round = UDim.new(0, 6),
 	Font = Enum.Font.SourceSans,
 	FontDelta = 0,
 	MinHeight = 28,
@@ -2535,65 +2535,6 @@ function Theme.bootText(value, size, color, align)
 	return t
 end
 
-function Theme.bootCard(overlay, title, boxTitle, width)
-	local function frame(props, parent)
-		local f = Instance.new("Frame")
-		f.BorderSizePixel = 0
-		for k, v in pairs(props) do f[k] = v end
-		f.Parent = parent
-		return f
-	end
-	local card = frame({ Name = "Card", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(width, 160), BackgroundColor3 = Theme.Window, Active = true, ZIndex = 51, Visible = false }, overlay)
-	local accent = frame({ Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundColor3 = Theme.Title, ZIndex = 51 }, card)
-	local body = frame({ Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundColor3 = Theme.Body, ZIndex = 51 }, accent)
-	local head = Instance.new("TextLabel")
-	head.Position = UDim2.fromOffset(8, 0)
-	head.Size = UDim2.new(1, -16, 0, 24)
-	head.BackgroundTransparency = 1
-	head.Text = title
-	head.TextXAlignment = Enum.TextXAlignment.Left
-	Theme.label(head, 17, Theme.TitleText)
-	head.ZIndex = 52
-	head.Parent = body
-	local frameBox = frame({ Position = UDim2.fromOffset(1, 24), Size = UDim2.new(1, -2, 1, -25), BackgroundTransparency = 1, ZIndex = 52 }, body)
-	Theme.border(frameBox, Theme.FrameLine)
-	local well = frame({ Position = UDim2.fromOffset(6, 29), Size = UDim2.new(1, -12, 1, -35), BackgroundColor3 = Theme.Well, ZIndex = 52 }, body)
-	Theme.border(well, Theme.WellLine)
-	local box = frame({ Position = UDim2.fromOffset(14, 37), Size = UDim2.new(1, -28, 1, -51), BackgroundColor3 = Theme.Panel, ZIndex = 53 }, body)
-	Theme.border(box, Theme.Border)
-	frame({ Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Theme.Section, ZIndex = 55 }, box)
-	frame({ Position = UDim2.fromOffset(0, 1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Theme.SectionShade, ZIndex = 55 }, box)
-	local boxHead = Instance.new("TextLabel")
-	boxHead.Position = UDim2.fromOffset(8, 4)
-	boxHead.Size = UDim2.new(1, -16, 0, 18)
-	boxHead.BackgroundTransparency = 1
-	boxHead.Text = boxTitle
-	boxHead.TextXAlignment = Enum.TextXAlignment.Left
-	Theme.label(boxHead, 15, Theme.Text)
-	boxHead.ZIndex = 55
-	boxHead.Parent = box
-	local content = frame({ Position = UDim2.fromOffset(8, 26), Size = UDim2.new(1, -16, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 54 }, box)
-	local layout = Instance.new("UIListLayout")
-	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Padding = UDim.new(0, 4)
-	layout.Parent = content
-	local order = 0
-	local function add(inst)
-		order += 1
-		inst.LayoutOrder = order
-		inst.Parent = content
-		return inst
-	end
-	local function fit()
-		card.Size = UDim2.fromOffset(width, math.ceil(layout.AbsoluteContentSize.Y) + 26 + 10 + 37 + 14 + 4)
-	end
-	layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(fit)
-	fit()
-	return card, add, head
-end
-
 function Theme.bootBackdrop(overlay, key)
 	if overlay.Visible then return end
 	overlay.Visible = true
@@ -2646,29 +2587,50 @@ function Theme.bootLoading(overlay, fromCard)
 		return
 	end
 	B.pending = true
-	local card, add = Theme.bootCard(overlay, "Logic", "Loading", 280)
-	local mark = Theme.bootText("Logic", 30, Theme.TitleText, Enum.TextXAlignment.Center)
-	mark.AutomaticSize = Enum.AutomaticSize.None
-	mark.Size = UDim2.new(1, 0, 0, 32)
-	add(mark)
-	add(Theme.bootText("Preparing your interface", 13, Theme.Sub, Enum.TextXAlignment.Center))
-	local gap = Instance.new("Frame")
-	gap.Size = UDim2.new(1, 0, 0, 6)
-	gap.BackgroundTransparency = 1
-	add(gap)
+	local card = Instance.new("Frame")
+	card.Name = "Card"
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.fromScale(0.5, 0.5)
+	card.Size = UDim2.fromOffset(236, 72)
+	card.BackgroundColor3 = Theme.Body
+	card.BorderSizePixel = 0
+	card.Active = true
+	card.ZIndex = 51
+	card.Visible = false
+	card.Parent = overlay
+	Instance.new("UICorner", card).CornerRadius = Theme.Round
+	Theme.border(card, Theme.Border)
+	local mark = Instance.new("TextLabel")
+	mark.Position = UDim2.fromOffset(14, 9)
+	mark.Size = UDim2.new(1, -28, 0, 16)
+	mark.BackgroundTransparency = 1
+	mark.Text = "Logic"
+	mark.TextXAlignment = Enum.TextXAlignment.Left
+	Theme.label(mark, 14, Theme.TitleText)
+	mark.ZIndex = 52
+	mark.Parent = card
+	local row = Instance.new("Frame")
+	row.Position = UDim2.fromOffset(14, 28)
+	row.Size = UDim2.new(1, -28, 0, 16)
+	row.BackgroundTransparency = 1
+	row.ZIndex = 52
+	row.Parent = card
 	local track = Instance.new("Frame")
-	track.Size = UDim2.new(1, 0, 0, 4)
-	track.BackgroundColor3 = Theme.Elem
+	track.Position = UDim2.fromOffset(14, 52)
+	track.Size = UDim2.new(1, -28, 0, 3)
+	track.BackgroundColor3 = Theme.Border
 	track.BorderSizePixel = 0
-	track.ZIndex = 55
-	add(track)
-	Theme.border(track, Theme.Border)
+	track.ClipsDescendants = true
+	track.ZIndex = 52
+	track.Parent = card
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
 	local fill = Instance.new("Frame")
 	fill.Size = UDim2.fromScale(0, 1)
 	fill.BackgroundColor3 = Color3.new(1, 1, 1)
 	fill.BorderSizePixel = 0
-	fill.ZIndex = 56
+	fill.ZIndex = 53
 	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
 	local shine = Instance.new("UIGradient")
 	shine.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, Theme.Accent),
@@ -2678,10 +2640,6 @@ function Theme.bootLoading(overlay, fromCard)
 		ColorSequenceKeypoint.new(1, Theme.Accent),
 	})
 	shine.Parent = fill
-	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, 0, 0, 16)
-	row.BackgroundTransparency = 1
-	add(row)
 	local status = Instance.new("TextLabel")
 	status.Size = UDim2.new(1, -44, 1, 0)
 	status.BackgroundTransparency = 1
@@ -2689,7 +2647,7 @@ function Theme.bootLoading(overlay, fromCard)
 	status.TextXAlignment = Enum.TextXAlignment.Left
 	status.TextTruncate = Enum.TextTruncate.AtEnd
 	Theme.label(status, 13, Theme.Sub)
-	status.ZIndex = 55
+	status.ZIndex = 53
 	status.Parent = row
 	local percent = Instance.new("TextLabel")
 	percent.AnchorPoint = Vector2.new(1, 0)
@@ -2698,8 +2656,8 @@ function Theme.bootLoading(overlay, fromCard)
 	percent.BackgroundTransparency = 1
 	percent.Text = "0%"
 	percent.TextXAlignment = Enum.TextXAlignment.Right
-	Theme.label(percent, 13, Theme.Text)
-	percent.ZIndex = 55
+	Theme.label(percent, 13, Theme.Sub)
+	percent.ZIndex = 53
 	percent.Parent = row
 	local L = { card = card, fill = fill, status = status, percent = percent, target = 0.06, shown = 0 }
 	B.loading = L
