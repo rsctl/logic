@@ -9508,6 +9508,56 @@ function A3DGroup.currentPing(now)
 	return G.pingValue
 end
 
+function A3DGroup.smoothLag()
+	local mode = Config.A3DSmoothMode
+	if mode == "Instant" or mode == "Constant" then return 0 end
+	local dt = math.clamp(Flick3DState.frameDt or 1 / 60, 1 / 240, 1 / 20)
+	local a
+	if mode == "Factor" then
+		a = Config.A3DFactor or 0.3
+	else
+		local v = math.clamp(Config.A3DSpeed or 1, 1, 120)
+		a = 1 - math.exp(-v * (1 + 7 * (v / 120) ^ 4) * dt)
+	end
+	a = math.clamp(a * math.max(Config.A3DStrength or 1, 0.05), 0.02, 1)
+	return math.clamp(dt * (1 - a) / a, 0, 0.25)
+end
+
+function A3DGroup.relLead(part)
+	if Flick.s3D.active or Flick3DState.flick3DPending then return Vector3.zero end
+	local tau = A3DGroup.smoothLag()
+	if tau <= 0 then return Vector3.zero end
+	local root = part.AssemblyRootPart or part
+	local st = A3DGroup.pp
+	local target = (st.root == root and st.vel) or root.AssemblyLinearVelocity
+	target = Vector3.new(target.X, 0, target.Z)
+	local char = LocalPlayer.Character
+	local mine = char and char:FindFirstChild("HumanoidRootPart")
+	local own = mine and mine.AssemblyLinearVelocity or Vector3.zero
+	own = Vector3.new(own.X, 0, own.Z)
+	local rel = target - own
+	if rel.Magnitude > 120 then rel = rel.Unit * 120 end
+	return rel * tau
+end
+
+A3DGroup.repl = {}
+function A3DGroup.replGap(part, now)
+	local root = part.AssemblyRootPart or part
+	local R = A3DGroup.repl
+	local pos = root.Position
+	if R.root ~= root then
+		R.root, R.pos, R.at = root, pos, now
+		return Vector3.zero
+	end
+	if (pos - R.pos).Magnitude > 1e-3 then R.pos, R.at = pos, now end
+	local stale = now - R.at
+	if stale <= (Flick3DState.frameDt or 1 / 60) * 1.5 or stale > 0.6 then return Vector3.zero end
+	local v = root.AssemblyLinearVelocity
+	local flat = Vector3.new(v.X, 0, v.Z)
+	if flat.Magnitude < 0.5 or flat.Magnitude > 150 then return Vector3.zero end
+	return flat * math.min(stale, 0.2)
+end
+
 function A3DGroup.rtt(now)
 	local G = A3DGroup
 	local ping = G.currentPing(now)
@@ -11587,6 +11637,11 @@ local function aim3DStep(dt)
 			local predictedVelocity = right * (vx / xDiv) + up * (vy / yDiv) + look * vz
 			worldPosition += predictedVelocity * leadTime
 		end
+	end
+	if Config.A3DPredictionEnabled and Config.A3DPredictionPing then
+		worldPosition += A3DGroup.relLead(part)
+	else
+		worldPosition += A3DGroup.replGap(part, now)
 	end
 	Flick3DState.predShift, Flick3DState.predPart = worldPosition - Flick3DState.predBase, part
 	local worldFallback = A3DGroup.worldFallback()
