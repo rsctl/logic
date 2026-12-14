@@ -12074,7 +12074,7 @@ Theme.help = {
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
 	AvatarAnimations = "Uses the loaded avatar's movement pack (idle, walk, run, jump, fall, climb, swim). On your character it is set in your own Animate script, the way Roblox applies animation packs, so other players see it too. If the game does not allow animation packs, the loaded animations are played over your movement. Tool and emote animations are never replaced. Shared with Larp Tool.",
-	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Keep it on so tools and game equipment line up with the loaded body. Turn off to use the loaded user's own scales.",
+	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Each part keeps its own shape and joints, follows your real joints every frame, and tools or game equipment attached to your body are moved onto the loaded body on your screen. Turn off to use the loaded user's own scales.",
 	PlayerAliasKeepProportions = "On: the loaded avatar is rebuilt with the body scales of the player you replace, the way Roblox scales avatars, with no stretching. Off: it keeps the scales of the user you loaded.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
@@ -18359,6 +18359,7 @@ function WorldState.avatarDisconnect(list)
 end
 
 function WorldState.avatarUnhide(rec)
+	if rec.rig and rec.rig.retargeted then WorldState.avatarUnretarget(rec.rig) end
 	if rec.shadow then pcall(rec.shadow.stop); rec.shadow = nil end
 	if rec.animBack then WorldState.avatarAnimRestore(rec) end
 	rec.rig = nil
@@ -18763,6 +18764,141 @@ function WorldState.avatarWeldRig(copy, char)
 	return links
 end
 
+function WorldState.avatarChainRig(copy, char, hum, copyHum, copyRoot, root)
+	local vis, real = {}, {}
+	for _, m in ipairs(copy:GetDescendants()) do
+		if m:IsA("Motor6D") and m.Part1 and WorldState.avatarWeldAt[m.Part1.Name] and not m:FindFirstAncestorWhichIsA("Accoutrement") then
+			vis[m.Part1.Name] = m
+		end
+	end
+	for _, m in ipairs(char:GetDescendants()) do
+		if m:IsA("Motor6D") and m.Part1 and m.Part1.Parent == char and WorldState.avatarWeldAt[m.Part1.Name] then real[m.Part1.Name] = m end
+	end
+	for name in pairs(WorldState.avatarWeldAt) do
+		local v, r = vis[name], real[name]
+		if not (v and r and v.Part0 and r.Part0 and v.Part0.Name == r.Part0.Name) then return nil end
+	end
+	local keep = {}
+	for _, m in pairs(vis) do keep[m] = true end
+	for _, j in ipairs(copy:GetDescendants()) do
+		if not j:FindFirstAncestorWhichIsA("Accoutrement") and not keep[j]
+			and (j:IsA("JointInstance") or j:IsA("Constraint") or j:IsA("WeldConstraint")) then j:Destroy() end
+	end
+	WorldState.avatarSkinPart(copyRoot)
+	copyRoot.Transparency = 1
+	local lift = (copyHum.HipHeight + copyRoot.Size.Y * 0.5) - (hum.HipHeight + root.Size.Y * 0.5)
+	copyRoot.CFrame = root.CFrame * CFrame.new(0, lift, 0)
+	local rootWeld = Instance.new("Weld")
+	rootWeld.Name = "LogicSkinRoot"
+	rootWeld.Part0, rootWeld.Part1 = root, copyRoot
+	rootWeld.C0 = CFrame.new(0, lift, 0)
+	rootWeld.Parent = copyRoot
+	local chain, links = {}, {}
+	for name, joint in pairs(WorldState.avatarWeldAt) do
+		local part, target = copy:FindFirstChild(name), char:FindFirstChild(name)
+		if not (part and target) then return nil end
+		WorldState.avatarSkinPart(part)
+		local a = target:FindFirstChild(joint .. "RigAttachment")
+		local b = part:FindFirstChild(joint .. "RigAttachment")
+		local c0, c1 = CFrame.new(), CFrame.new()
+		if a and b and a:IsA("Attachment") and b:IsA("Attachment") then c0, c1 = a.CFrame, b.CFrame end
+		local weld = Instance.new("Weld")
+		weld.Name = "LogicSkinWeld"
+		weld.Part0, weld.Part1 = target, part
+		weld.C0, weld.C1 = c0, c1
+		weld.Enabled = false
+		weld.Parent = part
+		local r, v = real[name], vis[name]
+		pcall(function() v.Transform = r.Transform end)
+		chain[#chain + 1] = { real = r, vis = v, c0 = r.C0, c1 = r.C1 }
+		links[#links + 1] = { part = part, target = target, weld = weld }
+	end
+	return { chain = chain, links = links, rootWeld = rootWeld }
+end
+
+function WorldState.avatarChainLoose(rig)
+	local h = rig.hum
+	if not h.Parent or h.Health <= 0 or not rig.root.Parent then return true end
+	for _, j in ipairs(rig.chain) do
+		local r = j.real
+		if not r.Parent or not r.Enabled or not r.Part0 or not r.Part1 then return true end
+	end
+	return false
+end
+
+function WorldState.avatarSync()
+	for _, rec in pairs(WorldState.avatar.applied) do
+		local rig = rec.rig
+		if rig and rig.chain and rec.model and rec.model.Parent then
+			local loose = WorldState.avatarChainLoose(rig)
+			if rig.loose ~= loose then
+				rig.loose = loose
+				for _, j in ipairs(rig.chain) do j.vis.Enabled = not loose end
+				for _, l in ipairs(rig.links) do l.weld.Enabled = loose end
+			end
+			if not loose then
+				for _, j in ipairs(rig.chain) do
+					local r = j.real
+					local t = r.Transform
+					local c0, c1 = r.C0, r.C1
+					if c0 ~= j.c0 then t = (j.c0:Inverse() * c0).Rotation * t end
+					if c1 ~= j.c1 then t = t * (j.c1:Inverse() * c1).Rotation:Inverse() end
+					j.vis.Transform = t
+				end
+			end
+		end
+	end
+end
+
+function WorldState.avatarRetarget(rec, rig, joint)
+	if rig.retargeted[joint] or not joint.Parent or (rec.model and joint:IsDescendantOf(rec.model)) then return end
+	if not (joint:IsA("JointInstance") or joint:IsA("WeldConstraint")) then return end
+	local ok, p0, p1 = pcall(function() return joint.Part0, joint.Part1 end)
+	if not (ok and p0 and p1) then return end
+	local twin = rig.twinOf
+	local side, realPart, other
+	if twin[p0] and not twin[p1] and p1.Name ~= "HumanoidRootPart" then
+		side, realPart, other = "Part0", p0, p1
+	elseif twin[p1] and not twin[p0] and p0.Name ~= "HumanoidRootPart" then
+		side, realPart, other = "Part1", p1, p0
+	else
+		return
+	end
+	if rig.skip[other] then return end
+	local visual = twin[realPart]
+	local entry = { side = side, real = realPart, visual = visual }
+	if joint:IsA("JointInstance") then
+		local key = side == "Part0" and "C0" or "C1"
+		local c = joint[key]
+		local fresh = c
+		for _, att in ipairs(realPart:GetChildren()) do
+			if att:IsA("Attachment") and (att.CFrame.Position - c.Position).Magnitude < 0.001 then
+				local twinAtt = visual:FindFirstChild(att.Name)
+				if twinAtt and twinAtt:IsA("Attachment") then fresh = twinAtt.CFrame * (att.CFrame:Inverse() * c) end
+				break
+			end
+		end
+		entry.key, entry.c, entry.fresh = key, c, fresh
+		joint[side] = visual
+		joint[key] = fresh
+	else
+		joint[side] = visual
+	end
+	rig.retargeted[joint] = entry
+end
+
+function WorldState.avatarUnretarget(rig)
+	for joint, entry in pairs(rig.retargeted or {}) do
+		pcall(function()
+			if joint.Parent and joint[entry.side] == entry.visual then
+				joint[entry.side] = entry.real
+				if entry.key and joint[entry.key] == entry.fresh then joint[entry.key] = entry.c end
+			end
+		end)
+	end
+	rig.retargeted = {}
+end
+
 function WorldState.avatarDressRig(char, hum, source, look, rec)
 	local root = char:FindFirstChild("HumanoidRootPart")
 	if not (root and root:IsA("BasePart")) then return false end
@@ -18798,16 +18934,21 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	copyHum.BreakJointsOnDeath = false
 	copyHum.AutomaticScalingEnabled = false
 	if donor then WorldState.avatarAdopt(copy, donor) end
-	local links = WorldState.avatarWeldRig(copy, char)
+	local built = WorldState.avatarChainRig(copy, char, hum, copyHum, copyRoot, root)
+	local links = built and built.links or WorldState.avatarWeldRig(copy, char)
 	if not links then
 		rec.model = nil
 		copy:Destroy()
 		return false
 	end
-	copyRoot.Transparency = 1
-	copyRoot.Anchored = true
-	copyRoot.CFrame = root.CFrame
-	local rig = { root = root, copy = copyRoot, hum = hum, body = copyHum, links = links, welded = true, extras = {} }
+	if not built then
+		copyRoot.Transparency = 1
+		copyRoot.Anchored = true
+		copyRoot.CFrame = root.CFrame
+	end
+	local rig = { root = root, copy = copyRoot, hum = hum, body = copyHum, links = links, welded = true, extras = {},
+		chain = built and built.chain, retargeted = {}, twinOf = {}, skip = {} }
+	for _, link in ipairs(links) do rig.twinOf[link.target] = link.part end
 	rec.rig = rig
 	local twin = {}
 	for _, link in ipairs(links) do twin[link.part] = link.target end
@@ -18883,6 +19024,17 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 		end
 	end
 	for _, target in ipairs(char:GetChildren()) do hide(target) end
+	for _, h in ipairs(rec.hidden) do rig.skip[h[1]] = true end
+	if rig.chain then
+		for _, d in ipairs(char:GetDescendants()) do pcall(WorldState.avatarRetarget, rec, rig, d) end
+		WorldState.avatarListen(rec, char.DescendantAdded, function(d)
+			if d:IsA("JointInstance") or d:IsA("WeldConstraint") then
+				task.defer(function()
+					if rec.rig == rig then pcall(WorldState.avatarRetarget, rec, rig, d) end
+				end)
+			end
+		end)
+	end
 	for real, list in pairs(mirrors) do
 		local now = real.Transparency
 		if now ~= 1 and now > 0 then
@@ -22588,7 +22740,8 @@ do
 			mark = Instance.new("TextLabel")
 			mark.FontFace = face
 			mark.Text = glyph
-			mark.TextScaled = true
+			mark.TextScaled = false
+			mark.TextSize = math.clamp(label.AbsoluteSize.Y > 0 and label.AbsoluteSize.Y or 16, 12, 18)
 			mark.RichText = false
 			mark.TextColor3 = label.TextColor3
 			mark.TextTransparency = label.TextTransparency
@@ -22833,18 +22986,13 @@ do
 		icon.Size = UDim2.fromOffset(size, size)
 		icon.Position = position
 		icon.TextColor3 = Color3.new(1, 1, 1)
-		icon.TextScaled = true
+		icon.TextScaled = false
+		icon.TextSize = size
 		icon.Text = glyph
 		local ok, face = pcall(function() return Font.new(Alias.badgeFont, Enum.FontWeight.Regular, Enum.FontStyle.Normal) end)
 		if ok and face then icon.FontFace = face else icon.Text = "" end
 		icon.Parent = parent
 		return icon
-	end
-
-	function Alias.fakeDropClose()
-		local drop = Alias.fakeDropFrame
-		Alias.fakeDropFrame = nil
-		if drop then pcall(function() drop:Destroy() end) end
 	end
 
 	function Alias.fakeFriend(fake)
@@ -22892,121 +23040,224 @@ do
 		end)
 	end
 
-	function Alias.dropWatch()
-		if Alias.dropWatching then return end
+	Alias.snapProps = { "BackgroundColor3", "BackgroundTransparency", "ImageColor3", "ImageTransparency", "TextColor3", "TextTransparency" }
+	Alias.hoverDiff, Alias.selectDiff = {}, {}
+	Alias.rowRest = setmetatable({}, { __mode = "k" })
+	Alias.learned = setmetatable({}, { __mode = "k" })
+	Alias.cloneRest = setmetatable({}, { __mode = "k" })
+
+	function Alias.pathOf(root, d)
+		local parts = {}
+		while d and d ~= root do
+			table.insert(parts, 1, d.Name)
+			d = d.Parent
+		end
+		return table.concat(parts, "/")
+	end
+
+	function Alias.snap(root)
+		local out = {}
+		local list = root:GetDescendants()
+		table.insert(list, 1, root)
+		for _, d in ipairs(list) do
+			if d:IsA("GuiObject") and d.Name ~= "LocalFakeClick" and d.Name ~= "LogicHover" then
+				local path = d == root and "" or Alias.pathOf(root, d)
+				for _, prop in ipairs(Alias.snapProps) do
+					local ok, v = pcall(function() return d[prop] end)
+					if ok and v ~= nil then out[path .. "|" .. prop] = v end
+				end
+			end
+		end
+		return out
+	end
+
+	function Alias.diff(a, b)
+		local out, any = {}, false
+		for k, v in pairs(b) do
+			if a[k] ~= nil and a[k] ~= v then
+				out[k] = v
+				any = true
+			end
+		end
+		return any and out or nil
+	end
+
+	function Alias.applyDiff(clone, diff, restore)
+		if not (clone and diff) then return end
+		local rest = Alias.cloneRest[clone]
+		local index = {}
+		local list = clone:GetDescendants()
+		table.insert(list, 1, clone)
+		for _, d in ipairs(list) do index[d == clone and "" or Alias.pathOf(clone, d)] = d end
+		for key, value in pairs(diff) do
+			local path, prop = key:match("^(.*)|([^|]+)$")
+			local inst = path and index[path]
+			if inst then
+				local v = value
+				if restore then v = rest and rest[key] end
+				if v ~= nil then pcall(function() inst[prop] = v end) end
+			end
+		end
+	end
+
+	function Alias.learnRow(row, key)
+		if Alias.learned[row] then return end
+		Alias.learned[row] = true
+		Alias.rowRest[row] = Alias.snap(row)
+		row.MouseEnter:Connect(function()
+			task.delay(0.15, function()
+				if not row.Parent or not Alias.rowRest[row] then return end
+				local found = Alias.diff(Alias.rowRest[row], Alias.snap(row))
+				if found then Alias.hoverDiff[key] = found end
+			end)
+		end)
+		row.MouseLeave:Connect(function()
+			task.delay(0.35, function()
+				if row.Parent then Alias.rowRest[row] = Alias.snap(row) end
+			end)
+		end)
+	end
+
+	function Alias.learnRows()
+		local now = clock()
+		if Alias.learnNext and now < Alias.learnNext then return end
+		Alias.learnNext = now + 2
 		local root = Gui:FindFirstChild("PlayerList")
 		if not root then return end
-		Alias.dropWatching = true
-		root.DescendantAdded:Connect(function(d)
-			if d.Name == "PlayerDropDown" then
-				task.delay(0.35, function() pcall(Alias.dropGrab, d) end)
-			end
-		end)
-		local open = root:FindFirstChild("PlayerDropDown", true)
-		if open then task.spawn(pcall, Alias.dropGrab, open) end
-	end
-
-	function Alias.dropGrab(drop)
-		if not (drop.Parent and drop:IsA("GuiObject")) or drop.AbsoluteSize.X < 20 then return end
-		local source
-		for _, d in ipairs(drop:GetDescendants()) do
-			if d:IsA("TextLabel") and d.Text:sub(1, 1) == "@" then
-				local name = d.Text:sub(2):lower()
-				for _, p in ipairs(Players:GetPlayers()) do
-					if p.Name:lower() == name then source = p end
-				end
-			end
-		end
-		if not source then return end
-		local root = Gui:FindFirstChild("PlayerList")
-		local row = root and root:FindFirstChild("PlayerEntry_" .. tostring(source.UserId), true)
-		local copy = WorldState.avatarKeep(drop)
-		if not copy then return end
-		local old = Alias.dropTemplate
-		Alias.dropTemplate, Alias.dropSource = copy, source
-		Alias.dropSize = drop.AbsoluteSize
-		if row and row:IsA("GuiObject") then
-			Alias.dropShift = drop.AbsolutePosition - row.AbsolutePosition
-		else
-			Alias.dropShift = Vector2.new(-drop.AbsoluteSize.X - 6, 0)
-		end
-		if old then pcall(function() old:Destroy() end) end
-	end
-
-	function Alias.dropProbe()
-		local root = Gui:FindFirstChild("PlayerList")
-		if not root then return false end
-		local okV, vim = pcall(function() return game:GetService("VirtualInputManager") end)
-		if not (okV and vim) then return false end
-		for _, p in ipairs(Alias.fakeOrder()) do
+		local seen = 0
+		for _, p in ipairs(Players:GetPlayers()) do
 			local row = root:FindFirstChild("PlayerEntry_" .. tostring(p.UserId), true)
-			local shown = row and row:IsA("GuiObject") and row.AbsoluteSize.X > 0
-			local node = row
-			while shown and node and node ~= Gui do
-				if (node:IsA("GuiObject") and not node.Visible) or (node:IsA("LayerCollector") and not node.Enabled) then shown = false end
-				node = node.Parent
+			if row and row:IsA("GuiObject") then
+				pcall(Alias.learnRow, row, "list")
+				seen += 1
+				if seen >= 12 then break end
 			end
-			if shown then
-				local at = row.AbsolutePosition + row.AbsoluteSize / 2 + GuiService:GetGuiInset()
-				local function click()
-					pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, true, game, 0)
-					task.wait(0.03)
-					pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, false, game, 0)
-				end
-				click()
-				for _ = 1, 24 do
-					if Alias.dropTemplate then break end
-					task.wait(0.05)
-				end
-				if root:FindFirstChild("PlayerDropDown", true) then click() end
-				return Alias.dropTemplate ~= nil
-			end
+		end
+	end
+
+	function Alias.hover(clone, key, on)
+		if not (clone and clone.Parent) then return end
+		local diff = Alias.hoverDiff[key]
+		local overlay = clone:FindFirstChild("LogicHover")
+		if diff then
+			if overlay then overlay.Visible = false end
+			Alias.applyDiff(clone, diff, not on)
+			return
+		end
+		if not overlay then
+			overlay = Instance.new("Frame")
+			overlay.Name = "LogicHover"
+			overlay.Size = UDim2.fromScale(1, 1)
+			overlay.BackgroundColor3 = Color3.new(1, 1, 1)
+			overlay.BackgroundTransparency = 0.92
+			overlay.BorderSizePixel = 0
+			overlay.ZIndex = 0
+			overlay.Active = false
+			overlay.Parent = clone
+		end
+		overlay.Visible = on
+	end
+
+	Alias.spring = 2 * math.pi * 4
+
+	function Alias.springStep(s, dt)
+		local w = Alias.spring
+		local x0, v0 = s.x - s.goal, s.v
+		local e = math.exp(-w * dt)
+		local b = v0 + w * x0
+		s.x = s.goal + (x0 + b * dt) * e
+		s.v = (v0 - w * b * dt) * e
+		if math.abs(s.x - s.goal) < 0.001 and math.abs(s.v) < 0.01 then
+			s.x, s.v = s.goal, 0
+			return true
 		end
 		return false
 	end
 
-	function Alias.fakeDropReal(fake, anchor)
-		local template = Alias.dropTemplate
-		if not template then return false end
-		Alias.fakeDropClose()
-		local shield = Instance.new("TextButton")
-		shield.Name = "LogicFakeDrop"
-		shield.Size = UDim2.fromScale(1, 1)
-		shield.BackgroundTransparency = 1
-		shield.BorderSizePixel = 0
-		shield.Text = ""
-		shield.AutoButtonColor = false
-		shield.Selectable = false
-		shield.ZIndex = 499
-		shield.Parent = Screen
-		shield.MouseButton1Click:Connect(Alias.fakeDropClose)
-		shield.MouseButton2Click:Connect(Alias.fakeDropClose)
-		Alias.fakeDropFrame = shield
-		local copy = template:Clone()
-		copy.Name = "PlayerDropDown"
-		pcall(Alias.fakeTexts, copy, fake, Alias.dropSource, "menu")
-		local size = Alias.dropSize
-		local origin = Screen.AbsolutePosition
-		local view = Screen.AbsoluteSize
-		local x, y
-		if anchor and anchor.Parent then
-			local at = anchor.AbsolutePosition + Alias.dropShift - origin
-			x, y = at.X, at.Y
-		else
-			local at = Theme.screenPoint()
-			x, y = at.X + 4, at.Y + 4
+	function Alias.slide(inner, from, to, done)
+		local s = { x = from, v = 0, goal = to }
+		local conn
+		inner.Position = UDim2.new(from, 0, 0, 0)
+		inner.Visible = true
+		conn = RunService.RenderStepped:Connect(function(dt)
+			if not inner.Parent then
+				conn:Disconnect()
+				return
+			end
+			local finished = Alias.springStep(s, math.min(dt, 0.1))
+			inner.Position = UDim2.new(s.x, 0, 0, 0)
+			if finished then
+				conn:Disconnect()
+				if to >= 1 then inner.Visible = false end
+				if done then pcall(done) end
+			end
+		end)
+		return conn
+	end
+
+	function Alias.fakeDropClose(instant)
+		local st = Alias.dropState
+		Alias.dropState = nil
+		Alias.fakeDropFrame = nil
+		if not st then return end
+		if st.anchor and Alias.selectDiff.list then Alias.applyDiff(st.anchor, Alias.selectDiff.list, true) end
+		if st.slideConn then st.slideConn:Disconnect() end
+		local root = st.root
+		if instant or not (st.inner and st.inner.Parent) then
+			pcall(function() root:Destroy() end)
+			return
 		end
-		x = math.clamp(x, 4, math.max(4, view.X - size.X - 4))
-		y = math.clamp(y, 4, math.max(4, view.Y - size.Y - 4))
-		copy.AnchorPoint = Vector2.new(0, 0)
-		copy.Position = UDim2.fromOffset(x, y)
-		copy.Size = UDim2.fromOffset(size.X, size.Y)
-		copy.Visible = true
-		local all = copy:GetDescendants()
-		table.insert(all, copy)
-		for _, d in ipairs(all) do
-			if d:IsA("GuiObject") then d.ZIndex = 500 + math.max(d.ZIndex, 0) end
+		Alias.slide(st.inner, st.inner.Position.X.Scale, 1, function() root:Destroy() end)
+	end
+
+	function Alias.dropOpened(fake, root, inner, anchor)
+		Alias.dropState = { fake = fake, root = root, inner = inner, anchor = anchor }
+		Alias.fakeDropFrame = root
+		if anchor and Alias.selectDiff.list then Alias.applyDiff(anchor, Alias.selectDiff.list, false) end
+		Alias.dropState.slideConn = Alias.slide(inner, 1, 0)
+		pcall(Alias.hideReal)
+		if not Alias.dropInput then
+			Alias.dropInput = UserInputService.InputBegan:Connect(function(input)
+				local st = Alias.dropState
+				if not st then return end
+				local t = input.UserInputType
+				if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+				local at = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+				local function inside(g)
+					if not (g and g.Parent) then return false end
+					local p, sz = g.AbsolutePosition, g.AbsoluteSize
+					return at.X >= p.X and at.X <= p.X + sz.X and at.Y >= p.Y and at.Y <= p.Y + sz.Y
+				end
+				if inside(st.inner) then return end
+				for _, f in ipairs(Alias.fakes) do
+					if inside(f.row) or inside(f.menuRow) then return end
+				end
+				Alias.fakeDropClose()
+			end)
 		end
+	end
+
+	function Alias.hideReal()
+		local list = Gui:FindFirstChild("PlayerList")
+		local real = list and list:FindFirstChild("PlayerDropDown", true)
+		local inner = real and real:FindFirstChild("InnerFrame")
+		if not (inner and inner:IsA("GuiObject") and inner.Visible) then return end
+		Alias.slide(inner, inner.Position.X.Scale, 1)
+		if not Alias.realWatch or Alias.realWatch.inner ~= inner then
+			if Alias.realWatch then Alias.realWatch.conn:Disconnect() end
+			local conn = inner:GetPropertyChangedSignal("Visible"):Connect(function()
+				if inner.Visible and Alias.dropState and inner.Position.X.Scale > 0.5 then
+					task.defer(function()
+						if inner.Visible then Alias.fakeDropClose() end
+					end)
+				end
+			end)
+			Alias.realWatch = { inner = inner, conn = conn }
+		end
+	end
+
+	function Alias.dropButtons(root, fake)
+		local all = root:GetDescendants()
 		local function textOf(button)
 			local parts = {}
 			if button:IsA("TextButton") then parts[1] = button.Text end
@@ -23036,8 +23287,21 @@ do
 					if fake.blocked then relabel(d, "block", "Unblock") end
 				elseif text:find("report", 1, true) then
 					action = function() Alias.fakeReport(fake) end
-				elseif text:find("examine", 1, true) or text:find("inspect", 1, true) or text:find("avatar", 1, true) or text:find("profile", 1, true) then
+				elseif text:find("examine", 1, true) or text:find("inspect", 1, true) or text:find("avatar", 1, true) then
 					action = function() Alias.fakeProfile(fake) end
+				end
+				local hover = d:FindFirstChild("HoverBackground")
+				if hover and hover:IsA("GuiObject") then
+					local useImage = hover:IsA("ImageLabel") and hover.Image ~= ""
+					local function paint(t)
+						if useImage then hover.ImageTransparency = t else hover.BackgroundTransparency = t end
+						hover.BackgroundColor3 = Alias.dropHoverColor or Color3.new(1, 1, 1)
+						if useImage then hover.ImageColor3 = Alias.dropHoverColor or Color3.new(1, 1, 1) end
+					end
+					paint(1)
+					d.MouseEnter:Connect(function() paint(Alias.dropHoverT or 0.92) end)
+					d.MouseLeave:Connect(function() paint(1) end)
+					d.MouseButton1Down:Connect(function() paint(Alias.dropPressT or 0.84) end)
 				end
 				if action then
 					d.MouseButton1Click:Connect(function()
@@ -23047,12 +23311,161 @@ do
 				end
 			end
 		end
-		copy.Parent = shield
+	end
+
+	function Alias.dropWatch()
+		if Alias.dropWatching then return end
+		local root = Gui:FindFirstChild("PlayerList")
+		if not root then return end
+		Alias.dropWatching = true
+		root.DescendantAdded:Connect(function(d)
+			if d.Name == "PlayerDropDown" then
+				if Alias.dropState then task.defer(Alias.fakeDropClose) end
+				task.delay(0.6, function() pcall(Alias.dropGrab, d) end)
+			elseif d.Name == "HoverBackground" and d:IsA("GuiObject") then
+				d:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
+					local t = d.BackgroundTransparency
+					if t < 0.999 then
+						if not Alias.dropHoverT or t > (Alias.dropPressT or 0) then Alias.dropHoverT = math.max(t, Alias.dropHoverT or 0) end
+						Alias.dropHoverColor = d.BackgroundColor3
+					end
+				end)
+			end
+		end)
+		local open = root:FindFirstChild("PlayerDropDown", true)
+		if open then task.spawn(pcall, Alias.dropGrab, open) end
+	end
+
+	function Alias.dropGrab(drop)
+		if not (drop.Parent and drop:IsA("GuiObject")) or drop.AbsoluteSize.X < 20 then return end
+		local inner = drop:FindFirstChild("InnerFrame")
+		if inner and inner:IsA("GuiObject") and inner.Position.X.Scale > 0.05 then return end
+		local source
+		for _, d in ipairs(drop:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Text:sub(1, 1) == "@" then
+				local name = d.Text:sub(2):lower()
+				for _, p in ipairs(Players:GetPlayers()) do
+					if p.Name:lower() == name then source = p end
+				end
+			end
+		end
+		if not source then return end
+		local root = Gui:FindFirstChild("PlayerList")
+		local row = root and root:FindFirstChild("PlayerEntry_" .. tostring(source.UserId), true)
+		local copy = WorldState.avatarKeep(drop)
+		if not copy then return end
+		for _, d in ipairs(copy:GetDescendants()) do
+			if d.Name == "HoverBackground" and d:IsA("GuiObject") then
+				d.BackgroundTransparency = 1
+				if d:IsA("ImageLabel") and d.Image ~= "" then d.ImageTransparency = 1 end
+			end
+		end
+		local old = Alias.dropTemplate
+		Alias.dropTemplate, Alias.dropSource, Alias.dropParent = copy, source, drop.Parent
+		Alias.dropSize = drop.AbsoluteSize
+		if row and row:IsA("GuiObject") then
+			Alias.dropShift = drop.AbsolutePosition - row.AbsolutePosition
+			if Alias.rowRest[row] then
+				local found = Alias.diff(Alias.rowRest[row], Alias.snap(row))
+				if found then Alias.selectDiff.list = found end
+			end
+		else
+			Alias.dropShift = Vector2.new(-drop.AbsoluteSize.X, 0)
+		end
+		if old then pcall(function() old:Destroy() end) end
+	end
+
+	function Alias.dropProbe()
+		local root = Gui:FindFirstChild("PlayerList")
+		if not root then return false end
+		local okV, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+		if not (okV and vim) then return false end
+		for _, p in ipairs(Alias.fakeOrder()) do
+			local row = root:FindFirstChild("PlayerEntry_" .. tostring(p.UserId), true)
+			local shown = row and row:IsA("GuiObject") and row.AbsoluteSize.X > 0
+			local node = row
+			while shown and node and node ~= Gui do
+				if (node:IsA("GuiObject") and not node.Visible) or (node:IsA("LayerCollector") and not node.Enabled) then shown = false end
+				node = node.Parent
+			end
+			if shown then
+				local at = row.AbsolutePosition + row.AbsoluteSize / 2 + GuiService:GetGuiInset()
+				local function click()
+					pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, true, game, 0)
+					task.wait(0.03)
+					pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, false, game, 0)
+				end
+				click()
+				for _ = 1, 30 do
+					if Alias.dropTemplate then break end
+					task.wait(0.05)
+				end
+				if root:FindFirstChild("PlayerDropDown", true) then click() end
+				return Alias.dropTemplate ~= nil
+			end
+		end
+		return false
+	end
+
+	function Alias.fakeDropReal(fake, anchor)
+		local template = Alias.dropTemplate
+		if not template then return false end
+		Alias.fakeDropClose(true)
+		local copy = template:Clone()
+		copy.Name = "LogicFakeDropDown"
+		pcall(Alias.fakeTexts, copy, fake, Alias.dropSource, "menu")
+		local inner = copy:FindFirstChild("InnerFrame")
+		local size = Alias.dropSize
+		local parent = Alias.dropParent
+		local list = Gui:FindFirstChild("PlayerList")
+		local inList = anchor and anchor.Parent and parent and parent.Parent and list and parent:IsDescendantOf(list)
+		local view = Screen.AbsoluteSize
+		if inList then
+			copy.Parent = parent
+			local wantY = anchor.AbsolutePosition.Y + Alias.dropShift.Y
+			if wantY + size.Y > view.Y - 4 then wantY = view.Y - 4 - size.Y end
+			copy.Position = UDim2.new(copy.Position.X.Scale, copy.Position.X.Offset, 0, copy.Position.Y.Offset + (wantY - copy.AbsolutePosition.Y))
+		else
+			local holder = Instance.new("Frame")
+			holder.Name = "LogicFakeDrop"
+			holder.BackgroundTransparency = 1
+			holder.Size = UDim2.fromScale(1, 1)
+			holder.ZIndex = 499
+			holder.Parent = Screen
+			local origin = Screen.AbsolutePosition
+			local at
+			if anchor and anchor.Parent then
+				at = anchor.AbsolutePosition + Alias.dropShift - origin
+			else
+				at = Theme.screenPoint() + Vector2.new(4, 4)
+			end
+			local x = math.clamp(at.X, 4, math.max(4, view.X - size.X - 4))
+			local y = math.clamp(at.Y, 4, math.max(4, view.Y - size.Y - 4))
+			copy.AnchorPoint = Vector2.new(0, 0)
+			copy.Position = UDim2.fromOffset(x, y)
+			copy.Size = UDim2.fromOffset(size.X, size.Y)
+			local all = copy:GetDescendants()
+			table.insert(all, copy)
+			for _, d in ipairs(all) do
+				if d:IsA("GuiObject") then d.ZIndex = 500 + math.max(d.ZIndex, 0) end
+			end
+			copy.Parent = holder
+			copy = holder
+		end
+		Alias.dropButtons(copy, fake)
+		if not inner then
+			inner = Instance.new("Frame")
+		end
+		Alias.dropOpened(fake, copy, inner, inList and anchor or nil)
 		return true
 	end
 
 	function Alias.fakeDrop(fake, anchor)
 		pcall(Alias.dropWatch)
+		if Alias.dropState and Alias.dropState.fake == fake then
+			Alias.fakeDropClose()
+			return
+		end
 		if Alias.fakeDropReal(fake, anchor) then return end
 		if anchor and anchor.Parent and not Alias.dropProbing then
 			Alias.dropProbing = true
@@ -23071,7 +23484,7 @@ do
 	end
 
 	function Alias.fakeDropCopy(fake, anchor)
-		Alias.fakeDropClose()
+		Alias.fakeDropClose(true)
 		local width, headH, itemH = 300, 76, 48
 		local items = {
 			{ fake.friend and "person-clock" or "person-plus", fake.friend and "Cancel friend request" or "Friend request", function() Alias.fakeFriend(fake) end },
@@ -23079,19 +23492,18 @@ do
 			{ "circle-slash", fake.blocked and "Unblock" or "Block", function() Alias.fakeBlock(fake) end },
 			{ "flag", "Report Abuse", function() Alias.fakeReport(fake) end },
 		}
-		local shield = Instance.new("TextButton")
+		local shield = Instance.new("Frame")
 		shield.Name = "LogicFakeDrop"
 		shield.Size = UDim2.fromScale(1, 1)
 		shield.BackgroundTransparency = 1
 		shield.BorderSizePixel = 0
-		shield.Text = ""
-		shield.AutoButtonColor = false
-		shield.Selectable = false
 		shield.ZIndex = 400
 		shield.Parent = Screen
-		shield.MouseButton1Click:Connect(Alias.fakeDropClose)
-		shield.MouseButton2Click:Connect(Alias.fakeDropClose)
-		Alias.fakeDropFrame = shield
+		local clip = Instance.new("Frame")
+		clip.BackgroundTransparency = 1
+		clip.ClipsDescendants = true
+		clip.ZIndex = 400
+		clip.Parent = shield
 		local box = Instance.new("TextButton")
 		box.Text = ""
 		box.AutoButtonColor = false
@@ -23102,7 +23514,7 @@ do
 		box.BorderSizePixel = 0
 		box.ZIndex = 401
 		box.ClipsDescendants = true
-		box.Parent = shield
+		box.Parent = clip
 		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
 		local origin = Screen.AbsolutePosition
 		local view = Screen.AbsoluteSize
@@ -23117,7 +23529,9 @@ do
 		end
 		x = math.clamp(x, 4, math.max(4, view.X - width - 4))
 		y = math.clamp(y, 4, math.max(4, view.Y - box.Size.Y.Offset - 4))
-		box.Position = UDim2.fromOffset(x, y)
+		clip.Position = UDim2.fromOffset(x, y)
+		clip.Size = box.Size
+		box.Position = UDim2.new(1, 0, 0, 0)
 		local medium, bold = Alias.fakeFont(Enum.FontWeight.Medium), Alias.fakeFont(Enum.FontWeight.Bold)
 		local thumb = Instance.new("ImageLabel")
 		thumb.Position = UDim2.fromOffset(8, 6)
@@ -23182,6 +23596,7 @@ do
 				pcall(spec[3])
 			end)
 		end
+		Alias.dropOpened(fake, shield, box, anchor)
 	end
 
 	function Alias.fakeTexts(clone, fake, source, area)
@@ -23264,40 +23679,76 @@ do
 			return nil
 		end
 		local robloxGui = Gui:FindFirstChild("RobloxGui")
+		local okOpen, open = pcall(function() return game:GetService("GuiService").MenuIsOpen end)
+		if not (okOpen and open) then return nil end
 		if robloxGui then
 			for _, p in ipairs(Alias.fakeOrder()) do
 				local row = robloxGui:FindFirstChild("PlayerLabel" .. p.Name, true)
-				if row and row:IsA("GuiObject") then return row, p end
+				if row and row:IsA("GuiObject") and Alias.onScreen(row) then return row, p end
 			end
 		end
-		local okOpen, open = pcall(function() return game:GetService("GuiService").MenuIsOpen end)
-		if not (okOpen and open) then return nil end
 		local names = {}
-		for _, p in ipairs(Players:GetPlayers()) do names["@" .. p.Name:lower()] = p end
-		local best, bestPlayer
-		local list = Gui:FindFirstChild("PlayerList")
-		for _, d in ipairs(Gui:GetDescendants()) do
-			if d:IsA("TextLabel") and d.Visible and d.Text:sub(1, 1) == "@" and not (list and d:IsDescendantOf(list))
-				and not (Screen and d:IsDescendantOf(Screen)) then
-				local p = names[d.Text:lower()]
-				if p then
-					local node = d
-					for _ = 1, 10 do
-						local parent = node.Parent
-						if not parent or parent == Gui then break end
-						if parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
-							if node:IsA("GuiObject") and node.Name ~= "LocalFakeLabel" and node.Name ~= "LocalFakePlayer" then
-								if p ~= LocalPlayer then return node, p end
-								best, bestPlayer = best or node, bestPlayer or p
-							end
-							break
-						end
-						node = parent
-					end
+		for _, p in ipairs(Players:GetPlayers()) do names[p.Name:lower()] = p end
+		local function playerOf(label)
+			if not label:IsA("TextLabel") then return nil end
+			local text = label.Text
+			if text:sub(1, 1) ~= "@" then return nil end
+			text = text:sub(2):lower()
+			local exact = names[text]
+			if exact then return exact end
+			local cut = text:match("^(.-)%.%.%.$") or text:match("^(.-)\226\128\166$")
+			if cut and #cut >= 3 then
+				for name, p in pairs(names) do
+					if name:sub(1, #cut) == cut then return p end
 				end
+			end
+			return nil
+		end
+		local list = Gui:FindFirstChild("PlayerList")
+		local labels = {}
+		for _, d in ipairs(Gui:GetDescendants()) do
+			if d:IsA("TextLabel") and not (list and d:IsDescendantOf(list)) and not (Screen and d:IsDescendantOf(Screen)) then
+				local p = playerOf(d)
+				if p and Alias.onScreen(d) then labels[#labels + 1] = { d, p } end
+			end
+		end
+		local function holds(node)
+			for _, d in ipairs(node:GetDescendants()) do
+				if d:IsA("TextLabel") and playerOf(d) then return true end
+			end
+			return false
+		end
+		local best, bestPlayer
+		for _, item in ipairs(labels) do
+			local node, p = item[1], item[2]
+			for _ = 1, 10 do
+				local parent = node.Parent
+				if not parent or parent == Gui then break end
+				local cards = 0
+				for _, sibling in ipairs(parent:GetChildren()) do
+					if sibling:IsA("GuiObject") and sibling.Name ~= "LocalFakeLabel" and holds(sibling) then cards += 1 end
+				end
+				if cards >= 2 or parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
+					if node:IsA("GuiObject") and node.Name ~= "LocalFakeLabel" and node.Name ~= "LocalFakePlayer" then
+						if p ~= LocalPlayer then return node, p end
+						best, bestPlayer = best or node, bestPlayer or p
+					end
+					break
+				end
+				node = parent
 			end
 		end
 		return best, bestPlayer
+	end
+
+	function Alias.onScreen(g)
+		if not (g and g.Parent and g:IsA("GuiObject")) or g.AbsoluteSize.X <= 0 or g.AbsoluteSize.Y <= 0 then return false end
+		local node = g
+		while node and node ~= Gui and node ~= game do
+			if (node:IsA("GuiObject") and not node.Visible) or (node:IsA("LayerCollector") and not node.Enabled) then return false end
+			node = node.Parent
+		end
+		return true
 	end
 
 	function Alias.fakeSlot(row, clone, fake)
@@ -23346,6 +23797,9 @@ do
 		hit.ZIndex = 0
 		hit.Parent = clone
 		hit.MouseButton1Click:Connect(function() pcall(Alias.fakeDrop, fake, area == "list" and clone or nil) end)
+		Alias.cloneRest[clone] = Alias.snap(clone)
+		clone.MouseEnter:Connect(function() pcall(Alias.hover, clone, area, true) end)
+		clone.MouseLeave:Connect(function() pcall(Alias.hover, clone, area, false) end)
 		Alias.fakeFriendIcons(fake)
 	end
 
@@ -23371,6 +23825,13 @@ do
 		for _, spec in ipairs({ { "list", "row", "LocalFakePlayer" }, { "menu", "menuRow", "LocalFakeLabel" } }) do
 			local area, slot = spec[1], spec[2]
 			local clone, source = fake[slot], fake[slot .. "Source"]
+			if area == "menu" and clone and clone.Parent and source and source.Parent == clone.Parent and not Alias.onScreen(source) then
+				local okOpen, open = pcall(function() return GuiService.MenuIsOpen end)
+				if okOpen and open then
+					pcall(function() clone:Destroy() end)
+					clone, fake[slot] = nil, nil
+				end
+			end
 			if clone and clone.Parent and source and source.Parent == clone.Parent then
 				pcall(Alias.fakeSlot, source, clone, fake)
 			elseif now >= (fake[slot .. "Next"] or 0) then
@@ -23419,7 +23880,7 @@ do
 		local index = table.find(Alias.fakes, fake)
 		if index then table.remove(Alias.fakes, index) end
 		if Alias.placing and Alias.placing.fake == fake then Alias.placing.finish(false) end
-		Alias.fakeDropClose()
+		if Alias.dropState and Alias.dropState.fake == fake then Alias.fakeDropClose(true) end
 		if fake.track then pcall(function() fake.track:Stop(0) end) end
 		if fake.model then pcall(function() fake.model:Destroy() end) end
 		if fake.row then pcall(function() fake.row:Destroy() end) end
@@ -23432,9 +23893,12 @@ do
 		Alias.fakeLooping = true
 		task.spawn(function()
 			while #Alias.fakes > 0 and not WorldState.avatar.closed do
+				pcall(Alias.dropWatch)
+				pcall(Alias.learnRows)
 				for _, fake in ipairs(table.clone(Alias.fakes)) do
 					if fake.model and not fake.model.Parent then fake.model.Parent = workspace end
 					pcall(Alias.fakeRow, fake)
+					if fake.menuRowSource and fake.menuRowSource.Parent then pcall(Alias.learnRow, fake.menuRowSource, "menu") end
 				end
 				task.wait(0.5)
 			end
@@ -30122,6 +30586,7 @@ bind(UserInputService.InputChanged, function(input)
 end)
 
 bind(RunService.Stepped, function()
+	if next(WorldState.avatar.applied) then pcall(WorldState.avatarSync) end
 	if next(WorldState.avatar.applied) or (WorldState.playerAlias and #WorldState.playerAlias.fakes > 0) then
 		WorldState.avatarNoCollide()
 	end
