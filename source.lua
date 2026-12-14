@@ -10310,6 +10310,36 @@ function Flick3DState.reached(camera, part, x, y, finishReached)
 	return finishReached == true
 end
 
+Flick3DState.lockRem = { 0, 0 }
+
+function Flick3DState.lockedCounts(camera, sx, sy)
+	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default or not camera then return sx, sy end
+	local L = Flick3DState
+	local look = camera.CFrame.LookVector
+	if L.lockFrame == FrameId - 1 and L.lockLook and look:Dot(L.lockLook) > 0.99999999 and (L.lockWait or 0) < 2 then
+		L.lockWait = (L.lockWait or 0) + 1
+		L.lockFrame = FrameId
+		return 0, 0
+	end
+	L.lockWait = 0
+	local view = camera.ViewportSize
+	local f = (view.Y * 0.5) / math.tan(math.rad(math.clamp(camera.FieldOfView, 1, 120)) * 0.5)
+	local okSens, sens = pcall(function() return UserSettings():GetService("UserGameSettings").MouseSensitivity end)
+	if not (okSens and type(sens) == "number" and sens > 0) then sens = 1 end
+	local mouse = UserInputService:GetMouseLocation()
+	local cx, cy = mouse.X - view.X * 0.5, mouse.Y - view.Y * 0.5
+	local yaw = math.atan((cx + sx) / f) - math.atan(cx / f)
+	local pitch = math.atan((cy + sy) / f) - math.atan(cy / f)
+	local px = yaw / (math.rad(0.5) * sens) + L.lockRem[1]
+	local py = pitch / (math.rad(0.5) * 0.77 * sens) + L.lockRem[2]
+	local ix, iy = math.round(px), math.round(py)
+	L.lockRem[1], L.lockRem[2] = px - ix, py - iy
+	if ix ~= 0 or iy ~= 0 then
+		L.lockFrame, L.lockLook = FrameId, look
+	end
+	return ix, iy
+end
+
 function Flick3DState.noteMove(camera, sx, sy)
 	if math.abs(sx) + math.abs(sy) < 1 then return end
 	Flick3DState.moveFrame = FrameId
@@ -10991,8 +11021,11 @@ local function aim3DStep(dt)
 			end
 		end
 		if sx and (sx ~= 0 or sy ~= 0) then
-			moveCursor(sx, sy)
-			if shotPending then Flick3DState.noteMove(camera, sx, sy) end
+			sx, sy = Flick3DState.lockedCounts(camera, sx, sy)
+			if sx ~= 0 or sy ~= 0 then
+				moveCursor(sx, sy)
+				if shotPending then Flick3DState.noteMove(camera, sx, sy) end
+			end
 		end
 	end
 	return true
@@ -30287,7 +30320,8 @@ bind(RunService.RenderStepped, function(dt)
 		end
 	end
 	if sx and (sx ~= 0 or sy ~= 0) then
-		moveCursor(sx, sy)
+		sx, sy = Flick3DState.lockedCounts(Camera, sx, sy)
+		if sx ~= 0 or sy ~= 0 then moveCursor(sx, sy) end
 	end
 end)
 
