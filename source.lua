@@ -2791,6 +2791,15 @@ Theme.palettes = {
 	{ "Florense", "303030030303000000020202FFFFFF5B5B5BFAFAFA999999020202141414FFFFFF101010000000030303999999FAFAFA8E8E8EFAFAFAFFFFFF8E8E8E0202020C0C0C1010108E8E8E303030" },
 }
 
+Theme.paletteExtra = { "ButtonHover", "DangerText", "DangerFill", "DangerEdge", "PickRow" }
+Theme.paletteAll = table.clone(Theme.paletteKeys)
+for _, k in ipairs(Theme.paletteExtra) do table.insert(Theme.paletteAll, k) end
+Theme.paletteRole = {
+	Window = "win", KeyEmpty = "win", Title = "bg", TabOff = "bg", Panel = "card", TabOn = "card",
+	Text = "fg", TabOffText = "fg", TitleText = "fg", Sub = "mfg", TabOnText = "mfg", Accent = "pr", Section = "pr",
+	Hover = "hov", SliderBottom = "hov", SectionShade = "hov", TabBorder = "tb", WellLine = "tb",
+}
+
 function Theme.palette(name)
 	for _, e in ipairs(Theme.palettes) do
 		if e[1] == name then
@@ -2798,6 +2807,38 @@ function Theme.palette(name)
 			for i, k in ipairs(Theme.paletteKeys) do
 				local h = string.sub(e[2], i * 6 - 5, i * 6)
 				p[k] = Color3.fromRGB(tonumber(string.sub(h, 1, 2), 16), tonumber(string.sub(h, 3, 4), 16), tonumber(string.sub(h, 5, 6), 16))
+			end
+			local white = Color3.new(1, 1, 1)
+			p.ButtonHover = p.Elem:Lerp(p.Text, 0.07)
+			p.DangerText = p.Off:Lerp(Color3.fromRGB(255, 196, 200), 0.75)
+			p.DangerFill = p.Off:Lerp(p.Body, 0.6)
+			p.DangerEdge = p.Off:Lerp(white, 0.3)
+			p.PickRow = p.Accent:Lerp(p.Body, 0.55)
+			local used = { [16777215] = true, [0] = true }
+			local roles = {}
+			for _, k in ipairs(Theme.paletteAll) do
+				local role = Theme.paletteRole[k] or k
+				local c = roles[role]
+				if not c then
+					c = p[k]
+					local r, g, b = math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)
+					local tries = 0
+					while used[r * 65536 + g * 256 + b] and tries < 40 do
+						tries += 1
+						local d = r + g + b > 382 and -1 or 1
+						if tries % 3 == 1 then
+							b = math.clamp(b + d, 0, 255)
+						elseif tries % 3 == 2 then
+							g = math.clamp(g + d, 0, 255)
+						else
+							r = math.clamp(r + d, 0, 255)
+						end
+					end
+					used[r * 65536 + g * 256 + b] = true
+					c = Color3.fromRGB(r, g, b)
+					roles[role] = c
+				end
+				p[k] = c
 			end
 			return p
 		end
@@ -2820,7 +2861,7 @@ function Theme.setTheme(name, animate)
 	if not p then return false end
 	if Theme.themeFade then Theme.themeFade.finish() end
 	local map = {}
-	for _, k in ipairs(Theme.paletteKeys) do
+	for _, k in ipairs(Theme.paletteAll) do
 		local old = Theme[k]
 		if typeof(old) == "Color3" then
 			local key = Theme.rgbKey(old)
@@ -3318,14 +3359,14 @@ do
     local LOGIN_FILE = "Logic/login.json"
     local WEB = {
         button = Theme.Elem,
-        buttonHover = Color3.fromRGB(26, 26, 28),
+        buttonHover = Theme.ButtonHover,
         buttonBusy = Theme.Well,
         input = Theme.Elem,
         inputBorder = Theme.Border,
         focus = Theme.Accent,
         status = {
             info = { Theme.Elem, Theme.Border, Theme.Sub },
-            error = { Color3.fromRGB(34, 22, 23), Theme.Off, Color3.fromRGB(235, 176, 180) },
+            error = { Theme.DangerFill, Theme.Off, Theme.DangerText },
         },
     }
     local gate = { rememberMe = true, saved = nil, destroyed = false, order = 0 }
@@ -13039,7 +13080,7 @@ function Theme.roundButton(btn, danger)
 	local hovered, fades = false, {}
 	local function paint()
 		local danger2 = btn:GetAttribute("BaseStroke") == "Off"
-		local edge = hovered and (danger2 and Color3.fromRGB(150, 70, 74) or Theme.Hover) or (danger2 and Theme.Off or Theme.Border)
+		local edge = hovered and (danger2 and Theme.DangerEdge or Theme.Hover) or (danger2 and Theme.Off or Theme.Border)
 		local fillColor = hovered and Theme.Panel or Theme.Elem
 		for _, tw in ipairs(fades) do tw:Cancel() end
 		table.clear(fades)
@@ -14613,7 +14654,7 @@ local function createButton(page, text, color, fn)
 	local btn = newButton(page)
 	if color == Theme.Off then
 		btn:SetAttribute("BaseStroke", "Off")
-		btn.TextColor3 = Color3.fromRGB(235, 176, 180)
+		btn.TextColor3 = Theme.DangerText
 		local stroke = btn:FindFirstChildOfClass("UIStroke")
 		if stroke then stroke.Color = Theme.Off end
 	end
@@ -14646,7 +14687,7 @@ function Theme.actionRow(page, text, action, fn, opts)
 	btn.Parent = holder
 	Theme.roundButton(btn)
 	if opts and opts.danger then
-		btn.TextColor3 = Color3.fromRGB(235, 176, 180)
+		btn.TextColor3 = Theme.DangerText
 		local stroke = btn:FindFirstChildOfClass("UIStroke")
 		if stroke then stroke.Color = Theme.Off end
 	end
@@ -18652,8 +18693,6 @@ WorldState.avatarCover = {
 		RightUpperLeg = true, RightLowerLeg = true, RightFoot = true, ["Left Leg"] = true, ["Right Leg"] = true },
 }
 
-WorldState.avatarPick = Color3.fromRGB(0, 162, 255)
-WorldState.avatarRowPick = Color3.fromRGB(44, 93, 160)
 
 function WorldState.avatarStatus(text)
 	local label = WorldState.avatar.label
@@ -21301,7 +21340,7 @@ function WorldState.avatarGlow(part)
 	end
 	pcall(function() g.TextureID = "" end)
 	g.Material = Enum.Material.Neon
-	g.Color = WorldState.avatarPick
+	g.Color = Theme.Accent
 	g.Transparency = 0.55
 	g.Size = part.Size * 1.035
 	g.CFrame = part.CFrame
@@ -21846,7 +21885,7 @@ function WorldState.avatarRow(E, inst, depth, hasKids, order)
 	local row = Instance.new("TextButton")
 	row.Name = "Node"
 	row.Size = UDim2.new(1, 0, 0, 20)
-	row.BackgroundColor3 = selected and WorldState.avatarRowPick or Theme.Elem
+	row.BackgroundColor3 = selected and Theme.PickRow or Theme.Elem
 	row.BackgroundTransparency = selected and 0 or 1
 	row.BorderSizePixel = 0
 	row.AutoButtonColor = false
@@ -21886,7 +21925,7 @@ function WorldState.avatarRow(E, inst, depth, hasKids, order)
 	name.TextXAlignment = Enum.TextXAlignment.Left
 	name.TextTruncate = Enum.TextTruncate.AtEnd
 	name.Text = inst.Name
-	Theme.label(name, 15, selected and Color3.new(1, 1, 1) or Theme.Text)
+	Theme.label(name, 15, Theme.Text)
 	name.Parent = row
 	row.MouseEnter:Connect(function()
 		if A.selected ~= inst then row.BackgroundTransparency = 0.3 end
@@ -29022,7 +29061,7 @@ function Theme.contextMenu(at, title, specs)
 		Instance.new("UICorner", item).CornerRadius = Theme.Corner
 		local itemPad = Instance.new("UIPadding"); itemPad.PaddingLeft = UDim.new(0, 6); itemPad.Parent = item
 		local stroke = Theme.border(item, Theme.Border)
-		if spec.danger then item.TextColor3 = Color3.fromRGB(235, 176, 180) end
+		if spec.danger then item.TextColor3 = Theme.DangerText end
 		if spec.check ~= nil then
 			local mark = Instance.new("Frame")
 			mark.AnchorPoint = Vector2.new(1, 0.5)
@@ -29332,7 +29371,7 @@ do
 		Theme.describeAction(btn, p, text)
 		if color == Theme.Off then
 			btn:SetAttribute("BaseStroke", "Off")
-			btn.TextColor3 = Color3.fromRGB(235, 176, 180)
+			btn.TextColor3 = Theme.DangerText
 			local stroke = btn:FindFirstChildOfClass("UIStroke")
 			if stroke then stroke.Color = Theme.Off end
 		end
