@@ -9814,7 +9814,8 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		return Vector3.zero
 	end
 	local last = st.time
-	if st.root ~= root or not last or now < last or now - last > 0.25 or (st.lastPos and (position - st.lastPos).Magnitude > 14) then
+	if st.root ~= root or not last or now < last or now - last > 0.25
+		or (st.lastPos and (position - st.lastPos).Magnitude > 14 + (st.vel and st.vel.Magnitude or 0) * math.min(now - (st.changeAt or now), 2) * 1.6) then
 		table.clear(st)
 		st.root, st.hist, st.offset, st.frame = root, {}, Vector3.zero, Flick3DState.frameDt or 1 / 60
 		st.start = now
@@ -9824,18 +9825,19 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	st.time, st.lastPos = now, position
 	local hist = st.hist
 	local n = #hist
-	if n == 0 or now - hist[n].t >= 1 / 90 then
+	local moved = not st.changePos or (position - st.changePos).Magnitude > 1e-3
+	if n == 0 or (now - hist[n].t >= 1 / 90 and (moved or now - hist[n].t >= math.max(0.25, (st.interval or 0) * 3))) then
 		hist[n + 1] = { t = now, p = position }
 		n += 1
 	end
-	if not st.changePos or (position - st.changePos).Magnitude > 1e-3 then
+	if moved then
 		if st.changeAt and now > st.changeAt then
 			local gap = math.min(now - st.changeAt, 0.25)
 			st.interval = st.interval and (st.interval + (gap - st.interval) * 0.2) or gap
 		end
 		st.changePos, st.changeAt = position, now
 	end
-	local window = 0.2
+	local window = math.clamp((st.interval or 1 / 60) * 4, 0.2, 0.6)
 	while n > 3 and now - hist[1].t > window do
 		table.remove(hist, 1)
 		n -= 1
@@ -9904,7 +9906,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local speed = W.kind == "Projectile" and W.speed or 0
 	if speed > 0 then travel = math.min(distance / speed, 1.5) end
 	local own = ping * 0.5
-	local horizon = math.clamp((base or 0) + own + server + 0.04 + st.frame * 0.5 + travel, 0, 0.3 + travel) * scale
+	local horizon = math.clamp((base or 0) + own + server + 0.04 + st.frame * 0.5 + travel, 0, 0.3 + travel + math.clamp(ping - 0.1, 0, 0.5)) * scale
 	local confidence = math.clamp(quality / (1 + G.pingJitter * 5), 0, 1)
 	local goal = Vector3.zero
 	local t = 0
@@ -9950,6 +9952,11 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local alpha = dt > 0 and (1 - math.exp(-dt * (reverse and 45 or 22 * (0.65 + 0.35 * warm)))) or 0.3
 	offset = offset:Lerp(goal, alpha)
 	st.offset = offset
+	local stale = now - (st.changeAt or now)
+	if stale > st.frame * 1.5 and planar >= 0.5 then
+		offset += Vector3.new(velocity.X, 0, velocity.Z) * math.min(stale, 0.2)
+	end
+	info.stale = stale
 	info.lead, info.speed, info.distance, info.time = t, planar, distance, now
 	info.confidence, info.server, info.travel = confidence, server, travel
 	info.accel = st.acc and st.acc.Magnitude or 0
@@ -9980,7 +9987,7 @@ end
 
 function A3DGroup.weaponLearnT(W, model)
 	local total, hitsTotal = 0, 0
-	for b = 1, 14 do
+	for b = 1, 28 do
 		total += (W.hits[b] or 0) + (W.miss[b] or 0)
 		hitsTotal += W.hits[b] or 0
 	end
@@ -9989,9 +9996,9 @@ function A3DGroup.weaponLearnT(W, model)
 		W.learned, W.weight = nil, 0
 		return
 	end
-	local mb = math.clamp(math.floor((model or 0) / 0.05) + 1, 1, 14)
+	local mb = math.clamp(math.floor((model or 0) / 0.05) + 1, 1, 28)
 	local best, bestScore = mb, -1
-	for b = 1, 14 do
+	for b = 1, 28 do
 		local h = (W.hits[b] or 0) + 0.5 * ((W.hits[b - 1] or 0) + (W.hits[b + 1] or 0))
 		local m = W.miss[b] or 0
 		local score = (1 + h) / (2 + h + m) - math.abs(b - mb) * 0.004
@@ -10111,10 +10118,10 @@ function A3DGroup.weaponResolve(s)
 		end
 	end
 	local radius = math.clamp(s.part.Size.Magnitude * 0.5, 1, 3.5)
-	if not bestD or bestD > radius or best >= 0.68 then return end
+	if not bestD or bestD > radius or best >= s.win - 0.02 then return end
 	local travel = (W.kind == "Projectile" and W.speed > 0) and math.min(s.distance / W.speed, 1.5) or 0
-	local b = math.clamp(math.floor((best - travel) / 0.05) + 1, 1, 14)
-	for k = 1, 14 do
+	local b = math.clamp(math.floor((best - travel) / 0.05) + 1, 1, 28)
+	for k = 1, 28 do
 		if W.hits[k] then W.hits[k] *= 0.97 end
 		if W.miss[k] then W.miss[k] *= 0.97 end
 	end
@@ -10167,7 +10174,7 @@ function A3DGroup.weaponStep()
 	for i = #shots, 1, -1 do
 		local s = shots[i]
 		local age = now - s.t
-		if s.root and s.root.Parent and age <= 0.7 then
+		if s.root and s.root.Parent and age <= s.win then
 			s.track[#s.track + 1] = { age, s.root.Position }
 		end
 		if s.objs then
@@ -10190,7 +10197,7 @@ function A3DGroup.weaponStep()
 				end
 			end
 		end
-		if age > 1 or (s.hit and age > 0.7) then
+		if age > s.win + 0.3 + math.min(G.pingValue or 0, 1) or (s.hit and age > s.win) then
 			pcall(G.weaponResolve, s)
 			table.remove(shots, i)
 		end
@@ -10227,6 +10234,7 @@ function A3DGroup.weaponClick()
 		moving = vel and Vector3.new(vel.X, 0, vel.Z).Magnitude >= 2 or false,
 		lead = (G.ppInfo.time and now - G.ppInfo.time < 0.25) and G.ppInfo.lead or 0,
 		distance = part and (part.Position - camera.CFrame.Position).Magnitude or 0,
+		win = 0.7 + math.min(G.pingValue or 0, 0.7),
 	}
 	if s.hum and G.wlHp[s.hum] == nil then G.wlHp[s.hum] = s.hum.Health end
 	if #G.wlShots >= 24 then table.remove(G.wlShots, 1) end
@@ -10250,7 +10258,8 @@ function A3DGroup.tpGuard(camera, part, now, rawDt)
 	if now - G.tpTime < 0.25 then
 		local limit = math.max(40, 500 * rawDt)
 		local camJump = G.tpCamPos ~= nil and (camPos - G.tpCamPos).Magnitude > limit
-		local partJump = G.tpPart == part and G.tpPos ~= nil and (partPos - G.tpPos).Magnitude > limit
+		local partLimit = math.max(limit, part.AssemblyLinearVelocity.Magnitude * math.min(now - (G.tpMoveAt or now), 3) * 1.6 + 12)
+		local partJump = G.tpPart == part and G.tpPos ~= nil and (partPos - G.tpPos).Magnitude > partLimit
 		if camJump or partJump then
 			G.clearPrediction()
 			G.tpUntil = now + 0.25
@@ -10262,6 +10271,7 @@ function A3DGroup.tpGuard(camera, part, now, rawDt)
 			if Dyn.root then Dyn.clear() end
 		end
 	end
+	if G.tpPart ~= part or not G.tpPos or (partPos - G.tpPos).Magnitude > 1e-3 then G.tpMoveAt = now end
 	G.tpTime, G.tpCamPos, G.tpPart, G.tpPos = now, camPos, part, partPos
 	return now < G.tpUntil
 end
