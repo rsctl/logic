@@ -709,6 +709,20 @@ local function getCursorXY()
 end
 
 local FrameId, CurFrame, CurX, CurY = 0, -1, 0, 0
+Flick3DState.focused = true
+function Flick3DState.windowActive()
+	if not Flick3DState.focused then return false end
+	if type(isrbxactive) == "function" then
+		if Flick3DState.activeFrame ~= FrameId then
+			local ok, active = pcall(isrbxactive)
+			Flick3DState.activeFrame, Flick3DState.active = FrameId, not ok or active ~= false
+		end
+		return Flick3DState.active
+	end
+	return true
+end
+bind(UserInputService.WindowFocusReleased, function() Flick3DState.focused = false end)
+bind(UserInputService.WindowFocused, function() Flick3DState.focused = true end)
 local function frameCursor()
 	if CurFrame ~= FrameId then
 		CurX, CurY = getCursorXY()
@@ -719,7 +733,17 @@ end
 
 local warnedMove = false
 local function moveCursor(dx, dy)
-	if Perf.uiBlock then return false end
+	if Perf.uiBlock or not Flick3DState.windowActive() then return false end
+	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
+		local camera = workspace.CurrentCamera
+		local vs = camera and camera.ViewportSize
+		if vs and vs.X > 8 and vs.Y > 8 then
+			local m = UserInputService:GetMouseLocation()
+			dx = math.round(math.clamp(m.X + dx, 3, vs.X - 4) - m.X)
+			dy = math.round(math.clamp(m.Y + dy, 3, vs.Y - 4) - m.Y)
+			if dx == 0 and dy == 0 then return true end
+		end
+	end
 	local f = mousemoverel
 	if type(f) == "function" then
 		local ok, err = pcall(f, dx, dy)
@@ -9919,7 +9943,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local W = G.weapon()
 	local travel = 0
 	local speed = W.kind == "Projectile" and W.speed or 0
-	if speed > 0 then travel = math.min(distance / speed, 1.5) end
+	if speed > 0 then travel = math.min(distance / speed, 1) end
 	local horizon = math.clamp((base or 0) + rtt + server + st.frame * 0.5 + travel, 0, 1.2 + travel) * scale
 	local confidence = math.clamp(quality / (1 + G.pingJitter * 5), 0, 1)
 	local goal = Vector3.zero
@@ -9949,7 +9973,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		end
 	end
 	if W.kind == "Projectile" and W.drop > 1 and travel > 0 then
-		goal += Vector3.new(0, math.min(0.5 * W.drop * travel * travel, 25), 0)
+		goal += Vector3.new(0, math.min(0.5 * W.drop * travel * travel, 8, distance * 0.12), 0)
 	end
 	if W.bn >= 3 then
 		local mean = W.bx * W.bx + W.by * W.by
@@ -9964,12 +9988,15 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local offset = st.offset
 	local reverse = goal:Dot(offset) < 0
 	local alpha = dt > 0 and (1 - math.exp(-dt * (reverse and 45 or 22 * (0.65 + 0.35 * warm)))) or 0.3
+	local maxLead = math.clamp(distance * 0.3, 3, 14)
+	if goal.Magnitude > maxLead then goal = goal.Unit * maxLead end
 	offset = offset:Lerp(goal, alpha)
 	st.offset = offset
 	local stale = now - (st.changeAt or now)
 	if stale > st.frame * 1.5 and planar >= 0.5 then
 		offset += Vector3.new(velocity.X, 0, velocity.Z) * math.min(stale, 0.2)
 	end
+	if offset.Magnitude > maxLead then offset = offset.Unit * maxLead end
 	info.stale = stale
 	info.lead, info.speed, info.distance, info.time = t, planar, distance, now
 	info.confidence, info.server, info.travel, info.rtt = confidence, server, travel, rtt
@@ -9999,7 +10026,7 @@ function A3DGroup.weapon(key)
 	return W
 end
 
-function A3DGroup.weaponLearnT(W, model)
+function A3DGroup.weaponLearnT(W, model, rtt)
 	local total, hitsTotal = 0, 0
 	for b = 1, 28 do
 		total += (W.hits[b] or 0) + (W.miss[b] or 0)
@@ -10010,9 +10037,10 @@ function A3DGroup.weaponLearnT(W, model)
 		W.learned, W.weight = nil, 0
 		return
 	end
-	local mb = math.clamp(math.floor(((model or 0) + 0.3) / 0.05) + 1, 1, 28)
+	local lo = math.clamp(math.floor((0.3 - (rtt or 0)) / 0.05) + 1, 1, 28)
+	local mb = math.clamp(math.floor(((model or 0) + 0.3) / 0.05) + 1, lo, 28)
 	local best, bestScore = mb, -1
-	for b = 1, 28 do
+	for b = lo, 28 do
 		local h = (W.hits[b] or 0) + 0.5 * ((W.hits[b - 1] or 0) + (W.hits[b + 1] or 0))
 		local m = W.miss[b] or 0
 		local score = (1 + h) / (2 + h + m) - math.abs(b - mb) * 0.004
@@ -10023,13 +10051,18 @@ function A3DGroup.weaponLearnT(W, model)
 end
 
 function A3DGroup.weaponKind(W)
-	if W.moving >= 2 and W.moving >= W.tracers then
-		W.kind = "Projectile"
+	local kind = "Unknown"
+	if W.moving >= 3 and W.moving >= W.tracers and (W.speedSpread or 1) <= 0.35 then
+		kind = "Projectile"
 	elseif W.tracers >= 2 then
-		W.kind = "Hitscan"
-	else
-		W.kind = "Unknown"
+		kind = "Hitscan"
 	end
+	if kind ~= W.kind and (kind == "Projectile" or W.kind == "Projectile") then
+		table.clear(W.hits)
+		table.clear(W.miss)
+		W.learned, W.weight, W.info = nil, 0, 0
+	end
+	W.kind = kind
 end
 
 function A3DGroup.weaponRay(s, M, I)
@@ -10077,17 +10110,29 @@ function A3DGroup.weaponObj(s, o)
 	local first, last = pos[1], pos[#pos]
 	local span = last[1] - first[1]
 	local moved = (last[2] - first[2]).Magnitude
-	if span > 0.02 and moved > 3 and moved / span > 20 and near(first[2]) < 15 then
+	if span > 0.02 and moved > 3 and moved / span > 40 and near(first[2]) < 15 then
 		local v = moved / span
 		W.moving += 1
-		W.speed = W.speed == 0 and v or W.speed + (v - W.speed) * 0.3
+		W.speeds = W.speeds or {}
+		table.insert(W.speeds, v)
+		if #W.speeds > 7 then table.remove(W.speeds, 1) end
+		local sorted = table.clone(W.speeds)
+		table.sort(sorted)
+		local n = #sorted
+		W.speed = sorted[math.ceil(n / 2)]
+		W.speedSpread = n >= 3 and (sorted[math.ceil(n * 0.75)] - sorted[math.max(1, math.floor(n * 0.25))]) / W.speed or 1
 		if #pos >= 3 then
 			local mid = pos[math.floor(#pos / 2) + 1]
 			local t1, t2, t3 = first[1], mid[1], last[1]
 			if t2 - t1 > 0.01 and t3 - t2 > 0.01 then
 				local a = 2 * ((last[2].Y - mid[2].Y) / (t3 - t2) - (mid[2].Y - first[2].Y) / (t2 - t1)) / (t3 - t1)
 				local g = math.clamp(-a, 0, 400)
-				W.drop = W.drop + (g - W.drop) * 0.3
+				W.drops = W.drops or {}
+				table.insert(W.drops, g)
+				if #W.drops > 7 then table.remove(W.drops, 1) end
+				local ds = table.clone(W.drops)
+				table.sort(ds)
+				W.drop = ds[math.ceil(#ds / 2)]
 			end
 		end
 		s.ray = s.ray or { first[2], (last[2] - first[2]).Unit }
@@ -10123,8 +10168,13 @@ function A3DGroup.weaponResolve(s)
 	local O, u = s.origin, s.dir
 	if s.ray then O, u = s.ray[1], s.ray[2] end
 	local best, bestD
+	local falls = W.kind == "Projectile" and W.speed > 0 and W.drop > 1
 	for _, e in ipairs(s.track) do
 		local v = e[2] + s.rel - O
+		if falls then
+			local tt = math.min(v.Magnitude / W.speed, 1)
+			v += Vector3.new(0, math.min(0.5 * W.drop * tt * tt, 8), 0)
+		end
 		local along = v:Dot(u)
 		if along > 0 then
 			local d = (v - u * along).Magnitude
@@ -10133,7 +10183,7 @@ function A3DGroup.weaponResolve(s)
 	end
 	local radius = math.clamp(s.part.Size.Magnitude * 0.5, 1, 3.5)
 	if not bestD or bestD > radius or best >= s.win - 0.02 then return end
-	local travel = (W.kind == "Projectile" and W.speed > 0) and math.min(s.distance / W.speed, 1.5) or 0
+	local travel = (W.kind == "Projectile" and W.speed > 0) and math.min(s.distance / W.speed, 1) or 0
 	local b = math.clamp(math.floor((best - travel - (s.rtt or 0) + 0.3) / 0.05) + 1, 1, 28)
 	for k = 1, 28 do
 		if W.hits[k] then W.hits[k] *= 0.97 end
@@ -10144,7 +10194,7 @@ function A3DGroup.weaponResolve(s)
 	else
 		W.miss[b] = (W.miss[b] or 0) + 1
 	end
-	A3DGroup.weaponLearnT(W, s.lead - travel - (s.rtt or 0))
+	A3DGroup.weaponLearnT(W, s.lead - travel - (s.rtt or 0), s.rtt or 0)
 end
 
 function A3DGroup.weaponSeen(inst)
@@ -10924,6 +10974,12 @@ function Flick3DState.freeCounts(sx, sy)
 				g[sent[6]] = Flick3DState.gainSample("f" .. sent[6], r, g[sent[6]])
 			end
 		end
+	end
+	local camera = workspace.CurrentCamera
+	local vs = camera and camera.ViewportSize
+	if vs and vs.X > 8 and vs.Y > 8 then
+		sx = math.clamp(mouse.X + sx, 3, vs.X - 4) - mouse.X
+		sy = math.clamp(mouse.Y + sy, 3, vs.Y - 4) - mouse.Y
 	end
 	local mag = math.sqrt(sx * sx + sy * sy)
 	if mag < 0.5 then return sx, sy end
