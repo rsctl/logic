@@ -14143,7 +14143,7 @@ function Theme.actionRow(page, text, action, fn, opts)
 	return btn, box
 end
 
-function Theme.guide(item)
+function Theme.guide(item, head, tail)
 	-- Keep guides outside the horizontal layout so they never take a button slot.
 	if item.Name == "ButtonRow" and item:FindFirstChildOfClass("UIListLayout") then
 		local content = Instance.new("Frame")
@@ -14168,8 +14168,10 @@ function Theme.guide(item)
 	g.Active = false
 	-- An auto-sized label must not measure its own decorative overhang.
 	local auto = item.AutomaticSize ~= Enum.AutomaticSize.None
-	g.Position = UDim2.new(0, x, 0, auto and 0 or -5)
-	g.Size = UDim2.new(0, 1, 1, auto and 0 or 10)
+	local up = (auto or head) and 0 or 5
+	local down = (auto or tail) and 0 or 5
+	g.Position = UDim2.new(0, x, 0, -up)
+	g.Size = UDim2.new(0, 1, 1, up + down)
 	g.Parent = item
 	if depth == 1 then
 		local tick = Instance.new("Frame")
@@ -14246,7 +14248,12 @@ function Theme.conditional(page, predicate, fn)
 		end
 	end
 	if not hasSection then
-		for _, item in ipairs(items) do Theme.guide(item) end
+		local lo, hi
+		for _, item in ipairs(items) do
+			if not lo or item.LayoutOrder < lo.LayoutOrder then lo = item end
+			if not hi or item.LayoutOrder > hi.LayoutOrder then hi = item end
+		end
+		for _, item in ipairs(items) do Theme.guide(item, item == lo, item == hi) end
 	end
 	register(function()
 		for _, item in ipairs(items) do updateUIVisibility(item, page) end
@@ -26929,6 +26936,13 @@ do
 			if mode == "Hold" then Config.WXRay = false end
 		end,
 	})
+	Theme.conditional(p, function() return Config.WXRay or Config.WXRayMode ~= "Always" end, function()
+		createSlider(p, "Radius (studs)", "WXRayRadius", 10, 400, 5)
+		createCycle(p, "Detail", "WXRayDetail", { "Low", "Medium", "High", "Max" })
+		createToggle(p, "Only Hidden Objects", "WXRayOccludedOnly")
+		createCycle(p, "Layers", "WXRayLayers", { "Multi", "Single" })
+		createSlider(p, "Update Rate (ms)", "WXRayRate", 50, 1000, 10)
+	end)
 	local stat = Instance.new("TextLabel")
 	stat.Size = UDim2.new(1, 0, 0, 16)
 	stat.AutomaticSize = Enum.AutomaticSize.Y
@@ -26940,11 +26954,6 @@ do
 	stat.LayoutOrder = nextOrder(p)
 	stat.Parent = p.frame
 	WorldState.xrayState.statLabel = stat
-	createSlider(p, "Radius (studs)", "WXRayRadius", 10, 400, 5)
-	createCycle(p, "Detail", "WXRayDetail", { "Low", "Medium", "High", "Max" })
-	createToggle(p, "Only Hidden Objects", "WXRayOccludedOnly")
-	createCycle(p, "Layers", "WXRayLayers", { "Multi", "Single" })
-	createSlider(p, "Update Rate (ms)", "WXRayRate", 50, 1000, 10)
 
 	createSection(p, "Objects")
 	createToggle(p, "Show Objects", "WXRayWalls")
@@ -27639,10 +27648,12 @@ do
 			lock = a3dLocked,
 			desc = "Ignores targets that haven't moved or changed for a while, useful when only moving targets matter.",
 		})
-		createSlider(p, "Idle Time (s)", "A3DStaleTime", 0.1, 3, 0.05, {
-			lock = function() return a3dLocked() or not Config.A3DIgnoreStale end,
-			lockText = NA,
-		})
+		Theme.conditional(p, function() return Config.A3DIgnoreStale end, function()
+			createSlider(p, "Idle Time (s)", "A3DStaleTime", 0.1, 3, 0.05, {
+				lock = function() return a3dLocked() or not Config.A3DIgnoreStale end,
+				lockText = NA,
+			})
+		end)
 	end
 	p.boxSplit = "Field of View"
 	createSection(p, "Field of View")
@@ -27842,17 +27853,16 @@ do
 	local function off() return not Config.A3DSpinEnabled end
 	createSection(p, "Activation")
 	createToggle(p, "Enabled", "A3DSpinEnabled", { lock = a3dLocked })
-	createCycle(p, "Activation", "A3DSpinActivation", { "Keybind", "Mouse X" }, { lock = off, lockText = NA })
-	createKeybind(p, "Spin Key", "A3DSpinKey", {
-		mouse = true,
-		lock = function() return off() or Config.A3DSpinActivation == "Mouse X" end, lockText = NA,
-	})
-	createCycle(p, "Direction", "A3DSpinDirection", { "Right", "Left" }, {
-		lock = function() return off() or Config.A3DSpinActivation == "Mouse X" end, lockText = NA,
-	})
-	createSlider(p, "Mouse X Speed (px/s)", "A3DSpinMouseSpeed", 500, 10000, 50, {
-		lock = function() return off() or Config.A3DSpinActivation ~= "Mouse X" end, lockText = NA,
-	})
+	Theme.conditional(p, function() return Config.A3DSpinEnabled end, function()
+		createCycle(p, "Activation", "A3DSpinActivation", { "Keybind", "Mouse X" }, { lock = off, lockText = NA })
+		Theme.conditional(p, function() return Config.A3DSpinActivation ~= "Mouse X" end, function()
+			createKeybind(p, "Spin Key", "A3DSpinKey", { mouse = true, lock = off, lockText = NA })
+			createCycle(p, "Direction", "A3DSpinDirection", { "Right", "Left" }, { lock = off, lockText = NA })
+		end)
+		Theme.conditional(p, function() return Config.A3DSpinActivation == "Mouse X" end, function()
+			createSlider(p, "Mouse X Speed (px/s)", "A3DSpinMouseSpeed", 500, 10000, 50, { lock = off, lockText = NA })
+		end)
+	end)
 	createSection(p, "Spin")
 	createSlider(p, "Spin Time (s)", "A3DSpinDuration", 0.1, 2, 0.01, { lock = off, lockText = NA })
 	createSlider(p, "Cooldown (s)", "A3DSpinCooldown", 0.1, 5, 0.05, { lock = off, lockText = NA })
@@ -27992,7 +28002,9 @@ do
 	createSection(p, "Turn Behavior")
 	createToggle(p, "Instant Align", "Rigidity", { desc = "Turns instantly with no smoothing, for the fastest possible direction changes." })
 	createToggle(p, "Limit Turn Speed", "LimitTurnRate")
-	createSlider(p, "Max Turn Speed", "MaxAngularVelocity", 1, 300, 1, { lock = noTurnLimit, lockText = NA })
+	Theme.conditional(p, function() return Config.LimitTurnRate end, function()
+		createSlider(p, "Max Turn Speed", "MaxAngularVelocity", 1, 300, 1, { lock = noTurnLimit, lockText = NA })
+	end)
 end
 
 do
@@ -28001,22 +28013,26 @@ do
 	createToggle(p, "Fast A/D In Air", "AirSplit", {
 		desc = "While jumping, A or D alone turns fast for sharp air strafes, while W/S movement uses the gentler speed below for control.",
 	})
-	createSlider(p, "WASD Air Speed", "AirWASDSpeed", 1, 100, 1, {
-		lock = noAirSplit, lockText = NA,
-		desc = "Turning speed in the air while you use W or S. Lower = more stable.",
-	})
-	createSlider(p, "W/S Tolerance", "AirLateralTolerance", 0.05, 0.9, 0.05, {
-		desc = "How much W/S can be mixed in and still count as a pure A/D strafe. Lower = stricter.",
-	})
+	Theme.conditional(p, function() return Config.AirSplit end, function()
+		createSlider(p, "WASD Air Speed", "AirWASDSpeed", 1, 100, 1, {
+			lock = noAirSplit, lockText = NA,
+			desc = "Turning speed in the air while you use W or S. Lower = more stable.",
+		})
+		createSlider(p, "W/S Tolerance", "AirLateralTolerance", 0.05, 0.9, 0.05, {
+			desc = "How much W/S can be mixed in and still count as a pure A/D strafe. Lower = stricter.",
+		})
+	end)
 	createSection(p, "360° Turn")
 	createToggle(p, "Limit 360° Spin Speed", "AirSpinLimit", {
 		desc = "Prevents wild spins when you change direction a lot in the air, keeping your movement under control.",
 	})
-	createSlider(p, "Max Spin Speed (rad/s)", "AirSpinMaxAngVel", 1, 100, 1, { lock = noAirSpin, lockText = NA })
-	createSlider(p, "Min Spin Angle (°)", "AirSpinMinAngle", 0, 180, 5, {
-		lock = noAirSpin, lockText = NA,
-		desc = "Only big direction changes above this angle are limited. 0 = always.",
-	})
+	Theme.conditional(p, function() return Config.AirSpinLimit end, function()
+		createSlider(p, "Max Spin Speed (rad/s)", "AirSpinMaxAngVel", 1, 100, 1, { lock = noAirSpin, lockText = NA })
+		createSlider(p, "Min Spin Angle (°)", "AirSpinMinAngle", 0, 180, 5, {
+			lock = noAirSpin, lockText = NA,
+			desc = "Only big direction changes above this angle are limited. 0 = always.",
+		})
+	end)
 end
 Categories[MOVE].active = "Character Movement"
 
