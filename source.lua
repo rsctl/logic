@@ -10819,7 +10819,19 @@ function Flick3DState.leadPixel(camera, part, x, y)
 	return x - (b.X - a.X), y - (b.Y - a.Y)
 end
 
+function Flick3DState.unshift(camera, part, x, y)
+	x, y = x - (Config.A3DOffsetX or 0), y - (Config.A3DOffsetY or 0)
+	local shift = Flick3DState.predPart == part and Flick3DState.predShift
+	if shift and shift.Magnitude > 0.01 then
+		local a = camera:WorldToViewportPoint(part.Position)
+		local b = camera:WorldToViewportPoint(part.Position + shift)
+		if a.Z > 0 and b.Z > 0 then x, y = x - (b.X - a.X), y - (b.Y - a.Y) end
+	end
+	return x, y
+end
+
 function Flick3DState.reached(camera, part, x, y, finishReached)
+	x, y = Flick3DState.unshift(camera, part, x, y)
 	if Config.A3DShotConfirm then
 		if not Config.A3DFlickAnyPart and not finishReached then return false end
 		if not Flick3DState.anyPartReached(camera, part, x, y) then return false end
@@ -11387,6 +11399,7 @@ local function aim3DStep(dt)
 			worldPosition = get3DAimWorldPos(blend.from, nil):Lerp(worldPosition, a)
 		end
 	end
+	Flick3DState.predBase = worldPosition
 	if Config.A3DPredictionEnabled and Config.A3DPredictionPing then
 		worldPosition += A3DGroup.pingPredict(camera, part, now, 0)
 	elseif Config.A3DPredictionEnabled then
@@ -11401,6 +11414,7 @@ local function aim3DStep(dt)
 			worldPosition += predictedVelocity * leadTime
 		end
 	end
+	Flick3DState.predShift, Flick3DState.predPart = worldPosition - Flick3DState.predBase, part
 	local worldFallback = A3DGroup.worldFallback()
 	local projectedX, projectedY, onScreen, behindCamera
 	if worldFallback then
