@@ -9280,7 +9280,7 @@ end
 function A3DGroup.leadArea()
 	local G = A3DGroup
 	local camera = workspace.CurrentCamera
-	if not (Config.A3DPredShowArea and Config.A3DPredictionPing and camera) then
+	if not (Config.A3DPredictionPing and camera) then
 		if G.areaShown then
 			G.areaShown = false
 			G.areaHide()
@@ -9671,30 +9671,28 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	st.vel = flat
 	local scale = math.clamp(Config.A3DPredictionScale or 1, 0, 3)
 	local server = 0
-	if Config.A3DPredServer ~= false then
-		server = G.serverDelay(now) + math.min(st.interval or st.frame, 0.2) * 0.5
-	end
+	server = G.serverDelay(now) + math.min(st.interval or st.frame, 0.2) * 0.5
 	local travel = 0
 	local speed = Config.A3DPredBulletSpeed or 0
-	if Config.A3DPredDistance and speed > 0 then travel = math.min(distance / speed, 1.5) end
-	local own = Config.A3DPredMyPing ~= false and ping * 0.5 or 0
+	if speed > 0 then travel = math.min(distance / speed, 1.5) end
+	local own = ping * 0.5
 	local horizon = math.clamp((base or 0) + own + server + 0.04 + st.frame * 0.5 + travel, 0, 0.3 + travel) * scale
 	local confidence = math.clamp(quality / (1 + G.pingJitter * 5), 0, 1)
 	local goal = Vector3.zero
 	local t = 0
-	if planar >= 0.5 or airborne or (Config.A3DPredAccel ~= false and st.acc and st.acc.Magnitude > 4) then
+	if planar >= 0.5 or airborne or (st.acc and st.acc.Magnitude > 4) then
 		local cap = math.clamp(distance * 0.18, 0.5, 8) + planar * travel
 		t = math.min(horizon * (0.5 + 0.5 * confidence), cap / math.max(planar, 0.01))
 		local y = 0
 		if airborne then y = math.clamp(velocity.Y * t - 0.5 * workspace.Gravity * t * t, -6, 6) end
 		goal = Vector3.new(velocity.X * t, y, velocity.Z * t)
-		if Config.A3DPredAccel ~= false and st.acc then
+		if st.acc then
 			local bend = st.acc * (0.5 * t * t * confidence)
 			if bend.Magnitude > 4 then bend = bend.Unit * 4 end
 			goal += bend
 		end
 	end
-	if Config.A3DPredLocal then
+	do
 		local char = LocalPlayer.Character
 		local mine = char and char:FindFirstChild("HumanoidRootPart")
 		local move = mine and mine.AssemblyLinearVelocity
@@ -12042,7 +12040,7 @@ Theme.help = {
 	AvatarKorbloxSide = "Pick the leg that the Korblox preset replaces.",
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
-	AvatarAnimations = "Uses the loaded avatar's movement pack (idle, walk, run, jump, fall, climb, swim). On your character it is set in your own Animate script, the way Roblox applies animation packs, so other players see it too. Custom animations made by the game, tools and emotes are never replaced. Shared with Larp Tool.",
+	AvatarAnimations = "Uses the loaded avatar's movement pack (idle, walk, run, jump, fall, climb, swim). On your character it is set in your own Animate script, the way Roblox applies animation packs, so other players see it too. If the game does not allow animation packs, the loaded animations are played over your movement. Tool and emote animations are never replaced. Shared with Larp Tool.",
 	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Keep it on so tools and game equipment line up with the loaded body. Turn off to use the loaded user's own scales.",
 	PlayerAliasKeepProportions = "On: the loaded avatar is rebuilt with the body scales of the player you replace, the way Roblox scales avatars, with no stretching. Off: it keeps the scales of the user you loaded.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
@@ -12153,7 +12151,7 @@ Theme.help = {
 	A3DPredictionTime = "Set manual lead in seconds. Increase it if tracking falls behind or decrease it if it runs ahead.",
 	A3DPredictionX = "Divide the manual sideways prediction by this value. Raise it to reduce horizontal overshoot.",
 	A3DPredictionY = "Divide the manual vertical prediction by this value. Raise it to reduce overshoot on jumps.",
-	A3DPredictionPing = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It ignores small jitter, follows direction changes quickly and only leads vertically while the target is in the air.",
+	A3DPredictionPing = "Estimates the lead on its own using every factor: your ping, server delay and replication rate, the target's speed and acceleration, your own movement, frame time and, with a Projectile Speed, the travel time over distance. It also draws on screen the area where you will hit if you shoot with your cursor inside it, even with Aim Assist off.",
 	A3DPredictionScale = "Multiplies the automatic lead. Lower it if you aim ahead of targets in this game, raise it if you stay behind them. 1 is the default estimate.",
 	A3DPredMyPing = "Adds your own network delay to the lead, so the aim covers the time your input needs to reach the server.",
 	A3DPredServer = "Adds the server processing time and how often the target's position is replicated to you, so it leads by how old the target's position really is.",
@@ -19175,6 +19173,8 @@ function WorldState.animPackIds(id)
 	local A = WorldState.avatar
 	A.packIds = A.packIds or {}
 	if A.packIds[id] then return A.packIds[id] end
+	A.packFail = A.packFail or {}
+	if A.packFail[id] then return {} end
 	local url = "https://assetdelivery.roblox.com/v1/asset/?id=" .. tostring(id)
 	local body
 	local req = (type(request) == "function" and request) or (type(http_request) == "function" and http_request)
@@ -19213,7 +19213,7 @@ function WorldState.animPackIds(id)
 			if #list == 0 then WorldState.animIdsIn(body, list, seen) end
 		end
 	end
-	if #list > 0 then A.packIds[id] = list end
+	if #list > 0 then A.packIds[id] = list else A.packFail[id] = true end
 	return list
 end
 
@@ -19241,11 +19241,8 @@ function WorldState.avatarAnimSet(look, desc)
 	end
 	for field, slots in pairs(WorldState.avatarPackFields) do
 		local ok, id = pcall(function() return desc and desc[field] end)
-		local missing = false
-		for _, slot in ipairs(slots) do
-			if stock(slot) then missing = true end
-		end
-		if ok and type(id) == "number" and id ~= 0 and missing then
+		if ok and type(id) == "number" and id ~= 0 then
+			local resolved = false
 			for _, obj in ipairs(WorldState.loadAsset(id) or {}) do
 				local all = obj:GetDescendants()
 				table.insert(all, obj)
@@ -19257,15 +19254,15 @@ function WorldState.avatarAnimSet(look, desc)
 						table.insert(found[parent.Name], { name = a.Name, id = a.AnimationId })
 					end
 				end
-				for slot, list in pairs(found) do set[slot] = list end
+				for slot, list in pairs(found) do
+					set[slot] = list
+					resolved = true
+				end
 			end
-			local pending = false
-			for _, slot in ipairs(slots) do
-				if stock(slot) then pending = true end
-			end
-			if pending then
+			if not resolved then
 				local okHttp, ids = pcall(WorldState.animPackIds, id)
 				if okHttp and type(ids) == "table" and #ids > 0 then
+					resolved = true
 					if slots[1] == "idle" then
 						set.idle = { { name = "Animation1", id = "rbxassetid://" .. ids[1] }, { name = "Animation2", id = "rbxassetid://" .. (ids[2] or ids[1]) } }
 					else
@@ -19374,8 +19371,27 @@ function WorldState.avatarAnimate(char, look, rec)
 		table.sort(names)
 		Theme.notify("Avatar", "Could not read this avatar's animation pack (" .. table.concat(names, ", ") .. "). Your executor could not download it from Roblox, so those animations use the defaults.")
 	end
-	if char == LocalPlayer.Character and WorldState.avatarAnimOverride(char, rec.hum, set, rec) then return end
-	WorldState.avatarShadow(char, rec, set)
+	local mineChar = char == LocalPlayer.Character
+	if mineChar and WorldState.avatarAnimOverride(char, rec.hum, set, rec) then
+		if not rec.owner and A.animTold ~= look then
+			A.animTold = look
+			local names = {}
+			for slot in pairs(rec.animSlots or {}) do names[#names + 1] = slot end
+			table.sort(names)
+			if #names > 0 then
+				Theme.notify("Avatar", "Loaded animations applied: " .. table.concat(names, ", ") .. ".")
+			else
+				Theme.notify("Avatar", "This avatar uses the same movement animations you already have.")
+			end
+		end
+		return
+	end
+	local started = WorldState.avatarShadow(char, rec, set)
+	if mineChar and not rec.owner and A.animTold ~= look then
+		A.animTold = look
+		Theme.notify("Avatar", started and "This game does not let animation packs change its Animate script, so the loaded animations are played over your movement."
+			or "Your character has no animator to play the loaded animations on.")
+	end
 end
 
 WorldState.avatarStockSlots = {
@@ -19439,20 +19455,15 @@ function WorldState.avatarAnimOverride(char, hum, set, rec)
 			if a:IsA("Animation") then anims[#anims + 1] = a end
 		end
 		if #anims > 0 and #list > 0 then
-			local avatarOwned = true
-			for _, a in ipairs(anims) do
-				local n = tostring(a.AnimationId):match("%d+")
-				if not (n and (WorldState.avatarKnownAnim(n) or WorldState.avatarOwnPack(hum, slot))) then avatarOwned = false end
-			end
-			if avatarOwned then
-				for i, a in ipairs(anims) do
-					local entry = list[math.min(i, #list)]
-					if a.AnimationId ~= entry.id then
-						table.insert(rec.animBack, { a, a.AnimationId, entry.id })
-						a.AnimationId = entry.id
-					end
-					done = true
+			for i, a in ipairs(anims) do
+				local entry = list[math.min(i, #list)]
+				if tostring(a.AnimationId):match("%d+") ~= tostring(entry.id):match("%d+") then
+					table.insert(rec.animBack, { a, a.AnimationId, entry.id })
+					a.AnimationId = entry.id
+					rec.animSlots = rec.animSlots or {}
+					rec.animSlots[slot] = true
 				end
+				done = true
 			end
 		end
 	end
@@ -19524,7 +19535,11 @@ function WorldState.avatarShadow(char, rec, set)
 					local anim = track.Animation
 					local id = anim and tostring(anim.AnimationId):match("%d+")
 					local slot = id and map[id]
-					if not (slot and (WorldState.avatarKnownAnim(id) or WorldState.avatarOwnPack(hum, slot))) then return pause() end
+					if not slot then
+						local mix = WorldState.avatarStateMix(hum, rig.root)
+						slot = mix[1] and mix[1][1]
+					end
+					if not slot then return pause() end
 					local list = set[slot]
 					local entry = list and (list[index[id] or 1] or list[1])
 					if not entry then return pause() end
@@ -22840,7 +22855,185 @@ do
 		end)
 	end
 
+	function Alias.dropWatch()
+		if Alias.dropWatching then return end
+		local root = Gui:FindFirstChild("PlayerList")
+		if not root then return end
+		Alias.dropWatching = true
+		root.DescendantAdded:Connect(function(d)
+			if d.Name == "PlayerDropDown" then
+				task.delay(0.35, function() pcall(Alias.dropGrab, d) end)
+			end
+		end)
+		local open = root:FindFirstChild("PlayerDropDown", true)
+		if open then task.spawn(pcall, Alias.dropGrab, open) end
+	end
+
+	function Alias.dropGrab(drop)
+		if not (drop.Parent and drop:IsA("GuiObject")) or drop.AbsoluteSize.X < 20 then return end
+		local source
+		for _, d in ipairs(drop:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Text:sub(1, 1) == "@" then
+				local name = d.Text:sub(2):lower()
+				for _, p in ipairs(Players:GetPlayers()) do
+					if p.Name:lower() == name then source = p end
+				end
+			end
+		end
+		if not source then return end
+		local root = Gui:FindFirstChild("PlayerList")
+		local row = root and root:FindFirstChild("PlayerEntry_" .. tostring(source.UserId), true)
+		local copy = WorldState.avatarKeep(drop)
+		if not copy then return end
+		local old = Alias.dropTemplate
+		Alias.dropTemplate, Alias.dropSource = copy, source
+		Alias.dropSize = drop.AbsoluteSize
+		if row and row:IsA("GuiObject") then
+			Alias.dropShift = drop.AbsolutePosition - row.AbsolutePosition
+		else
+			Alias.dropShift = Vector2.new(-drop.AbsoluteSize.X - 6, 0)
+		end
+		if old then pcall(function() old:Destroy() end) end
+	end
+
+	function Alias.dropProbe()
+		local root = Gui:FindFirstChild("PlayerList")
+		if not root then return false end
+		local okV, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+		if not (okV and vim) then return false end
+		for _, p in ipairs(Alias.fakeOrder()) do
+			local row = root:FindFirstChild("PlayerEntry_" .. tostring(p.UserId), true)
+			local shown = row and row:IsA("GuiObject") and row.AbsoluteSize.X > 0
+			local node = row
+			while shown and node and node ~= Gui do
+				if (node:IsA("GuiObject") and not node.Visible) or (node:IsA("LayerCollector") and not node.Enabled) then shown = false end
+				node = node.Parent
+			end
+			if shown then
+				local at = row.AbsolutePosition + row.AbsoluteSize / 2 + GuiService:GetGuiInset()
+				local function click()
+					pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, true, game, 0)
+					task.wait(0.03)
+					pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, false, game, 0)
+				end
+				click()
+				for _ = 1, 24 do
+					if Alias.dropTemplate then break end
+					task.wait(0.05)
+				end
+				if root:FindFirstChild("PlayerDropDown", true) then click() end
+				return Alias.dropTemplate ~= nil
+			end
+		end
+		return false
+	end
+
+	function Alias.fakeDropReal(fake, anchor)
+		local template = Alias.dropTemplate
+		if not template then return false end
+		Alias.fakeDropClose()
+		local shield = Instance.new("TextButton")
+		shield.Name = "LogicFakeDrop"
+		shield.Size = UDim2.fromScale(1, 1)
+		shield.BackgroundTransparency = 1
+		shield.BorderSizePixel = 0
+		shield.Text = ""
+		shield.AutoButtonColor = false
+		shield.Selectable = false
+		shield.ZIndex = 499
+		shield.Parent = Screen
+		shield.MouseButton1Click:Connect(Alias.fakeDropClose)
+		shield.MouseButton2Click:Connect(Alias.fakeDropClose)
+		Alias.fakeDropFrame = shield
+		local copy = template:Clone()
+		copy.Name = "PlayerDropDown"
+		pcall(Alias.fakeTexts, copy, fake, Alias.dropSource, "menu")
+		local size = Alias.dropSize
+		local origin = Screen.AbsolutePosition
+		local view = Screen.AbsoluteSize
+		local x, y
+		if anchor and anchor.Parent then
+			local at = anchor.AbsolutePosition + Alias.dropShift - origin
+			x, y = at.X, at.Y
+		else
+			local at = Theme.screenPoint()
+			x, y = at.X + 4, at.Y + 4
+		end
+		x = math.clamp(x, 4, math.max(4, view.X - size.X - 4))
+		y = math.clamp(y, 4, math.max(4, view.Y - size.Y - 4))
+		copy.AnchorPoint = Vector2.new(0, 0)
+		copy.Position = UDim2.fromOffset(x, y)
+		copy.Size = UDim2.fromOffset(size.X, size.Y)
+		copy.Visible = true
+		local all = copy:GetDescendants()
+		table.insert(all, copy)
+		for _, d in ipairs(all) do
+			if d:IsA("GuiObject") then d.ZIndex = 500 + math.max(d.ZIndex, 0) end
+		end
+		local function textOf(button)
+			local parts = {}
+			if button:IsA("TextButton") then parts[1] = button.Text end
+			for _, d in ipairs(button:GetDescendants()) do
+				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" then
+					local family = ""
+					pcall(function() family = d.FontFace.Family end)
+					if not family:find("BuilderIcons", 1, true) then parts[#parts + 1] = d.Text end
+				end
+			end
+			return table.concat(parts, " "):lower()
+		end
+		local function relabel(button, from, to)
+			for _, d in ipairs(button:GetDescendants()) do
+				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text:lower():find(from, 1, true) then d.Text = to end
+			end
+		end
+		for _, d in ipairs(all) do
+			if d:IsA("GuiButton") then
+				local text = textOf(d)
+				local action
+				if text:find("friend", 1, true) then
+					action = function() Alias.fakeFriend(fake) end
+					if fake.friend then relabel(d, "friend", "Cancel friend request") end
+				elseif text:find("block", 1, true) then
+					action = function() Alias.fakeBlock(fake) end
+					if fake.blocked then relabel(d, "block", "Unblock") end
+				elseif text:find("report", 1, true) then
+					action = function() Alias.fakeReport(fake) end
+				elseif text:find("examine", 1, true) or text:find("inspect", 1, true) or text:find("avatar", 1, true) or text:find("profile", 1, true) then
+					action = function() Alias.fakeProfile(fake) end
+				end
+				if action then
+					d.MouseButton1Click:Connect(function()
+						Alias.fakeDropClose()
+						pcall(action)
+					end)
+				end
+			end
+		end
+		copy.Parent = shield
+		return true
+	end
+
 	function Alias.fakeDrop(fake, anchor)
+		pcall(Alias.dropWatch)
+		if Alias.fakeDropReal(fake, anchor) then return end
+		if anchor and anchor.Parent and not Alias.dropProbing then
+			Alias.dropProbing = true
+			task.spawn(function()
+				local ok, got = pcall(Alias.dropProbe)
+				Alias.dropProbing = false
+				if ok and got then
+					pcall(Alias.fakeDropReal, fake, anchor)
+				else
+					pcall(Alias.fakeDropCopy, fake, anchor)
+				end
+			end)
+		elseif not Alias.dropProbing then
+			pcall(Alias.fakeDropCopy, fake, anchor)
+		end
+	end
+
+	function Alias.fakeDropCopy(fake, anchor)
 		Alias.fakeDropClose()
 		local width, headH, itemH = 300, 76, 48
 		local items = {
@@ -23306,6 +23499,7 @@ do
 			Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
 			return
 		end
+		pcall(Alias.dropWatch)
 		local fake = { name = exact, display = display or exact, userId = id, thumbId = id, icons = {} }
 		Alias.fakeModel(fake, look)
 		table.insert(Alias.fakes, fake)
@@ -26964,19 +27158,9 @@ do
 		})
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
 			createSlider(p, "Lead Scale", "A3DPredictionScale", 0, 3, 0.05)
-			createToggle(p, "Your Ping", "A3DPredMyPing")
-			createToggle(p, "Server Delay", "A3DPredServer")
-			createToggle(p, "Target Acceleration", "A3DPredAccel")
 			createSlider(p, "Target Motion Window (s)", "A3DPredWindow", 0.08, 0.5, 0.01)
-			createToggle(p, "Your Movement", "A3DPredLocal")
-			createSlider(p, "Your Movement Scale", "A3DPredLocalScale", 0, 3, 0.05, {
-				lock = function() return not Config.A3DPredLocal end, lockText = NA,
-			})
-			createToggle(p, "Show Hit Area", "A3DPredShowArea")
-			createToggle(p, "Distance / Travel Time", "A3DPredDistance")
-			createSlider(p, "Projectile Speed (st/s)", "A3DPredBulletSpeed", 0, 3000, 10, {
-				lock = function() return not Config.A3DPredDistance end, lockText = NA,
-			})
+			createSlider(p, "Your Movement Scale", "A3DPredLocalScale", 0, 3, 0.05)
+			createSlider(p, "Projectile Speed (st/s)", "A3DPredBulletSpeed", 0, 3000, 10)
 		end)
 		do
 			local info = Instance.new("TextLabel")
