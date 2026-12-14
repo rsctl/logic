@@ -23636,6 +23636,8 @@ do
 				pcall(function() family = d.FontFace.Family end)
 				if family:find("BuilderIcons", 1, true) then
 					if area ~= "menu" then d.TextTransparency = 1 end
+				elseif text:sub(1, 1) == "@" and text:lower() == "@" .. source.Name:lower() then
+					d.Text = "@" .. fake.name
 				elseif name == "PlayerName" or name == "DisplayNameLabel" or text == source.DisplayName or (shown and text == shown) then
 					d.Text = display
 				elseif name == "NameLabel" or text == "@" .. source.Name then
@@ -23655,7 +23657,7 @@ do
 					d.Image = (image:gsub("id=%d+", "id=" .. thumb))
 				elseif image:find(sid, 1, true) then
 					d.Image = face
-				else
+				elseif area ~= "menu" then
 					local size = d.AbsoluteSize
 					if size.X <= 36 and size.Y <= 36 then d.ImageTransparency = 1 end
 				end
