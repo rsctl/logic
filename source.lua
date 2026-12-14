@@ -259,6 +259,7 @@ local Config = {
 	A3DPredDistance = false,
 	A3DPredBulletSpeed = 0,
 	A3DPredWindow = 0.20,
+	A3DPredShowArea = false,
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
 	A3DLimitHold = 0,
@@ -9261,7 +9262,94 @@ function A3DGroup.serverDelay(now)
 	return G.serverValue
 end
 
-A3DGroup.spin = { active = false, next = 0, flick = {}, done = 0, carry = 0 }
+A3DGroup.areaState, A3DGroup.areaInfo, A3DGroup.areaBoxes = {}, {}, {}
+A3DGroup.areaLimbs = {
+	Head = true, UpperTorso = true, LowerTorso = true, Torso = true,
+	LeftUpperArm = true, LeftLowerArm = true, LeftHand = true, RightUpperArm = true, RightLowerArm = true, RightHand = true,
+	LeftUpperLeg = true, LeftLowerLeg = true, LeftFoot = true, RightUpperLeg = true, RightLowerLeg = true, RightFoot = true,
+	["Left Arm"] = true, ["Right Arm"] = true, ["Left Leg"] = true, ["Right Leg"] = true,
+}
+
+function A3DGroup.areaHide(from)
+	for i = from or 1, #A3DGroup.areaBoxes do
+		local box = A3DGroup.areaBoxes[i]
+		if box.Visible then box.Visible = false end
+	end
+end
+
+function A3DGroup.leadArea()
+	local G = A3DGroup
+	local camera = workspace.CurrentCamera
+	if not (Config.A3DPredShowArea and Config.A3DPredictionPing and camera) then
+		if G.areaShown then
+			G.areaShown = false
+			G.areaHide()
+		end
+		return
+	end
+	local part = Target3D and Target3D.part
+	local model = part and part.Parent and part:FindFirstAncestorOfClass("Model")
+	if not model then
+		local aim, char = G.cursorTarget(camera)
+		part, model = aim, char
+	end
+	if not (part and model) then
+		G.areaHide()
+		return
+	end
+	local root = model:FindFirstChild("HumanoidRootPart") or part
+	local savePP, saveInfo = G.pp, G.ppInfo
+	G.pp, G.ppInfo = G.areaState, G.areaInfo
+	local ok, offset = pcall(G.pingPredict, camera, root, clock(), 0)
+	G.pp, G.ppInfo = savePP, saveInfo
+	if not ok or typeof(offset) ~= "Vector3" then offset = Vector3.zero end
+	local count = 0
+	local signs = { -1, 1 }
+	for _, item in ipairs(model:GetChildren()) do
+		if item:IsA("BasePart") and G.areaLimbs[item.Name] then
+			local cf, half = item.CFrame + offset, item.Size * 0.5
+			local minX, minY, maxX, maxY, front = math.huge, math.huge, -math.huge, -math.huge, false
+			for _, sx in ipairs(signs) do
+				for _, sy in ipairs(signs) do
+					for _, sz in ipairs(signs) do
+						local p = camera:WorldToViewportPoint((cf * CFrame.new(half.X * sx, half.Y * sy, half.Z * sz)).Position)
+						if p.Z > 0 then
+							front = true
+							minX, minY = math.min(minX, p.X), math.min(minY, p.Y)
+							maxX, maxY = math.max(maxX, p.X), math.max(maxY, p.Y)
+						end
+					end
+				end
+			end
+			if front then
+				count += 1
+				local box = G.areaBoxes[count]
+				if not box then
+					box = Instance.new("Frame")
+					box.Name = "LeadArea"
+					box.BackgroundColor3 = Theme.Accent
+					box.BackgroundTransparency = 0.72
+					box.BorderSizePixel = 0
+					box.ZIndex = 5
+					local stroke = Instance.new("UIStroke")
+					stroke.Color = Theme.Accent
+					stroke.Transparency = 0.2
+					stroke.Thickness = 1
+					stroke.Parent = box
+					box.Parent = Theme.overlayRef
+					G.areaBoxes[count] = box
+				end
+				box.Position = UDim2.fromOffset(minX, minY)
+				box.Size = UDim2.fromOffset(math.max(2, maxX - minX), math.max(2, maxY - minY))
+				if not box.Visible then box.Visible = true end
+			end
+		end
+	end
+	G.areaShown = true
+	G.areaHide(count + 1)
+end
+
+A3DGroup.spin = { active = false, next = 0, flick = {}, cx = 0, cy = 0 }
 
 function A3DGroup.spinReady()
 	if not (Config.A3DMaster and Config.A3DSpinEnabled) then return false end
@@ -9273,13 +9361,63 @@ function A3DGroup.spinReady()
 	return true
 end
 
+function A3DGroup.cursorTarget(camera)
+	local mouse = UserInputService:GetMouseLocation()
+	local best, bestModel, bestDist = nil, nil, math.huge
+	for _, player in ipairs(Players:GetPlayers()) do
+		local char = player ~= LocalPlayer and player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local aim = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+		if hum and hum.Health > 0 and aim and aim:IsA("BasePart") then
+			local point = camera:WorldToViewportPoint(aim.Position)
+			if point.Z > 0 then
+				local d = (Vector2.new(point.X, point.Y) - mouse).Magnitude
+				if d < bestDist then best, bestModel, bestDist = aim, char, d end
+			end
+		end
+	end
+	return best, bestModel
+end
+
+function A3DGroup.spinYaw(v)
+	return math.atan2(-v.X, -v.Z)
+end
+
+function A3DGroup.spinWrap(a)
+	a = a % (math.pi * 2)
+	if a > math.pi then a -= math.pi * 2 end
+	return a
+end
+
+function A3DGroup.spinTarget()
+	local camera = workspace.CurrentCamera
+	local part = Target3D and Target3D.part
+	if not (part and part.Parent and part:IsA("BasePart")) then
+		part = camera and A3DGroup.cursorTarget(camera) or nil
+	end
+	return part
+end
+
 function A3DGroup.spinStart(dir)
 	local S = A3DGroup.spin
 	local now = clock()
 	if S.active or now < S.next or not A3DGroup.spinReady() then return false end
-	S.active, S.start, S.done, S.carry = true, now, 0, 0
+	local camera = workspace.CurrentCamera
+	if not camera then return false end
+	S.active, S.start, S.cx, S.cy = true, now, 0, 0
 	S.dir = dir < 0 and -1 or 1
 	S.duration = math.clamp(Config.A3DSpinDuration or 0.35, 0.1, 2)
+	local look = camera.CFrame.LookVector
+	S.lastYaw, S.turned = A3DGroup.spinYaw(look), 0
+	S.pitch0 = math.asin(math.clamp(look.Y, -1, 1))
+	S.part = A3DGroup.spinTarget()
+	S.total = math.pi * 2
+	if S.part then
+		local to = S.part.Position - camera.CFrame.Position
+		if Vector3.new(to.X, 0, to.Z).Magnitude > 0.05 then
+			S.total += ((S.lastYaw - A3DGroup.spinYaw(to)) * S.dir) % (math.pi * 2)
+		end
+	end
 	return true
 end
 
@@ -9287,38 +9425,74 @@ function A3DGroup.spinStop()
 	local S = A3DGroup.spin
 	if not S.active then return end
 	S.active = false
+	S.part = nil
 	S.next = clock() + math.clamp(Config.A3DSpinCooldown or 0.5, 0.1, 5)
 	table.clear(S.flick)
+end
+
+function A3DGroup.spinTurn(yaw, pitch)
+	if yaw == 0 and pitch == 0 then return end
+	local S = A3DGroup.spin
+	if Config.A3DTrackingMethod == "Camera" then
+		local camera = workspace.CurrentCamera
+		local cf = camera.CFrame
+		local rot = CFrame.fromAxisAngle(Vector3.yAxis, -yaw * S.dir) * cf.Rotation
+		if pitch ~= 0 then rot = CFrame.fromAxisAngle(rot.RightVector, pitch) * rot end
+		camera.CFrame = CFrame.new(cf.Position) * rot
+	else
+		local okSens, sens = pcall(function() return UserSettings():GetService("UserGameSettings").MouseSensitivity end)
+		if not (okSens and type(sens) == "number" and sens > 0) then sens = 1 end
+		local px = yaw * S.dir / (math.rad(0.5) * sens) + S.cx
+		local py = -pitch / (math.rad(0.5) * 0.77 * sens) + S.cy
+		local wx = px >= 0 and math.floor(px + 0.5) or math.ceil(px - 0.5)
+		local wy = py >= 0 and math.floor(py + 0.5) or math.ceil(py - 0.5)
+		S.cx, S.cy = px - wx, py - wy
+		if wx ~= 0 or wy ~= 0 then moveCursor(wx, wy) end
+	end
 end
 
 function A3DGroup.spinStep()
 	local S = A3DGroup.spin
 	if not S.active then return end
-	if not (Config.A3DMaster and Config.A3DSpinEnabled) then
+	local camera = workspace.CurrentCamera
+	if not (Config.A3DMaster and Config.A3DSpinEnabled and camera) then
 		A3DGroup.spinStop()
 		return
 	end
 	local now = clock()
+	local look = camera.CFrame.LookVector
+	local yaw = A3DGroup.spinYaw(look)
+	S.turned += A3DGroup.spinWrap((S.lastYaw - yaw) * S.dir)
+	S.lastYaw = yaw
+	local part = S.part
+	if part and not part.Parent then part, S.part = nil, nil end
+	local to = part and (part.Position - camera.CFrame.Position)
+	if to and Vector3.new(to.X, 0, to.Z).Magnitude > 0.05 then
+		local need = ((yaw - A3DGroup.spinYaw(to)) * S.dir) % (math.pi * 2)
+		local left = S.total - S.turned
+		if left < math.pi * 1.25 and need < math.pi * 1.5 then S.total = S.turned + need end
+	end
 	local f = math.clamp((now - S.start) / S.duration, 0, 1)
 	local eased = f < 0.5 and 2 * f * f or 1 - (2 - 2 * f) ^ 2 / 2
-	local goal = math.pi * 2 * eased
-	local delta = goal - S.done
-	S.done = goal
-	if Config.A3DTrackingMethod == "Camera" then
-		local camera = workspace.CurrentCamera
-		if camera and delta ~= 0 then
-			local cf = camera.CFrame
-			camera.CFrame = CFrame.new(cf.Position) * CFrame.fromAxisAngle(Vector3.yAxis, -delta * S.dir) * cf.Rotation
-		end
-	else
-		local okSens, sens = pcall(function() return UserSettings():GetService("UserGameSettings").MouseSensitivity end)
-		if not (okSens and type(sens) == "number" and sens > 0) then sens = 1 end
-		local px = delta / (math.rad(0.5) * sens) + S.carry
-		local whole = px >= 0 and math.floor(px + 0.5) or math.ceil(px - 0.5)
-		S.carry = px - whole
-		if whole ~= 0 then moveCursor(whole * S.dir, 0) end
+	local pitchNow = math.asin(math.clamp(look.Y, -1, 1))
+	local pitchGoal = S.pitch0
+	if to and to.Magnitude > 0.05 then
+		local target = math.asin(math.clamp(to.Unit.Y, -1, 1))
+		pitchGoal = S.pitch0 + (target - S.pitch0) * eased
 	end
-	if f >= 1 then A3DGroup.spinStop() end
+	pitchGoal = math.clamp(pitchGoal, math.rad(-80), math.rad(80))
+	if f >= 1 then
+		local yawFix = 0
+		if to and Vector3.new(to.X, 0, to.Z).Magnitude > 0.05 then
+			yawFix = A3DGroup.spinWrap((yaw - A3DGroup.spinYaw(to)) * S.dir)
+		else
+			yawFix = math.max(0, S.total - S.turned)
+		end
+		A3DGroup.spinTurn(yawFix, pitchGoal - pitchNow)
+		A3DGroup.spinStop()
+		return
+	end
+	A3DGroup.spinTurn(math.max(0, S.total * eased - S.turned), pitchGoal - pitchNow)
 end
 
 function A3DGroup.spinMouse(dx)
@@ -11987,9 +12161,10 @@ Theme.help = {
 	A3DPredWindow = "How much recent target movement is used to measure its speed. Short reacts faster to direction changes; long is steadier.",
 	A3DPredLocal = "Compensates your own movement, so walking or strafing while you aim doesn't drag the aim behind the target.",
 	A3DPredLocalScale = "How much of your own movement is compensated. 1 is the default estimate.",
+	A3DPredShowArea = "Draws on screen where the target will be by the time your shot lands, using the same Adaptive Lead and factors. Put your cursor inside the drawn area and shoot to hit. Works even with Aim Assist off: it uses your aim target, or the player nearest to your cursor.",
 	A3DPredDistance = "Adds the time a projectile needs to reach the target at its current distance. Leave off for instant (hitscan) weapons.",
 	A3DPredBulletSpeed = "Projectile speed of your weapon in studs per second. 0 means instant (hitscan) and adds no travel time.",
-	A3DSpinEnabled = "Does a full 360 turn while you aim, then the aim picks the target back up. Uses the same Tracking Method as the aim (Camera or Mouse Move).",
+	A3DSpinEnabled = "Does a full 360 turn and finishes facing your target (your aim target, or the player nearest to your cursor), also matching its height. Uses the same Tracking Method as the aim (Camera or Mouse Move).",
 	A3DSpinActivation = "Keybind: press the Spin Key. Mouse X: flick your mouse sideways fast enough and it spins in that direction.",
 	A3DSpinKey = "The key or mouse button that starts a 360 spin.",
 	A3DSpinDirection = "Which way the keybind spin turns.",
@@ -18943,7 +19118,107 @@ function WorldState.avatarPackSlots(ids)
 	}
 end
 
+function WorldState.lz4(src, size)
+	local out, n, pos, len = {}, 0, 1, #src
+	while pos <= len do
+		local token = string.byte(src, pos)
+		pos += 1
+		local lit = token // 16
+		if lit == 15 then
+			repeat
+				local b = string.byte(src, pos)
+				pos += 1
+				lit += b
+			until b ~= 255
+		end
+		for i = 0, lit - 1 do
+			n += 1
+			out[n] = string.byte(src, pos + i)
+		end
+		pos += lit
+		if pos > len then break end
+		local offset = string.byte(src, pos) + string.byte(src, pos + 1) * 256
+		pos += 2
+		local m = token % 16
+		if m == 15 then
+			repeat
+				local b = string.byte(src, pos)
+				pos += 1
+				m += b
+			until b ~= 255
+		end
+		m += 4
+		local start = n - offset
+		for i = 1, m do
+			n += 1
+			out[n] = out[start + i]
+		end
+		if size and n >= size then break end
+	end
+	local parts = {}
+	for i = 1, n, 4096 do parts[#parts + 1] = string.char(table.unpack(out, i, math.min(n, i + 4095))) end
+	return table.concat(parts)
+end
+
+function WorldState.animIdsIn(text, list, seen)
+	for _, pattern in ipairs({ "rbxassetid://(%d+)", "[%?&][iI][dD]=(%d+)" }) do
+		for n in string.gmatch(text, pattern) do
+			if not seen[n] then
+				seen[n] = true
+				list[#list + 1] = n
+			end
+		end
+	end
+end
+
+function WorldState.animPackIds(id)
+	local A = WorldState.avatar
+	A.packIds = A.packIds or {}
+	if A.packIds[id] then return A.packIds[id] end
+	local url = "https://assetdelivery.roblox.com/v1/asset/?id=" .. tostring(id)
+	local body
+	local req = (type(request) == "function" and request) or (type(http_request) == "function" and http_request)
+		or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+		or (type(http) == "table" and type(http.request) == "function" and http.request) or nil
+	if req then
+		local ok, res = pcall(req, { Url = url, Method = "GET" })
+		if ok and type(res) == "table" and type(res.Body) == "string" and (res.StatusCode == nil or res.StatusCode == 200) then body = res.Body end
+	end
+	if not body then
+		local ok, res = pcall(function() return game:HttpGet(url) end)
+		if ok and type(res) == "string" then body = res end
+	end
+	local list, seen = {}, {}
+	if type(body) == "string" and #body > 16 then
+		if string.sub(body, 1, 8) == "<roblox!" then
+			local pos = 33
+			while pos + 16 <= #body do
+				local name = string.sub(body, pos, pos + 3)
+				local clen, ulen = string.unpack("<I4I4", body, pos + 4)
+				local stored = clen > 0 and clen or ulen
+				local data = string.sub(body, pos + 16, pos + 15 + stored)
+				pos += 16 + stored
+				if name == "PROP" then
+					if clen > 0 then
+						local okZ, plain = pcall(WorldState.lz4, data, ulen)
+						data = okZ and plain or ""
+					end
+					WorldState.animIdsIn(data, list, seen)
+				elseif name == "END\0" then
+					break
+				end
+			end
+		else
+			for content in string.gmatch(body, "AnimationId\"%s*>%s*<url>([^<]*)") do WorldState.animIdsIn(content, list, seen) end
+			if #list == 0 then WorldState.animIdsIn(body, list, seen) end
+		end
+	end
+	if #list > 0 then A.packIds[id] = list end
+	return list
+end
+
 function WorldState.avatarAnimSet(look, desc)
+	WorldState.avatar.animMissing = nil
 	local set = {}
 	local from = look and look:FindFirstChild("Animate")
 	for _, slot in ipairs(from and from:GetChildren() or {}) do
@@ -18984,6 +19259,23 @@ function WorldState.avatarAnimSet(look, desc)
 				end
 				for slot, list in pairs(found) do set[slot] = list end
 			end
+			local pending = false
+			for _, slot in ipairs(slots) do
+				if stock(slot) then pending = true end
+			end
+			if pending then
+				local okHttp, ids = pcall(WorldState.animPackIds, id)
+				if okHttp and type(ids) == "table" and #ids > 0 then
+					if slots[1] == "idle" then
+						set.idle = { { name = "Animation1", id = "rbxassetid://" .. ids[1] }, { name = "Animation2", id = "rbxassetid://" .. (ids[2] or ids[1]) } }
+					else
+						for i, slot in ipairs(slots) do
+							local n = ids[i] or ids[1]
+							set[slot] = { { name = slot, id = "rbxassetid://" .. n } }
+						end
+					end
+				end
+			end
 			local still = false
 			for _, slot in ipairs(slots) do
 				if stock(slot) then still = true end
@@ -18998,6 +19290,13 @@ function WorldState.avatarAnimSet(look, desc)
 							if stock(slot) and lists[slot] then set[slot] = lists[slot] end
 						end
 						break
+					end
+				end
+				for _, slot in ipairs(slots) do
+					if stock(slot) then
+						local A = WorldState.avatar
+						A.animMissing = A.animMissing or {}
+						A.animMissing[field] = id
 					end
 				end
 			end
@@ -19069,6 +19368,12 @@ function WorldState.avatarAnimate(char, look, rec)
 	local desc = (look == A.look and A.desc) or (A.descOf and A.descOf[look])
 	local set = WorldState.avatarAnimSet(look, desc)
 	if A.applied[char] ~= rec or rec.model ~= model or not char.Parent or Config.AvatarAnimations == false then return end
+	if not rec.owner and A.animMissing and next(A.animMissing) then
+		local names = {}
+		for field in pairs(A.animMissing) do names[#names + 1] = field:gsub("Animation$", "") end
+		table.sort(names)
+		Theme.notify("Avatar", "Could not read this avatar's animation pack (" .. table.concat(names, ", ") .. "). Your executor could not download it from Roblox, so those animations use the defaults.")
+	end
 	if char == LocalPlayer.Character and WorldState.avatarAnimOverride(char, rec.hum, set, rec) then return end
 	WorldState.avatarShadow(char, rec, set)
 end
@@ -26667,6 +26972,7 @@ do
 			createSlider(p, "Your Movement Scale", "A3DPredLocalScale", 0, 3, 0.05, {
 				lock = function() return not Config.A3DPredLocal end, lockText = NA,
 			})
+			createToggle(p, "Show Hit Area", "A3DPredShowArea")
 			createToggle(p, "Distance / Travel Time", "A3DPredDistance")
 			createSlider(p, "Projectile Speed (st/s)", "A3DPredBulletSpeed", 0, 3000, 10, {
 				lock = function() return not Config.A3DPredDistance end, lockText = NA,
@@ -29703,6 +30009,7 @@ bind(RunService.RenderStepped, function(dt)
 		end
 	end
 
+	pcall(A3DGroup.leadArea)
 	if A3DGroup.spin.active then
 		pcall(A3DGroup.spinStep)
 		if A3DGroup.spin.active then
