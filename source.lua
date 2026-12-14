@@ -23223,6 +23223,7 @@ do
 		if not st then return end
 		if st.anchor and Alias.selectDiff.list then Alias.applyDiff(st.anchor, Alias.selectDiff.list, true) end
 		if st.slideConn then st.slideConn:Disconnect() end
+		if st.watch then st.watch:Disconnect() end
 		local root = st.root
 		if instant or not (st.inner and st.inner.Parent) then
 			pcall(function() root:Destroy() end)
@@ -23232,7 +23233,17 @@ do
 	end
 
 	function Alias.dropOpened(fake, root, inner, anchor)
-		Alias.dropState = { fake = fake, root = root, inner = inner, anchor = anchor }
+		Alias.dropState = { fake = fake, root = root, inner = inner, anchor = anchor, target = Alias.dropTarget }
+		Alias.dropTarget = nil
+		local st = Alias.dropState
+		st.watch = RunService.Heartbeat:Connect(function()
+			if Alias.dropState ~= st then
+				st.watch:Disconnect()
+				return
+			end
+			local target = st.target
+			if target and not Alias.onScreen(target) then Alias.fakeDropClose(true) end
+		end)
 		Alias.fakeDropFrame = root
 		if anchor and Alias.selectDiff.list then Alias.applyDiff(anchor, Alias.selectDiff.list, false) end
 		Alias.dropState.slideConn = Alias.slide(inner, 1, 0)
@@ -23279,6 +23290,15 @@ do
 
 	function Alias.dropButtons(root, fake)
 		local all = root:GetDescendants()
+		for _, d in ipairs(all) do
+			if d:IsA("GuiObject") and d.Name ~= "HoverBackground" and d.Name ~= "Divider" and not d:IsA("GuiButton")
+				and d:FindFirstAncestorWhichIsA("GuiButton") then
+				pcall(function()
+					local size = d.Size
+					if size.X.Scale == 0 and size.X.Offset > 0 and size.X.Offset <= 48 and size.Y.Offset <= 48 then d.BackgroundTransparency = 1 end
+				end)
+			end
+		end
 		local function textOf(button)
 			local parts = {}
 			if button:IsA("TextButton") then parts[1] = button.Text end
@@ -23437,8 +23457,9 @@ do
 		pcall(Alias.fakeTexts, copy, fake, Alias.dropSource, "menu")
 		local inner = copy:FindFirstChild("InnerFrame")
 		local size = Alias.dropSize
-		local parent = Alias.dropParent
 		local list = Gui:FindFirstChild("PlayerList")
+		local clipping = list and list:FindFirstChild("ScrollingFrameClippingFrame", true)
+		local parent = clipping and clipping.Parent or Alias.dropParent
 		local inList = anchor and anchor.Parent and parent and parent.Parent and list and parent:IsDescendantOf(list)
 		local view = Screen.AbsoluteSize
 		if inList then
@@ -23453,6 +23474,11 @@ do
 			holder.Size = UDim2.fromScale(1, 1)
 			holder.ZIndex = 499
 			holder.Parent = Screen
+			for _, d in ipairs(list and list:GetDescendants() or {}) do
+				if d.ClassName == "StyleLink" and not d:IsDescendantOf(parent or holder) then
+					pcall(function() WorldState.avatarKeep(d).Parent = holder end)
+				end
+			end
 			local origin = Screen.AbsolutePosition
 			local at
 			if anchor and anchor.Parent then
@@ -23844,7 +23870,7 @@ do
 					table.insert(fake.friendButtons, d)
 					d.MouseButton1Click:Connect(function() pcall(Alias.fakeFriend, fake) end)
 				else
-					d.MouseButton1Click:Connect(function() pcall(Alias.fakeDrop, fake, area == "list" and clone or nil) end)
+					d.MouseButton1Click:Connect(function() Alias.dropTarget = clone; pcall(Alias.fakeDrop, fake, area == "list" and clone or nil) end)
 				end
 			end
 		end
@@ -23857,7 +23883,7 @@ do
 		hit.Size = UDim2.fromScale(1, 1)
 		hit.ZIndex = 0
 		hit.Parent = clone
-		hit.MouseButton1Click:Connect(function() pcall(Alias.fakeDrop, fake, area == "list" and clone or nil) end)
+		hit.MouseButton1Click:Connect(function() Alias.dropTarget = clone; pcall(Alias.fakeDrop, fake, area == "list" and clone or nil) end)
 		Alias.cloneRest[clone] = Alias.snap(clone)
 		clone.MouseEnter:Connect(function() pcall(Alias.hover, clone, area, true) end)
 		clone.MouseLeave:Connect(function() pcall(Alias.hover, clone, area, false) end)
