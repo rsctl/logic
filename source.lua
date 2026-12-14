@@ -12754,11 +12754,43 @@ function Theme.fitDropdown(holder, label, field)
 	end, { { field, "Text" } })
 end
 
+-- A measured row can wrap without including Hover, Guide or SubBand in its height.
+-- Keybind rows already measure the extra space taken by their shortcut button.
+function Theme.checkParts(parent, height, fontSize, hasBind)
+	local box = Instance.new("Frame")
+	box.Position = UDim2.fromOffset(0, (height - 12) / 2)
+	box.Size = UDim2.fromOffset(12, 12)
+	box.BackgroundColor3 = Theme.Border
+	box.BorderSizePixel = 0
+	box.Parent = parent
+	local fill = Instance.new("Frame")
+	fill.Position = UDim2.fromOffset(1, 1)
+	fill.Size = UDim2.fromOffset(10, 10)
+	fill.BackgroundColor3 = Theme.Elem
+	fill.BorderSizePixel = 0
+	fill.Parent = box
+
+	local label = Instance.new("TextLabel")
+	label.Position = UDim2.fromOffset(20, 0)
+	label.Size = UDim2.new(1, -20, 1, 0)
+	label.BackgroundTransparency = 1
+	label.Text = ""
+	Theme.label(label, fontSize, Theme.Text)
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextWrapped = true
+	label.Parent = parent
+	if not hasBind then
+		Theme.fitRow(parent, label, 20, nil, function(_, h)
+			Theme.fitSize(parent, math.max(height, h))
+		end)
+	end
+	return box, fill, label
+end
+
 local function createToggle(page, text, key, opts)
 	table.insert(page.keys, key)
 	local row = Instance.new("TextButton")
 	row.Size = UDim2.new(1, 0, 0, 16)
-	row.AutomaticSize = Enum.AutomaticSize.Y
 	row.BackgroundTransparency = 1
 	row.BorderSizePixel = 0
 	row.Text = ""
@@ -12769,28 +12801,7 @@ local function createToggle(page, text, key, opts)
 		row.Selectable = false
 	end
 
-	local box = Instance.new("Frame")
-	box.Position = UDim2.fromOffset(0, 2)
-	box.Size = UDim2.fromOffset(12, 12)
-	box.BackgroundColor3 = Theme.Border
-	box.BorderSizePixel = 0
-	box.Parent = row
-	local fill = Instance.new("Frame")
-	fill.Position = UDim2.fromOffset(1, 1)
-	fill.Size = UDim2.fromOffset(10, 10)
-	fill.BackgroundColor3 = Theme.Elem
-	fill.BorderSizePixel = 0
-	fill.Parent = box
-
-	local label = Instance.new("TextLabel")
-	label.Position = UDim2.fromOffset(20, 0)
-	label.Size = UDim2.new(1, -20, 0, 16)
-	label.AutomaticSize = Enum.AutomaticSize.Y
-	label.BackgroundTransparency = 1
-	Theme.label(label, 15, Theme.Sub)
-	label.TextXAlignment = Enum.TextXAlignment.Left
-	label.TextWrapped = true
-	label.Parent = row
+	local box, fill, label = Theme.checkParts(row, 16, 15)
 
 	UILocks[row] = opts and opts.lock or nil
 	if opts and opts.showLocked then row:SetAttribute("ShowLocked", true) end
@@ -13854,27 +13865,7 @@ function Theme.keyToggle(page, text, key, bindKey, modeKey, modes, opts)
 	hit.AutoButtonColor = false
 	hit.Selectable = false
 	hit.Parent = row
-	local box = Instance.new("Frame")
-	box.Position = UDim2.fromOffset(0, 3)
-	box.Size = UDim2.fromOffset(12, 12)
-	box.BackgroundColor3 = Theme.Border
-	box.BorderSizePixel = 0
-	box.Parent = hit
-	local fill = Instance.new("Frame")
-	fill.Position = UDim2.fromOffset(1, 1)
-	fill.Size = UDim2.fromOffset(10, 10)
-	fill.BackgroundColor3 = Theme.Elem
-	fill.BorderSizePixel = 0
-	fill.Parent = box
-	local label = Instance.new("TextLabel")
-	label.Position = UDim2.fromOffset(20, 0)
-	label.Size = UDim2.new(1, -20, 1, 0)
-	label.BackgroundTransparency = 1
-	Theme.label(label, 15, Theme.Sub)
-	label.TextXAlignment = Enum.TextXAlignment.Left
-	label.TextWrapped = false
-	label.TextTruncate = Enum.TextTruncate.AtEnd
-	label.Parent = hit
+	local box, fill, label = Theme.checkParts(hit, 18, 15, true)
 
 	local pill = Instance.new("TextButton")
 	pill.AnchorPoint = Vector2.new(1, 0.5)
@@ -14121,8 +14112,6 @@ function Theme.actionRow(page, text, action, fn, opts)
 	label.BackgroundTransparency = 1
 	Theme.label(label, 15)
 	label.TextXAlignment = Enum.TextXAlignment.Left
-	label.TextWrapped = false
-	label.TextTruncate = Enum.TextTruncate.AtEnd
 	label.Text = text
 	label.Parent = holder
 	local btn = Instance.new("TextButton")
@@ -14143,11 +14132,8 @@ function Theme.actionRow(page, text, action, fn, opts)
 	local box
 	if opts and opts.key then
 		table.insert(page.keys, opts.key)
-		label.Size = UDim2.new(0.42, 0, 1, 0)
 		box = Instance.new("TextBox")
 		box.AnchorPoint = Vector2.new(1, 0)
-		box.Position = UDim2.new(1, -64, 0, 0)
-		box.Size = UDim2.new(0.58, -64, 1, 0)
 		box.BackgroundColor3 = Theme.Elem
 		box.BorderSizePixel = 0
 		Theme.label(box, 15)
@@ -14162,9 +14148,19 @@ function Theme.actionRow(page, text, action, fn, opts)
 			Config[opts.key] = box.Text
 			if enter then fn() end
 		end)
-	else
-		label.Size = UDim2.new(1, -66, 1, 0)
 	end
+	Theme.fitRow(holder, label, 0, function(width)
+		return box and math.max(144, math.floor(width * 0.58)) or 58
+	end, function(inline, h, cw, width)
+		local y = inline and 0 or h + 2
+		label.Size = UDim2.new(1, inline and -(cw + 8) or 0, 0, inline and 18 or h)
+		btn.Position = UDim2.new(1, 0, 0, y)
+		if box then
+			box.Position = UDim2.new(1, -64, 0, y)
+			box.Size = UDim2.fromOffset(math.max(1, (inline and cw or width) - 64), 18)
+		end
+		Theme.fitSize(holder, y + 18)
+	end)
 	btn.MouseButton1Click:Connect(function()
 		if box then Config[opts.key] = box.Text end
 		fn()
@@ -14174,6 +14170,17 @@ function Theme.actionRow(page, text, action, fn, opts)
 end
 
 function Theme.guide(item)
+	-- Keep guides outside the horizontal layout so they never take a button slot.
+	if item.Name == "ButtonRow" and item:FindFirstChildOfClass("UIListLayout") then
+		local content = Instance.new("Frame")
+		content.Name = "Buttons"
+		content.BackgroundTransparency = 1
+		content.BorderSizePixel = 0
+		content.Size = UDim2.new(1, 0, 0, 0)
+		content.AutomaticSize = Enum.AutomaticSize.Y
+		for _, child in ipairs(item:GetChildren()) do child.Parent = content end
+		content.Parent = item
+	end
 	if item:FindFirstChildWhichIsA("UIGridStyleLayout") or item:FindFirstChildWhichIsA("UIPadding") then return end
 	local depth = (item:GetAttribute("Depth") or 0) + 1
 	item:SetAttribute("Depth", depth)
@@ -14185,15 +14192,12 @@ function Theme.guide(item)
 	g.BackgroundColor3 = Theme.Border
 	g.BorderSizePixel = 0
 	g.Active = false
-	if item.AutomaticSize == Enum.AutomaticSize.None then
-		g.Position = UDim2.new(0, x, 0, -5)
-		g.Size = UDim2.new(0, 1, 1, 10)
-	else
-		g.Position = UDim2.new(0, x, 0, 0)
-		g.Size = UDim2.new(0, 1, 1, 0)
-	end
+	-- An auto-sized label must not measure its own decorative overhang.
+	local auto = item.AutomaticSize ~= Enum.AutomaticSize.None
+	g.Position = UDim2.new(0, x, 0, auto and 0 or -5)
+	g.Size = UDim2.new(0, 1, 1, auto and 0 or 10)
 	g.Parent = item
-	if depth == 1 and item.AutomaticSize == Enum.AutomaticSize.None then
+	if depth == 1 then
 		local tick = Instance.new("Frame")
 		tick.Name = "GuideTick"
 		tick.AnchorPoint = Vector2.new(0, 0.5)
@@ -14205,8 +14209,8 @@ function Theme.guide(item)
 		tick.Parent = item
 		local band = Instance.new("Frame")
 		band.Name = "SubBand"
-		band.Position = UDim2.new(0, -7, 0, -1)
-		band.Size = UDim2.new(0, 2, 1, 2)
+		band.Position = UDim2.new(0, -7, 0, auto and 0 or -1)
+		band.Size = UDim2.new(0, 2, 1, auto and 0 or 2)
 		band.BackgroundColor3 = Theme.Accent
 		band.BackgroundTransparency = 0.55
 		band.BorderSizePixel = 0
@@ -27202,6 +27206,7 @@ do
 			Theme.label(info, 14)
 			info.LayoutOrder = nextOrder(p)
 			info.Parent = p.frame
+			Instance.new("UICorner", info).CornerRadius = UDim.new(0, 5)
 			Theme.border(info, Theme.Border)
 			local function update()
 				if not Config.A3DPredictionPing then
@@ -27218,7 +27223,22 @@ do
 				local text = string.format("Ping %d ms  |  Server %d ms  |  Lead %d ms  |  %.0f st/s  |  %.0f st", math.floor(ping * 1000 + 0.5), math.floor((d.server or 0) * 1000 + 0.5), math.floor(d.lead * 1000 + 0.5), d.speed, d.distance)
 				if (d.travel or 0) > 0 then text = text .. string.format("  |  Travel %d ms", math.floor(d.travel * 1000 + 0.5)) end
 				if (d.accel or 0) > 0.5 then text = text .. string.format("  |  Accel %.0f st/s2", d.accel) end
-				info.Text = text
+				-- Break between metrics instead of separating numbers from units.
+				local width = info.AbsoluteSize.X / math.max(WindowScale.Scale, 0.01) - 8
+				if width > 0 then
+					local lines, line = {}, ""
+					for _, metric in ipairs(string.split(text, "  |  ")) do
+						local candidate = line == "" and metric or line .. "  |  " .. metric
+						if line ~= "" and Theme.textSize({ Text = candidate, Font = info.Font, TextSize = info.TextSize }).X > width then
+							lines[#lines + 1], line = line, metric
+						else
+							line = candidate
+						end
+					end
+					lines[#lines + 1] = line
+					text = table.concat(lines, "\n")
+				end
+				if info.Text ~= text then info.Text = text end
 			end
 			register(update, p)
 
@@ -29299,16 +29319,8 @@ do
 	autoRow.BorderSizePixel = 0; autoRow.Text = ""; autoRow.AutoButtonColor = false
 	autoRow.LayoutOrder = nextOrder(p); autoRow.Parent = p.frame
 	Theme.describeAction(autoRow, p, "Auto Game Config")
-	local autoBox = Instance.new("Frame")
-	autoBox.Position = UDim2.fromOffset(0, 3); autoBox.Size = UDim2.fromOffset(12, 12)
-	autoBox.BorderSizePixel = 0; autoBox.Parent = autoRow
-	local autoFill = Instance.new("Frame")
-	autoFill.Position = UDim2.fromOffset(1, 1); autoFill.Size = UDim2.fromOffset(10, 10)
-	autoFill.BorderSizePixel = 0; autoFill.Parent = autoBox
-	local autoText = Instance.new("TextLabel")
-	autoText.Position = UDim2.fromOffset(20, 0); autoText.Size = UDim2.new(1, -20, 1, 0)
-	autoText.BackgroundTransparency = 1; autoText.TextXAlignment = Enum.TextXAlignment.Left
-	autoText.Text = "Auto Game Config"; Theme.label(autoText, 15, Theme.Text); autoText.Parent = autoRow
+	local autoBox, autoFill, autoText = Theme.checkParts(autoRow, 18, 15)
+	autoText.Text = "Auto Game Config"
 	local gameLine = Theme.note(p, "", Theme.Text)
 	local stateLine = Theme.note(p, "", Theme.Sub)
 	register(function()
@@ -29422,22 +29434,12 @@ do
 					local k = id(c, name)
 					table.insert(group.keys, k)
 					local row = Instance.new("TextButton")
-					row.Size = UDim2.new(1, 0, 0, 20); row.AutomaticSize = Enum.AutomaticSize.Y; row.BackgroundTransparency = 1
+					row.Size = UDim2.new(1, 0, 0, 20); row.BackgroundTransparency = 1
 					row.BorderSizePixel = 0; row.Text = ""; row.AutoButtonColor = false
 					row.LayoutOrder = nextOrder(p); row.Parent = p.frame
-					local box = Instance.new("Frame")
-					box.Position = UDim2.fromOffset(0, 4); box.Size = UDim2.fromOffset(12, 12)
-					box.BorderSizePixel = 0; box.Parent = row
-					local fill = Instance.new("Frame")
-					fill.Position = UDim2.fromOffset(1, 1); fill.Size = UDim2.fromOffset(10, 10)
-					fill.BorderSizePixel = 0; fill.Parent = box
-					local textLabel = Instance.new("TextLabel")
-					textLabel.Position = UDim2.fromOffset(20, 0); textLabel.Size = UDim2.new(1, -20, 0, 20)
-					textLabel.AutomaticSize = Enum.AutomaticSize.Y; textLabel.TextWrapped = true
-					textLabel.BackgroundTransparency = 1; textLabel.TextXAlignment = Enum.TextXAlignment.Left
+					local box, fill, textLabel = Theme.checkParts(row, 20, 14)
 					textLabel.Text = profileName(c, name)
 					Theme.describeAction(row, p, "Profile Tab")
-					Theme.label(textLabel, 14); textLabel.Parent = row
 					local function render()
 						Theme.paintCheck(box, fill, state.tabs[k] == true)
 						textLabel.TextColor3 = state.tabs[k] and Theme.Text or Theme.Sub
