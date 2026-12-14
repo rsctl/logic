@@ -23242,7 +23242,7 @@ do
 				return
 			end
 			local target = st.target
-			if target and not Alias.onScreen(target) then Alias.fakeDropClose(true) end
+			if target and not Alias.onScreen(target) then Alias.fakeDropClose() end
 		end)
 		Alias.fakeDropFrame = root
 		if anchor and Alias.selectDiff.list then Alias.applyDiff(anchor, Alias.selectDiff.list, false) end
@@ -23252,6 +23252,10 @@ do
 			Alias.dropInput = UserInputService.InputBegan:Connect(function(input)
 				local st = Alias.dropState
 				if not st then return end
+				if input.KeyCode == Enum.KeyCode.Tab and not UserInputService:GetFocusedTextBox() then
+					Alias.fakeDropClose()
+					return
+				end
 				local t = input.UserInputType
 				if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
 				local at = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
