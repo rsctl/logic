@@ -18846,7 +18846,63 @@ function WorldState.avatarAnimSet(look, desc)
 			end
 		end
 	end
+	for slot, list in pairs(WorldState.avatarStockSet) do
+		if not set[slot] then set[slot] = list end
+	end
 	return set
+end
+
+WorldState.avatarStockSet = {
+	idle = { { name = "Animation1", id = "http://www.roblox.com/asset/?id=507766666" }, { name = "Animation2", id = "http://www.roblox.com/asset/?id=507766951" } },
+	walk = { { name = "WalkAnim", id = "http://www.roblox.com/asset/?id=507777826" } },
+	run = { { name = "RunAnim", id = "http://www.roblox.com/asset/?id=507767714" } },
+	jump = { { name = "JumpAnim", id = "http://www.roblox.com/asset/?id=507765000" } },
+	fall = { { name = "FallAnim", id = "http://www.roblox.com/asset/?id=507767968" } },
+	climb = { { name = "ClimbAnim", id = "http://www.roblox.com/asset/?id=507765644" } },
+	swim = { { name = "Swim", id = "http://www.roblox.com/asset/?id=507784897" } },
+	swimidle = { { name = "SwimIdle", id = "http://www.roblox.com/asset/?id=507785072" } },
+}
+
+function WorldState.avatarLiveSlots(char)
+	local map, index = {}, { ["507766951"] = 2 }
+	for id, slot in pairs(WorldState.avatarStockSlots) do map[id] = slot end
+	local animate = char and char:FindFirstChild("Animate")
+	for _, slot in ipairs(animate and animate:GetChildren() or {}) do
+		if WorldState.avatarMoveSlots[slot.Name] then
+			local i = 0
+			for _, a in ipairs(slot:GetChildren()) do
+				if a:IsA("Animation") then
+					i += 1
+					local n = tostring(a.AnimationId):match("%d+")
+					if n then map[n], index[n] = slot.Name, i end
+				end
+			end
+		end
+	end
+	return map, index
+end
+
+function WorldState.avatarStateMix(hum, root)
+	local S = Enum.HumanoidStateType
+	local state = hum:GetState()
+	local v = root and root.AssemblyLinearVelocity or Vector3.zero
+	local flat = Vector3.new(v.X, 0, v.Z).Magnitude
+	if state == S.Jumping then return { { "jump", 1, 1 } } end
+	if state == S.Freefall then return { { "fall", 1, 1 } } end
+	if state == S.Climbing then return { { "climb", 1, math.abs(v.Y) / 5 } } end
+	if state == S.Swimming then
+		if flat > 1 then return { { "swim", 1, flat / 10 } } end
+		return { { "swimidle", 1, 1 } }
+	end
+	if state == S.Running or state == S.RunningNoPhysics or state == S.Landed then
+		if flat < 0.75 then return { { "idle", 1, 1 } } end
+		local speed = flat / 16
+		if speed <= 0.5 then return { { "walk", 1, speed / 0.5 } } end
+		if speed >= 1 then return { { "run", 1, speed } } end
+		local w = (1 - speed) / 0.5
+		return { { "walk", w, speed / 0.5 }, { "run", 1 - w, speed } }
+	end
+	return {}
 end
 
 function WorldState.avatarAnimate(char, look, rec)
@@ -18912,58 +18968,102 @@ function WorldState.avatarShadow(char, rec, set)
 		end
 		table.clear(loaded)
 	end
+	local map, index, mapAt = nil, nil, 0
 	function shadow.step(physical)
 		if physical or Config.AvatarAnimations == false or rec.model ~= model then return pause() end
 		local live = rig.hum:FindFirstChildOfClass("Animator")
-		if not live or live == animator then return pause() end
+		if live == animator then return pause() end
+		local now = clock()
+		if not map or now >= mapAt then
+			map, index = WorldState.avatarLiveSlots(rig.hum.Parent)
+			mapAt = now + 2
+		end
 		table.clear(wanted)
-		local change = false
-		for _, track in ipairs(live:GetPlayingAnimationTracks()) do
+		local change, seen, guess = false, false, nil
+		local tracks = {}
+		if live then
+			local ok, list = pcall(live.GetPlayingAnimationTracks, live)
+			if ok and type(list) == "table" then tracks = list end
+		end
+		for _, track in ipairs(tracks) do
 			local weight = track.WeightCurrent
 			if weight > 0.001 or track.WeightTarget > 0.001 then
+				seen = true
 				local anim = track.Animation
-				local id = anim and tostring(anim.AnimationId):match("%d+")
-				local slot = id and WorldState.avatarStockSlots[id]
-				if not slot or track.Priority ~= Enum.AnimationPriority.Core then return pause() end
-				local list = set[slot]
-				local entry = list and (slot == "idle" and id == "507766951" and list[2] or list[1])
-				local target = entry and entry.id or anim.AnimationId
-				if tostring(target):match("%d+") ~= id then change = true end
-				local prior = wanted[target]
-				if prior then
-					prior.weight = math.min(1, prior.weight + weight)
-				else
-					wanted[target] = { id = target, weight = weight, source = track }
+				local source = anim and tostring(anim.AnimationId) or ""
+				local id = source:match("%d+")
+				local slot = id and map[id]
+				if not slot and id and track.Priority == Enum.AnimationPriority.Core then
+					if guess == nil then
+						local mix = WorldState.avatarStateMix(rig.hum, rig.root)
+						guess = mix[1] and mix[1][1] or false
+					end
+					slot = guess or nil
+				end
+				local target = source
+				local list = slot and set[slot]
+				if list then
+					local entry = list[(id and index[id]) or 1] or list[1]
+					if tostring(entry.id):match("%d+") ~= id then
+						change = true
+						target = entry.id
+					end
+				end
+				if target ~= "" then
+					local prior = wanted[target]
+					if prior then
+						prior.weight = math.min(1, prior.weight + weight)
+					else
+						wanted[target] = { id = target, weight = weight, source = track }
+					end
+				end
+			end
+		end
+		if not seen then
+			for _, part in ipairs(WorldState.avatarStateMix(rig.hum, rig.root)) do
+				local list = set[part[1]]
+				if list and list[1] then
+					wanted[list[1].id] = { id = list[1].id, weight = part[2], speed = part[3], looped = part[1] ~= "jump" }
+					change = true
 				end
 			end
 		end
 		if not change then return pause() end
 		local ready = false
-		for _, entry in pairs(wanted) do
+		for key, entry in pairs(wanted) do
 			local track = trackFor(entry)
-			if not track or track.Length <= 0 then return pause() end
-			entry.track = track
-			if entry.weight > 0.001 then ready = true end
+			if track and track.Length > 0 then
+				entry.track = track
+				if entry.weight > 0.001 then ready = true end
+			else
+				wanted[key] = nil
+			end
 		end
 		if not ready then return pause() end
 		for track, id in pairs(playing) do
-			if not wanted[id] then track:Stop(0); playing[track] = nil end
+			if not wanted[id] then
+				pcall(track.Stop, track, 0.1)
+				playing[track] = nil
+			end
 		end
 		for id, entry in pairs(wanted) do
 			local track, from = entry.track, entry.source
+			local speed = from and from.Speed or entry.speed or 1
 			if not playing[track] or not track.IsPlaying then
-				track.Looped = from.Looped
-				track:Play(0, entry.weight, from.Speed)
+				if from then track.Looped = from.Looped else track.Looped = entry.looped ~= false end
+				pcall(function() track.Priority = from and from.Priority or Enum.AnimationPriority.Core end)
+				track:Play(0.1, math.max(entry.weight, 0.001), speed)
 				playing[track] = id
-				if from.Length > 0 then track.TimePosition = math.clamp(from.TimePosition / from.Length, 0, 0.999) * track.Length end
+				if from and from.Length > 0 then track.TimePosition = math.clamp(from.TimePosition / from.Length, 0, 0.999) * track.Length end
 			else
-				if math.abs(track.WeightTarget - entry.weight) > 0.005 then track:AdjustWeight(entry.weight, 0.04) end
-				if math.abs(track.Speed - from.Speed) > 0.01 then track:AdjustSpeed(from.Speed) end
+				if math.abs(track.WeightTarget - entry.weight) > 0.005 then track:AdjustWeight(math.max(entry.weight, 0.001), 0.1) end
+				if math.abs(track.Speed - speed) > 0.01 then track:AdjustSpeed(speed) end
 			end
 		end
 		return true
 	end
 	rec.shadow = shadow
+	rig.still = 0
 	return true
 end
 
@@ -21947,6 +22047,46 @@ do
 	end
 
 	Alias.fakes = {}
+	Alias.nameColors = {
+		{ 253, 41, 67 }, { 1, 162, 255 }, { 2, 184, 87 }, { 107, 50, 124 },
+		{ 218, 133, 65 }, { 245, 205, 48 }, { 232, 186, 200 }, { 215, 197, 154 },
+	}
+
+	function Alias.nameColor(name)
+		local value, n = 0, #name
+		for i = 1, n do
+			local c = string.byte(name, i)
+			local reverse = n - i + 1
+			if n % 2 == 1 then reverse -= 1 end
+			if reverse % 4 >= 2 then c = -c end
+			value += c
+		end
+		local rgb = Alias.nameColors[(value % #Alias.nameColors) + 1]
+		return Color3.fromRGB(rgb[1], rgb[2], rgb[3]), string.format("%02x%02x%02x", rgb[1], rgb[2], rgb[3])
+	end
+
+	function Alias.escape(text)
+		return (tostring(text):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub("\"", "&quot;"):gsub("'", "&apos;"))
+	end
+
+	function Alias.plainReplace(text, from, to)
+		if from == "" then return text end
+		local out, pos = {}, 1
+		while true do
+			local a, b = string.find(text, from, pos, true)
+			if not a then break end
+			out[#out + 1] = string.sub(text, pos, a - 1)
+			out[#out + 1] = to
+			pos = b + 1
+		end
+		out[#out + 1] = string.sub(text, pos)
+		return table.concat(out)
+	end
+
+	function Alias.fakeShown(fake)
+		local icons = fake.icons or {}
+		return fake.display .. (icons.verified and utf8.char(0xE000) or "")
+	end
 
 	function Alias.fakeParts(fake)
 		fake.parts = {}
@@ -21955,30 +22095,163 @@ do
 		end
 	end
 
+	function Alias.fakeHeight(fake)
+		local hum, hrp = fake.hum, fake.root
+		return (hum and hum.HipHeight > 0 and hum.HipHeight or 2) + (hrp and hrp.Size.Y / 2 or 1)
+	end
+
+	function Alias.fakeFloor(fake, at)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		local list = { workspace.CurrentCamera }
+		if LocalPlayer.Character then table.insert(list, LocalPlayer.Character) end
+		if fake.model then table.insert(list, fake.model) end
+		for _, other in ipairs(Alias.fakes) do
+			if other.model then table.insert(list, other.model) end
+		end
+		params.FilterDescendantsInstances = list
+		local hit = workspace:Raycast(at + Vector3.new(0, 8, 0), Vector3.new(0, -80, 0), params)
+		return hit and hit.Position.Y + Alias.fakeHeight(fake) or nil
+	end
+
+	function Alias.fakeMove(fake, cf)
+		if not (fake.model and fake.model.Parent) then return end
+		fake.model:PivotTo(cf)
+		fake.cf = cf
+	end
+
 	function Alias.fakePlace(fake)
 		local char = LocalPlayer.Character
 		local root = char and char:FindFirstChild("HumanoidRootPart")
-		local model, hrp, hum = fake.model, fake.root, fake.hum
-		if not (root and model and model.Parent and hrp) then return end
+		if not (root and fake.model and fake.model.Parent and fake.root) then return end
 		local index = table.find(Alias.fakes, fake) or 1
 		local side = ((index - 1) % 5 - 2) * 3.5
 		local base = root.CFrame * CFrame.new(side, 0, -7)
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = { char, model, workspace.CurrentCamera }
-		local hit = workspace:Raycast(base.Position + Vector3.new(0, 8, 0), Vector3.new(0, -60, 0), params)
 		local mine = char:FindFirstChildOfClass("Humanoid")
-		local floor = hit and hit.Position.Y or (root.Position.Y - ((mine and mine.HipHeight or 2) + root.Size.Y / 2))
-		local y = floor + (hum.HipHeight > 0 and hum.HipHeight or 2) + hrp.Size.Y / 2
+		local y = Alias.fakeFloor(fake, base.Position)
+			or (root.Position.Y - ((mine and mine.HipHeight or 2) + root.Size.Y / 2) + Alias.fakeHeight(fake))
 		local at = Vector3.new(base.Position.X, y, base.Position.Z)
-		model:PivotTo(CFrame.lookAt(at, Vector3.new(root.Position.X, y, root.Position.Z)))
+		Alias.fakeMove(fake, CFrame.lookAt(at, Vector3.new(root.Position.X, y, root.Position.Z)))
 	end
 
-	function Alias.fakeTexts(clone, fake)
-		local me = LocalPlayer
-		local session = Alias.sessions["p" .. me.UserId]
+	function Alias.fakeFace(fake)
+		local char = LocalPlayer.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not (root and fake.model and fake.model.Parent) then return end
+		local at = fake.model:GetPivot().Position
+		if (Vector3.new(root.Position.X, 0, root.Position.Z) - Vector3.new(at.X, 0, at.Z)).Magnitude < 0.05 then return end
+		Alias.fakeMove(fake, CFrame.lookAt(at, Vector3.new(root.Position.X, at.Y, root.Position.Z)))
+	end
+
+	function Alias.fakePlaceMode(fake)
+		if Alias.placing then Alias.placing.finish(false) end
+		if not (fake.model and fake.model.Parent) then return end
+		local start = fake.model:GetPivot()
+		local state, conns, yaw = { fake = fake }, {}, 0
+		Alias.placing = state
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		function state.finish(keep)
+			if Alias.placing ~= state then return end
+			Alias.placing = nil
+			for _, c in ipairs(conns) do c:Disconnect() end
+			if not keep then Alias.fakeMove(fake, start) end
+			Alias.fakeRender()
+		end
+		local function step()
+			if not (fake.model and fake.model.Parent) then return state.finish(false) end
+			local camera = workspace.CurrentCamera
+			local mouse = UserInputService:GetMouseLocation()
+			local ray = camera:ViewportPointToRay(mouse.X, mouse.Y)
+			local list = { fake.model, camera }
+			if LocalPlayer.Character then table.insert(list, LocalPlayer.Character) end
+			params.FilterDescendantsInstances = list
+			local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+			if not hit then return end
+			local y = hit.Position.Y + Alias.fakeHeight(fake)
+			local at = Vector3.new(hit.Position.X, y, hit.Position.Z)
+			local eye = camera.CFrame.Position
+			local base = CFrame.lookAt(at, Vector3.new(eye.X, y, eye.Z))
+			if (Vector3.new(eye.X, 0, eye.Z) - Vector3.new(at.X, 0, at.Z)).Magnitude < 0.05 then base = CFrame.new(at) end
+			Alias.fakeMove(fake, base * CFrame.Angles(0, math.rad(yaw), 0))
+		end
+		table.insert(conns, RunService.RenderStepped:Connect(function() pcall(step) end))
+		table.insert(conns, UserInputService.InputBegan:Connect(function(input)
+			pcall(function()
+				if UserInputService:GetFocusedTextBox() then return end
+				if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					if Theme.pointerOverUI() then return end
+					state.finish(true)
+					Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " placed.")
+				elseif input.KeyCode == Enum.KeyCode.R then
+					yaw = (yaw + 45) % 360
+				elseif input.KeyCode == Enum.KeyCode.X then
+					state.finish(false)
+				end
+			end)
+		end))
+		Alias.fakeRender()
+		Theme.notify("Larp Tool", "Move the mouse to place " .. Alias.fakeShown(fake) .. ". Click to drop it, R turns it 45°, X cancels.")
+	end
+
+	function Alias.fakePosition(fake)
+		if not (fake.model and fake.model.Parent) then return end
+		local at = fake.model:GetPivot().Position
+		local now = string.format("%.1f, %.1f, %.1f", at.X, at.Y, at.Z)
+		Theme.inputDialog("Position of " .. Alias.fakeShown(fake) .. " (x, y, z)", now, function(text)
+			local nums = {}
+			for n in tostring(text):gmatch("%-?%d+%.?%d*") do nums[#nums + 1] = tonumber(n) end
+			if #nums < 3 then
+				Theme.notify("Larp Tool", "Type three numbers, for example 10, 5, -20.")
+				return
+			end
+			local cf = fake.model:GetPivot()
+			Alias.fakeMove(fake, CFrame.new(nums[1], nums[2], nums[3]) * (cf - cf.Position))
+			Alias.fakeRender()
+		end, now)
+	end
+
+	function Alias.fakeSay(fake, text)
+		text = tostring(text or ""):gsub("[%c]", " "):match("^%s*(.-)%s*$")
+		if text == "" then return end
+		fake.lastSay = text
+		local shown = Alias.fakeShown(fake)
+		local color, hex = Alias.nameColor(fake.name)
+		local head = fake.model and fake.model:FindFirstChild("Head")
+		local tcs = game:GetService("TextChatService")
+		local okVersion, version = pcall(function() return tcs.ChatVersion end)
+		if okVersion and version == Enum.ChatVersion.TextChatService then
+			local channels = tcs:FindFirstChild("TextChannels")
+			local general = channels and (channels:FindFirstChild("RBXGeneral") or channels:FindFirstChildWhichIsA("TextChannel"))
+			if general then
+				pcall(general.DisplaySystemMessage, general, string.format("<font color=\"#%s\">%s</font>: %s", hex, Alias.escape(shown), Alias.escape(text)))
+			end
+			if head then pcall(tcs.DisplayBubble, tcs, head, text) end
+		else
+			pcall(function()
+				game:GetService("StarterGui"):SetCore("ChatMakeSystemMessage", { Text = "[" .. shown .. "]: " .. text, Color = color })
+			end)
+			if head then pcall(function() game:GetService("Chat"):Chat(head, text, Enum.ChatColor.White) end) end
+		end
+		Alias.fakeRender()
+	end
+
+	function Alias.fakeProfile(fake)
+		local service = game:GetService("GuiService")
+		local A = WorldState.avatar
+		local desc = fake.look and A.descOf and A.descOf[fake.look]
+		if desc and pcall(service.InspectPlayerFromHumanoidDescription, service, desc, Alias.fakeShown(fake)) then return end
+		pcall(service.InspectPlayerFromUserId, service, fake.thumbId or fake.userId)
+	end
+
+	function Alias.fakeTexts(clone, fake, source)
+		source = source or LocalPlayer
+		local session = Alias.sessions["p" .. source.UserId]
 		local shown = session and session.display
-		local face = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.userId) .. "&w=150&h=150"
+		local display = Alias.fakeShown(fake)
+		local thumb = tostring(fake.thumbId or fake.userId)
+		local sid = tostring(source.UserId)
+		local face = "rbxthumb://type=AvatarHeadShot&id=" .. thumb .. "&w=150&h=150"
 		for _, d in ipairs(clone:GetDescendants()) do
 			if d.Parent == nil then
 			elseif d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
@@ -21987,45 +22260,61 @@ do
 				pcall(function() family = d.FontFace.Family end)
 				if family:find("BuilderIcons", 1, true) then
 					d.TextTransparency = 1
-				elseif name == "PlayerName" or name == "DisplayNameLabel" or text == me.DisplayName or (shown and text == shown) then
-					d.Text = fake.display
-				elseif name == "NameLabel" or text == "@" .. me.Name then
+				elseif name == "PlayerName" or name == "DisplayNameLabel" or text == source.DisplayName or (shown and text == shown) then
+					d.Text = display
+				elseif name == "NameLabel" or text == "@" .. source.Name then
 					d.Text = "@" .. fake.name
-				elseif text == me.Name then
+				elseif text == source.Name then
 					d.Text = fake.name
+				elseif text:find("@" .. source.Name, 1, true) then
+					local out = Alias.plainReplace(text, "@" .. source.Name, "@" .. fake.name)
+					if shown then out = Alias.plainReplace(out, shown, display) end
+					d.Text = Alias.plainReplace(out, source.DisplayName, display)
 				elseif text:match("^%-?[%d,%.]+[KkMmBb]?$") then
 					d.Text = "0"
 				end
 			elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
 				local image = d.Image
 				if image:find("rbxthumb", 1, true) then
-					d.Image = (image:gsub("id=%d+", "id=" .. tostring(fake.userId)))
-				elseif image:find(tostring(me.UserId), 1, true) or image:lower():find("thumbnail", 1, true) then
+					d.Image = (image:gsub("id=%d+", "id=" .. thumb))
+				elseif image:find(sid, 1, true) then
 					d.Image = face
 				else
 					local size = d.AbsoluteSize
 					if size.X <= 36 and size.Y <= 36 then d.ImageTransparency = 1 end
 				end
-			elseif d:IsA("BaseScript") or d.Name == "LocalAliasBadge" then
+			elseif d:IsA("BaseScript") or d.Name == "LocalAliasBadge" or d.Name == "LocalFakeClick" then
 				d:Destroy()
 			end
 		end
 	end
 
+	function Alias.fakeOrder()
+		local list = {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LocalPlayer and #list < 8 then table.insert(list, p) end
+		end
+		table.insert(list, LocalPlayer)
+		return list
+	end
+
 	function Alias.fakeFind(area)
-		local me = LocalPlayer
 		if area == "list" then
-			local row = Gui:FindFirstChild("PlayerEntry_" .. tostring(me.UserId), true)
-			if row and row:IsA("GuiObject") then return row end
 			local root = Gui:FindFirstChild("PlayerList")
-			for _, d in ipairs(root and root:GetDescendants() or {}) do
-				if d:IsA("TextLabel") and (d.Name == "PlayerName" or d.Text == me.DisplayName or d.Text == me.Name) and d.Name ~= "LocalAliasBadge" then
+			if not root then return nil end
+			for _, p in ipairs(Alias.fakeOrder()) do
+				local row = root:FindFirstChild("PlayerEntry_" .. tostring(p.UserId), true)
+				if row and row:IsA("GuiObject") then return row, p end
+			end
+			local me = LocalPlayer
+			for _, d in ipairs(root:GetDescendants()) do
+				if d:IsA("TextLabel") and (d.Text == me.DisplayName or d.Text == me.Name) then
 					local node = d
 					for _ = 1, 10 do
 						local parent = node.Parent
 						if not parent or parent == root then break end
 						if parent:FindFirstChildWhichIsA("UIListLayout") or parent:IsA("ScrollingFrame") then
-							if node:IsA("GuiObject") and node.Name ~= "LocalFakePlayer" then return node end
+							if node:IsA("GuiObject") and node.Name ~= "LocalFakePlayer" then return node, me end
 							break
 						end
 						node = parent
@@ -22035,33 +22324,45 @@ do
 			return nil
 		end
 		local robloxGui = Gui:FindFirstChild("RobloxGui")
-		if not robloxGui then return nil end
-		local row = robloxGui:FindFirstChild("PlayerLabel" .. me.Name, true)
-		if row and row:IsA("GuiObject") then return row end
+		if robloxGui then
+			for _, p in ipairs(Alias.fakeOrder()) do
+				local row = robloxGui:FindFirstChild("PlayerLabel" .. p.Name, true)
+				if row and row:IsA("GuiObject") then return row, p end
+			end
+		end
 		local okOpen, open = pcall(function() return game:GetService("GuiService").MenuIsOpen end)
 		if not (okOpen and open) then return nil end
-		local shield = robloxGui:FindFirstChild("SettingsClippingShield") or robloxGui
-		for _, d in ipairs(shield:GetDescendants()) do
-			if d:IsA("TextLabel") and d.Text == "@" .. me.Name and d.Visible then
-				local node = d
-				for _ = 1, 10 do
-					local parent = node.Parent
-					if not parent or parent == shield then break end
-					if parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
-						if node:IsA("GuiObject") and node.Name ~= "LocalFakeLabel" then return node end
-						break
+		local names = {}
+		for _, p in ipairs(Players:GetPlayers()) do names["@" .. p.Name:lower()] = p end
+		local best, bestPlayer
+		local list = Gui:FindFirstChild("PlayerList")
+		for _, d in ipairs(Gui:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Visible and d.Text:sub(1, 1) == "@" and not (list and d:IsDescendantOf(list))
+				and not (Screen and d:IsDescendantOf(Screen)) then
+				local p = names[d.Text:lower()]
+				if p then
+					local node = d
+					for _ = 1, 10 do
+						local parent = node.Parent
+						if not parent or parent == Gui then break end
+						if parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
+							if node:IsA("GuiObject") and node.Name ~= "LocalFakeLabel" and node.Name ~= "LocalFakePlayer" then
+								if p ~= LocalPlayer then return node, p end
+								best, bestPlayer = best or node, bestPlayer or p
+							end
+							break
+						end
+						node = parent
 					end
-					node = parent
 				end
 			end
 		end
-		return nil
+		return best, bestPlayer
 	end
 
 	function Alias.fakeSlot(row, clone, fake)
 		local parent = row.Parent
 		local index = table.find(Alias.fakes, fake) or 1
-		clone.Visible = row.Visible
 		if parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
 			pcall(function() clone.LayoutOrder = 100000 + index end)
 			return
@@ -22081,29 +22382,80 @@ do
 		end
 	end
 
+	function Alias.fakeClick(clone, fake)
+		local hit = Instance.new("TextButton")
+		hit.Name = "LocalFakeClick"
+		hit.BackgroundTransparency = 1
+		hit.BorderSizePixel = 0
+		hit.Text = ""
+		hit.AutoButtonColor = false
+		hit.Size = UDim2.fromScale(1, 1)
+		hit.ZIndex = 100
+		hit.Parent = clone
+		hit.MouseButton1Click:Connect(function() pcall(Alias.fakeProfile, fake) end)
+	end
+
+	function Alias.fakeIcon(clone, fake)
+		local kind = fake.icons and fake.icons.list
+		if not kind then return end
+		local label
+		for _, d in ipairs(clone:GetDescendants()) do
+			if d:IsA("TextLabel") and (d.Name == "PlayerName" or d.Text == Alias.fakeShown(fake)) then
+				label = d
+				break
+			end
+		end
+		if not label then return end
+		local session = { badge = kind }
+		if not Alias.badgeGlyphs[kind] then session.badgeImage = Alias.badgeImage(kind) end
+		fake.badge = session
+		pcall(Alias.badgeFor, session, label)
+	end
+
 	function Alias.fakeRow(fake)
+		local now = clock()
 		for _, spec in ipairs({ { "list", "row", "LocalFakePlayer" }, { "menu", "menuRow", "LocalFakeLabel" } }) do
-			local okFind, row = pcall(Alias.fakeFind, spec[1])
-			if okFind and row and row.Parent then
-				local clone = fake[spec[2]]
-				if not (clone and clone.Parent == row.Parent) then
+			local area, slot = spec[1], spec[2]
+			local clone, source = fake[slot], fake[slot .. "Source"]
+			if clone and clone.Parent and source and source.Parent == clone.Parent then
+				pcall(Alias.fakeSlot, source, clone, fake)
+			elseif now >= (fake[slot .. "Next"] or 0) then
+				fake[slot .. "Next"] = now + 1
+				local okFind, row, player = pcall(Alias.fakeFind, area)
+				if okFind and row and row.Parent then
 					if clone then pcall(function() clone:Destroy() end) end
 					clone = WorldState.avatarKeep(row)
 					if clone then
-						pcall(Alias.fakeTexts, clone, fake)
+						pcall(Alias.fakeTexts, clone, fake, player)
 						clone.Name = spec[3]
 						clone.Parent = row.Parent
-						fake[spec[2]] = clone
+						pcall(Alias.fakeClick, clone, fake)
+						if area == "list" then task.spawn(pcall, Alias.fakeIcon, clone, fake) end
+						fake[slot], fake[slot .. "Source"] = clone, row
+						pcall(Alias.fakeSlot, row, clone, fake)
 					end
 				end
-				if clone then pcall(Alias.fakeSlot, row, clone, fake) end
 			end
 		end
+	end
+
+	function Alias.fakeRefresh(fake)
+		pcall(function()
+			fake.hum.DisplayName = Alias.fakeShown(fake)
+			fake.model.Name = fake.name
+		end)
+		for _, slot in ipairs({ "row", "menuRow" }) do
+			if fake[slot] then pcall(function() fake[slot]:Destroy() end) end
+			fake[slot], fake[slot .. "Next"] = nil, nil
+		end
+		pcall(Alias.fakeRow, fake)
+		Alias.fakeRender()
 	end
 
 	function Alias.fakeRemove(fake)
 		local index = table.find(Alias.fakes, fake)
 		if index then table.remove(Alias.fakes, index) end
+		if Alias.placing and Alias.placing.fake == fake then Alias.placing.finish(false) end
 		if fake.track then pcall(function() fake.track:Stop(0) end) end
 		if fake.model then pcall(function() fake.model:Destroy() end) end
 		if fake.row then pcall(function() fake.row:Destroy() end) end
@@ -22126,6 +22478,69 @@ do
 		end)
 	end
 
+	function Alias.fakeModel(fake, look)
+		local model = WorldState.avatarKeep(look)
+		if not model then error("the avatar could not be copied") end
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		local hrp = model:FindFirstChild("HumanoidRootPart")
+		if not (hum and hrp) then
+			model:Destroy()
+			error("the avatar has no character rig")
+		end
+		for _, d in ipairs(model:GetDescendants()) do
+			if d:IsA("BaseScript") then
+				d:Destroy()
+			elseif d:IsA("BasePart") then
+				d.Anchored = d == hrp
+				d.CanCollide = false
+				d.CanTouch = false
+				d.CanQuery = d ~= hrp
+				d.Massless = d ~= hrp
+			end
+		end
+		hrp.Transparency = 1
+		model.PrimaryPart = hrp
+		model.Name = fake.name
+		pcall(function()
+			hum.DisplayName = Alias.fakeShown(fake)
+			hum.EvaluateStateMachine = false
+			hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
+			hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.DisplayWhenDamaged
+			hum.BreakJointsOnDeath = false
+		end)
+		local old, oldTrack = fake.model, fake.track
+		fake.model, fake.hum, fake.root, fake.look, fake.track = model, hum, hrp, look, nil
+		model.Parent = workspace
+		Alias.fakeParts(fake)
+		if oldTrack then pcall(function() oldTrack:Stop(0) end) end
+		if old then pcall(function() old:Destroy() end) end
+		if fake.cf then
+			local y = Alias.fakeFloor(fake, fake.cf.Position)
+			local cf = fake.cf
+			if y then cf = CFrame.new(cf.Position.X, y, cf.Position.Z) * (cf - cf.Position) end
+			Alias.fakeMove(fake, cf)
+		else
+			Alias.fakePlace(fake)
+		end
+		local A = WorldState.avatar
+		local okSet, set = pcall(WorldState.avatarAnimSet, look, A.descOf and A.descOf[look])
+		local idle = okSet and type(set) == "table" and set.idle and set.idle[1] and set.idle[1].id
+			or "http://www.roblox.com/asset/?id=507766666"
+		local animator = hum:FindFirstChildOfClass("Animator")
+		if not animator then
+			animator = Instance.new("Animator")
+			animator.Parent = hum
+		end
+		local anim = Instance.new("Animation")
+		anim.AnimationId = idle
+		local okTrack, track = pcall(animator.LoadAnimation, animator, anim)
+		if okTrack and track then
+			track.Looped = true
+			track:Play(0.2)
+			fake.track = track
+		end
+	end
+
 	function Alias.fakeAdd(text)
 		local value = tostring(text or ""):gsub("[%c]", ""):match("^%s*@?(.-)%s*$")
 		if not value:match("^[%w_]+$") then
@@ -22140,162 +22555,288 @@ do
 	end
 
 	function Alias.fakeBuild(value)
-		do
-			for _, fake in ipairs(Alias.fakes) do
-				if fake.name:lower() == value:lower() then
-					Alias.fakePlace(fake)
-					Theme.notify("Larp Tool", fake.display .. " is already added. Brought it to you.")
+		for _, fake in ipairs(Alias.fakes) do
+			if fake.name:lower() == value:lower() then
+				Alias.fakePlace(fake)
+				Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " is already added. Brought it to you.")
+				return
+			end
+		end
+		local id, exact, display = Alias.resolve(value)
+		if not id then
+			Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
+			return
+		end
+		local look = Alias.lookFor(exact)
+		if not look then
+			Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
+			return
+		end
+		local fake = { name = exact, display = display or exact, userId = id, thumbId = id, icons = {} }
+		Alias.fakeModel(fake, look)
+		table.insert(Alias.fakes, fake)
+		Alias.fakePlace(fake)
+		pcall(Alias.fakeRow, fake)
+		Alias.fakeLoop()
+		Alias.fakeRender()
+		Theme.notify("Larp Tool", "Added " .. fake.display .. " (@" .. exact .. "). Right-click it in the list for options.")
+	end
+
+	function Alias.fakeCharacter(fake, text)
+		local value = tostring(text or ""):gsub("[%c]", ""):match("^%s*@?(.-)%s*$")
+		if not value:match("^[%w_]+$") then return end
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local id, exact = Alias.resolve(value)
+				if not id then
+					Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
 					return
 				end
-			end
-			local id, exact, display = Alias.resolve(value)
-			if not id then
-				Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
-				return
-			end
-			local look = Alias.lookFor(exact)
-			if not look then
-				Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
-				return
-			end
-			local model = WorldState.avatarKeep(look)
-			if not model then return end
-			local hum = model:FindFirstChildOfClass("Humanoid")
-			local hrp = model:FindFirstChild("HumanoidRootPart")
-			if not (hum and hrp) then
-				model:Destroy()
-				return
-			end
-			for _, d in ipairs(model:GetDescendants()) do
-				if d:IsA("BaseScript") then
-					d:Destroy()
-				elseif d:IsA("BasePart") then
-					d.Anchored = d == hrp
-					d.CanCollide = false
-					d.CanTouch = false
-					d.CanQuery = d ~= hrp
-					d.Massless = d ~= hrp
+				local look = Alias.lookFor(exact)
+				if not look then
+					Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
+					return
 				end
-			end
-			hrp.Transparency = 1
-			model.PrimaryPart = hrp
-			model.Name = exact
-			pcall(function()
-				hum.DisplayName = display or exact
-				hum.EvaluateStateMachine = false
-				hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
-				hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.DisplayWhenDamaged
-				hum.BreakJointsOnDeath = false
+				Alias.fakeModel(fake, look)
+				fake.thumbId, fake.lookUser = id, exact
+				Alias.fakeRefresh(fake)
+				Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " now wears the avatar of @" .. exact .. ".")
 			end)
-			local fake = { name = exact, display = display or exact, userId = id, model = model, hum = hum, root = hrp }
-			table.insert(Alias.fakes, fake)
-			model.Parent = workspace
-			Alias.fakeParts(fake)
-			Alias.fakePlace(fake)
-			local A = WorldState.avatar
-			local okSet, set = pcall(WorldState.avatarAnimSet, look, A.descOf and A.descOf[look])
-			local idle = okSet and type(set) == "table" and set.idle and set.idle[1] and set.idle[1].id
-				or "http://www.roblox.com/asset/?id=507766666"
-			local animator = hum:FindFirstChildOfClass("Animator")
-			if not animator then
-				animator = Instance.new("Animator")
-				animator.Parent = hum
-			end
-			local anim = Instance.new("Animation")
-			anim.AnimationId = idle
-			local okTrack, track = pcall(animator.LoadAnimation, animator, anim)
-			if okTrack and track then
-				track.Looped = true
-				track:Play(0.2)
-				fake.track = track
-			end
-			pcall(Alias.fakeRow, fake)
-			Alias.fakeLoop()
-			Alias.fakeRender()
-			Theme.notify("Larp Tool", "Added " .. fake.display .. " (@" .. exact .. ").")
+			if not ok then Theme.notify("Larp Tool", "Could not change the character: " .. tostring(err):gsub("^.-:%d+: ", "")) end
+		end)
+	end
+
+	function Alias.fakeMenu(fake)
+		local function close() Theme.closeContextMenu() end
+		local icons = fake.icons
+		local function setIcons(change)
+			change(icons)
+			Alias.fakeRefresh(fake)
 		end
+		local specs = {
+			{ header = "Replace" },
+			{ "Set Display Name...", function()
+				close()
+				Theme.inputDialog("Display name of the fake player", fake.display, function(text)
+					text = text:gsub("[%c]", ""):match("^%s*(.-)%s*$")
+					if text ~= "" then
+						fake.display = text
+						Alias.fakeRefresh(fake)
+					end
+				end, fake.display)
+			end },
+			{ "Change Username...", function()
+				close()
+				Theme.inputDialog("Username of the fake player", fake.name, function(text)
+					local v = text:match("^%s*@?([%w_]+)%s*$")
+					if v then
+						fake.name = v
+						Alias.fakeRefresh(fake)
+					else
+						Theme.notify("Larp Tool", "Use letters, numbers and _ only.")
+					end
+				end, fake.name)
+			end },
+			{ "Change Character...", function()
+				close()
+				Theme.inputDialog("Wear the avatar of (username)", "Roblox username", function(text) Alias.fakeCharacter(fake, text) end)
+			end },
+			"-",
+			{ "Copy Username", function()
+				close()
+				local copy = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
+					or (type(syn) == "table" and type(syn.write_clipboard) == "function" and syn.write_clipboard) or nil
+				if copy and pcall(copy, fake.name) then
+					Theme.notify("Larp Tool", "Copied @" .. fake.name .. ".")
+				else
+					Theme.notify("Larp Tool", "Copying is not available in this executor.")
+				end
+			end },
+			{ "View Profile", function()
+				close()
+				Alias.fakeProfile(fake)
+			end },
+			"-",
+			{ header = "Character" },
+			{ "Bring to Me", function()
+				close()
+				Alias.fakePlace(fake)
+				Alias.fakeRender()
+			end },
+			{ "Place with Mouse", function()
+				close()
+				Alias.fakePlaceMode(fake)
+			end },
+			{ "Set Position...", function()
+				close()
+				Alias.fakePosition(fake)
+			end },
+			{ "Face Me", function()
+				close()
+				Alias.fakeFace(fake)
+			end },
+			"-",
+			{ header = "Chat" },
+			{ "Say in Chat...", function()
+				close()
+				Theme.inputDialog("Message from " .. Alias.fakeShown(fake), "Type the message", function(text) Alias.fakeSay(fake, text) end)
+			end },
+		}
+		if fake.lastSay then
+			local short = #fake.lastSay > 24 and (fake.lastSay:sub(1, 24) .. "...") or fake.lastSay
+			table.insert(specs, { "Say Again: " .. short, function()
+				close()
+				Alias.fakeSay(fake, fake.lastSay)
+			end })
+		end
+		table.insert(specs, "-")
+		table.insert(specs, { header = "Badges" })
+		table.insert(specs, { "Verified Badge", function()
+			close()
+			setIcons(function(t) t.verified = not t.verified or nil end)
+		end, check = icons.verified == true })
+		table.insert(specs, "-")
+		table.insert(specs, { header = "Player List Icon" })
+		table.insert(specs, { "None", function()
+			close()
+			setIcons(function(t) t.list = nil end)
+		end, check = icons.list == nil })
+		for _, kind in ipairs(Alias.badgeKinds) do
+			table.insert(specs, { kind[2], function()
+				close()
+				setIcons(function(t) t.list = kind[1] end)
+			end, check = icons.list == kind[1] })
+		end
+		table.insert(specs, "-")
+		table.insert(specs, { "Remove Fake Player", function()
+			close()
+			Alias.fakeRemove(fake)
+		end, danger = true })
+		Theme.contextMenu(Theme.screenPoint(), Alias.fakeShown(fake) .. " (@" .. fake.name .. ")", specs)
 	end
 
 	function Alias.fakeRender()
 		local F = Alias.fakeList
-		if not F then return end
-		for _, child in ipairs(F.holder:GetChildren()) do
-			if child:IsA("Frame") then child:Destroy() end
-		end
+		if not (F and F.list.Parent) then return end
 		F.empty.Visible = #Alias.fakes == 0
 		for i, fake in ipairs(Alias.fakes) do
-			local row = Instance.new("Frame")
-			row.Size = UDim2.new(1, 0, 0, 24)
-			row.BackgroundTransparency = 1
-			row.LayoutOrder = i
-			row.Parent = F.holder
-			local icon = Instance.new("ImageLabel")
-			icon.Size = UDim2.fromOffset(22, 22)
-			icon.Position = UDim2.fromOffset(0, 1)
-			icon.BackgroundColor3 = Theme.Well
-			icon.BorderSizePixel = 0
-			icon.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.userId) .. "&w=48&h=48"
-			icon.Parent = row
-			Instance.new("UICorner", icon).CornerRadius = UDim.new(1, 0)
-			local label = Instance.new("TextLabel")
-			label.Position = UDim2.fromOffset(28, 0)
-			label.Size = UDim2.new(1, -160, 1, 0)
-			label.BackgroundTransparency = 1
-			label.TextXAlignment = Enum.TextXAlignment.Left
-			label.TextTruncate = Enum.TextTruncate.AtEnd
-			label.Text = fake.display .. "  @" .. fake.name
-			Theme.label(label, 14, Theme.Text)
-			label.Parent = row
-			for n, spec in ipairs({ { "Bring", function() Alias.fakePlace(fake) end }, { "Remove", function() Alias.fakeRemove(fake) end } }) do
-				local btn = Instance.new("TextButton")
-				btn.AnchorPoint = Vector2.new(1, 0)
-				btn.Position = UDim2.new(1, n == 1 and -64 or 0, 0, 3)
-				btn.Size = UDim2.fromOffset(58, 18)
-				Theme.label(btn, 14, Theme.Text)
-				btn.TextWrapped = false
-				btn.Text = spec[1]
-				btn.Parent = row
-				Theme.roundButton(btn)
-				btn.MouseButton1Click:Connect(spec[2])
+			local r = F.rows[i]
+			if not r then
+				local button = Instance.new("TextButton")
+				button.Size = UDim2.new(1, 0, 0, 34)
+				button.BackgroundColor3 = Theme.Elem
+				button.BackgroundTransparency = 1
+				button.BorderSizePixel = 0
+				button.AutoButtonColor = false
+				button.Selectable = false
+				button.Text = ""
+				button.LayoutOrder = i
+				button.Parent = F.list
+				Instance.new("UICorner", button).CornerRadius = Theme.Corner
+				local bar = Instance.new("Frame")
+				bar.Size = UDim2.new(0, 2, 1, 0)
+				bar.BackgroundColor3 = Theme.Accent
+				bar.BorderSizePixel = 0
+				bar.Parent = button
+				local icon = Instance.new("ImageLabel")
+				icon.Position = UDim2.fromOffset(6, 3)
+				icon.Size = UDim2.fromOffset(28, 28)
+				icon.BackgroundColor3 = Theme.Well
+				icon.BorderSizePixel = 0
+				icon.ScaleType = Enum.ScaleType.Crop
+				icon.Parent = button
+				Instance.new("UICorner", icon).CornerRadius = UDim.new(1, 0)
+				local name = Instance.new("TextLabel")
+				name.Position = UDim2.fromOffset(40, 2)
+				name.Size = UDim2.new(1, -46, 0, 16)
+				name.BackgroundTransparency = 1
+				name.TextXAlignment = Enum.TextXAlignment.Left
+				name.TextTruncate = Enum.TextTruncate.AtEnd
+				Theme.label(name, 14, Theme.Text)
+				name.Parent = button
+				local sub = Instance.new("TextLabel")
+				sub.Position = UDim2.fromOffset(40, 17)
+				sub.Size = UDim2.new(1, -46, 0, 14)
+				sub.BackgroundTransparency = 1
+				sub.TextXAlignment = Enum.TextXAlignment.Left
+				sub.TextTruncate = Enum.TextTruncate.AtEnd
+				Theme.label(sub, 13, Theme.Sub)
+				sub.Parent = button
+				r = { button = button, bar = bar, icon = icon, name = name, sub = sub }
+				F.rows[i] = r
+				button.MouseEnter:Connect(function() button.BackgroundTransparency = 0 end)
+				button.MouseLeave:Connect(function() button.BackgroundTransparency = 1 end)
+				button.MouseButton1Click:Connect(function() if r.fake then Alias.fakeMenu(r.fake) end end)
+				button.MouseButton2Click:Connect(function() if r.fake then Alias.fakeMenu(r.fake) end end)
 			end
+			r.fake = fake
+			r.button.Visible = true
+			local thumb = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=48&h=48"
+			if r.icon.Image ~= thumb then r.icon.Image = thumb end
+			r.name.Text = Alias.fakeShown(fake) .. "  @" .. fake.name
+			r.bar.Visible = true
+			local parts = {}
+			if Alias.placing and Alias.placing.fake == fake then
+				parts[1] = "Placing: click in the world"
+			else
+				local at = fake.model and fake.model.Parent and fake.model:GetPivot().Position
+				if at then parts[1] = string.format("%.0f, %.0f, %.0f", at.X, at.Y, at.Z) end
+				if fake.lookUser then parts[#parts + 1] = "avatar @" .. fake.lookUser end
+				if fake.lastSay then parts[#parts + 1] = "said: " .. fake.lastSay end
+			end
+			r.sub.Text = #parts > 0 and table.concat(parts, "  ·  ") or "Click or right-click for options"
+		end
+		for i = #Alias.fakes + 1, #F.rows do
+			F.rows[i].button.Visible = false
+			F.rows[i].fake = nil
 		end
 	end
 
 	function Alias.fakePanel(page)
 		Theme.actionRow(page, "Username", "Add", function() Alias.fakeAdd(Config.PlayerAliasFakeName) end,
 			{ key = "PlayerAliasFakeName", placeholder = "Roblox username" })
-		local holder = Instance.new("ScrollingFrame")
+		local holder = Instance.new("Frame")
 		holder.Name = "FakePlayers"
 		holder.Size = UDim2.new(1, 0, 0, 150)
-		holder.CanvasSize = UDim2.new()
-		holder.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		holder.ScrollingDirection = Enum.ScrollingDirection.Y
-		holder.ScrollBarThickness = 3
-		holder.ScrollBarImageColor3 = Theme.Accent
-		holder.BackgroundColor3 = Theme.Well
-		holder.BorderSizePixel = 0
+		holder.BackgroundTransparency = 1
+		holder.ClipsDescendants = true
 		holder.LayoutOrder = nextOrder(page)
 		holder.Parent = page.frame
-		Instance.new("UICorner", holder).CornerRadius = Theme.Corner
-		Theme.border(holder, Theme.Border)
-		local pad = Instance.new("UIPadding")
-		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 4), UDim.new(0, 4)
-		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 6), UDim.new(0, 8)
-		pad.Parent = holder
+		local list = Instance.new("ScrollingFrame")
+		list.Size = UDim2.fromScale(1, 1)
+		list.BackgroundColor3 = Theme.Well
+		list.BorderSizePixel = 0
+		list.ScrollBarThickness = 3
+		list.ScrollBarImageColor3 = Theme.Accent
+		list.ScrollingDirection = Enum.ScrollingDirection.Y
+		list.CanvasSize = UDim2.new()
+		list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		list.Parent = holder
+		Theme.border(list, Theme.WellLine)
 		local layout = Instance.new("UIListLayout")
 		layout.SortOrder = Enum.SortOrder.LayoutOrder
 		layout.Padding = UDim.new(0, 2)
-		layout.Parent = holder
+		layout.Parent = list
+		local pad = Instance.new("UIPadding")
+		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
+		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 3), UDim.new(0, 6)
+		pad.Parent = list
 		local empty = Instance.new("TextLabel")
-		empty.Size = UDim2.new(1, 0, 0, 18)
+		empty.Size = UDim2.new(1, 0, 0, 22)
 		empty.BackgroundTransparency = 1
 		empty.TextXAlignment = Enum.TextXAlignment.Left
-		empty.Text = "No fake players yet."
+		empty.Text = "  No fake players yet."
 		Theme.label(empty, 14, Theme.Sub)
 		empty.LayoutOrder = 0
-		empty.Parent = holder
-		Alias.fakeList = { holder = holder, empty = empty }
+		empty.Parent = list
+		Alias.fakeList = { list = list, empty = empty, rows = {} }
 		Alias.fakeRender()
+		task.spawn(function()
+			while list.Parent do
+				if #Alias.fakes > 0 and list.AbsoluteSize.X > 0 then pcall(Alias.fakeRender) end
+				task.wait(1)
+			end
+		end)
 	end
 
 	function Alias.chatSwap(text, from, to)
@@ -23019,7 +23560,7 @@ function WorldState.sessionCleanup()
 	if A.preview then pcall(function() A.preview:Destroy() end) end
 end
 
-function Theme.inputDialog(title, placeholder, onOk)
+function Theme.inputDialog(title, placeholder, onOk, initial)
 	local old = Screen:FindFirstChild("LogicInput")
 	if old then old:Destroy() end
 	local shade = Instance.new("TextButton")
@@ -23061,7 +23602,7 @@ function Theme.inputDialog(title, placeholder, onOk)
 	input.ClearTextOnFocus = false
 	input.PlaceholderText = placeholder
 	input.PlaceholderColor3 = Theme.Sub
-	input.Text = ""
+	input.Text = initial or ""
 	Theme.label(input, 15, Theme.Text)
 	input.ZIndex = 172
 	input.Parent = box
@@ -26406,7 +26947,7 @@ do
 	alias.buildList(p)
 
 	createSection(p, "Fake Players")
-	Theme.note(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and a row is added to the player list (Tab) and to the People list of the Roblox menu (Esc).", Theme.Sub)
+	Theme.note(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab, click them to view their profile) and in the In this server list of the Roblox menu (Esc). Click or right-click a fake player for options: rename, change character, move it with the mouse or to exact coordinates, and make it say something in the chat.", Theme.Sub)
 	alias.fakePanel(p)
 
 	createSection(p, "Status")
