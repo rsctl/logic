@@ -9817,6 +9817,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	if st.root ~= root or not last or now < last or now - last > 0.25 or (st.lastPos and (position - st.lastPos).Magnitude > 14) then
 		table.clear(st)
 		st.root, st.hist, st.offset, st.frame = root, {}, Vector3.zero, Flick3DState.frameDt or 1 / 60
+		st.start = now
 		last = now
 	end
 	local dt = now - last
@@ -9877,6 +9878,9 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	else
 		velocity, quality = Vector3.zero, 0
 	end
+	local warm = math.clamp((now - (st.start or now)) / 0.12, 0, 1)
+	if not measured then quality = math.min(quality, 0.35 + 0.35 * warm) end
+	local src = measured and (physics and "b" or "m") or "p"
 	local model = root.Parent
 	local humanoid = model and model:IsA("Model") and G.humanoidOf(model, now)
 	local state = humanoid and humanoid:GetState()
@@ -9886,12 +9890,12 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local frame = Flick3DState.frameDt or 1 / 60
 	st.frame += (frame - st.frame) * (1 - math.exp(-math.max(dt, 0) * 12))
 	local flat = Vector3.new(velocity.X, 0, velocity.Z)
-	if st.vel and dt > 1e-3 then
+	if st.vel and dt > 1e-3 and st.src == src then
 		local raw = (flat - st.vel) / dt
 		if raw.Magnitude > 250 then raw = raw.Unit * 250 end
 		st.acc = (st.acc or Vector3.zero):Lerp(raw, 1 - math.exp(-dt * 8))
 	end
-	st.vel = flat
+	st.vel, st.src = flat, src
 	local scale = 1
 	local server = 0
 	server = G.serverDelay(now) + math.min(st.interval or st.frame, 0.2) * 0.5
@@ -9910,11 +9914,12 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		if W.learned and W.weight > 0 then
 			t = math.min(t + (W.learned + travel - t) * W.weight, cap / math.max(planar, 0.01))
 		end
+		t *= 0.35 + 0.65 * warm
 		local y = 0
 		if airborne then y = math.clamp(velocity.Y * t - 0.5 * workspace.Gravity * t * t, -6, 6) end
 		goal = Vector3.new(velocity.X * t, y, velocity.Z * t)
 		if st.acc then
-			local bend = st.acc * (0.5 * t * t * confidence)
+			local bend = st.acc * (0.5 * t * t * confidence * warm)
 			if bend.Magnitude > 4 then bend = bend.Unit * 4 end
 			goal += bend
 		end
@@ -9942,7 +9947,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	end
 	local offset = st.offset
 	local reverse = goal:Dot(offset) < 0
-	local alpha = dt > 0 and (1 - math.exp(-dt * (reverse and 45 or 22))) or 1
+	local alpha = dt > 0 and (1 - math.exp(-dt * (reverse and 45 or 22 * (0.65 + 0.35 * warm)))) or 0.3
 	offset = offset:Lerp(goal, alpha)
 	st.offset = offset
 	info.lead, info.speed, info.distance, info.time = t, planar, distance, now
@@ -10848,9 +10853,66 @@ function Flick3DState.reached(camera, part, x, y, finishReached)
 end
 
 Flick3DState.lockRem = { 0, 0 }
+Flick3DState.freeRem = { 0, 0 }
+Flick3DState.freeGain = { 1, 1, 1 }
+
+function Flick3DState.freeCursor()
+	return UserInputService.MouseBehavior == Enum.MouseBehavior.Default
+end
+
+function Flick3DState.freeCounts(sx, sy)
+	local L = Flick3DState
+	local mouse = UserInputService:GetMouseLocation()
+	local sent = L.freeSent
+	if sent then
+		local ax, ay = mouse.X - sent[3], mouse.Y - sent[4]
+		if ax ~= 0 or ay ~= 0 or FrameId - sent[5] > 3 then
+			L.freeSent = nil
+			local c2 = sent[1] * sent[1] + sent[2] * sent[2]
+			local camera = workspace.CurrentCamera
+			local vs = camera and camera.ViewportSize
+			local edge = not vs or mouse.X <= 1 or mouse.Y <= 1 or mouse.X >= vs.X - 2 or mouse.Y >= vs.Y - 2
+			if c2 >= 16 and not edge and not sent[7] and (ax ~= 0 or ay ~= 0) then
+				local r = (ax * sent[1] + ay * sent[2]) / c2
+				if r > 0.25 and r < 4 then
+					local g = L.freeGain
+					g[sent[6]] = math.clamp(g[sent[6]] + (r - g[sent[6]]) * 0.5, 0.25, 4)
+				end
+			end
+		end
+	end
+	local mag = math.sqrt(sx * sx + sy * sy)
+	if mag < 0.5 then return sx, sy end
+	local b = mag < 12 and 1 or (mag < 60 and 2 or 3)
+	local g = L.freeGain[b]
+	local px, py = sx / g + L.freeRem[1], sy / g + L.freeRem[2]
+	local ix, iy = math.round(px), math.round(py)
+	L.freeRem[1], L.freeRem[2] = px - ix, py - iy
+	if ix ~= 0 or iy ~= 0 then
+		if L.freeSent then
+			L.freeSent[7] = true
+		else
+			L.freeSent = { ix, iy, mouse.X, mouse.Y, FrameId, b }
+		end
+	end
+	return ix, iy
+end
+
+function Flick3DState.cursorAim(camera, current, origin, lookPosition, ax, ay)
+	local ok, ray = pcall(camera.ViewportPointToRay, camera, ax, ay)
+	if not ok or not ray then return nil end
+	local from, to = ray.Direction.Unit, (lookPosition - origin).Unit
+	local axis = from:Cross(to)
+	local sn = axis.Magnitude
+	if sn < 1e-6 then return current end
+	local turned = CFrame.fromAxisAngle(axis / sn, math.atan2(sn, from:Dot(to))):VectorToWorldSpace(current.LookVector)
+	if math.abs(turned.Y) > 0.9995 then return nil end
+	return CFrame.lookAt(origin, origin + turned)
+end
 
 function Flick3DState.lockedCounts(camera, sx, sy)
-	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default or not camera then return sx, sy end
+	if not camera then return sx, sy end
+	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then return Flick3DState.freeCounts(sx, sy) end
 	local L = Flick3DState
 	local look = camera.CFrame.LookVector
 	if L.lockFrame == FrameId - 1 and L.lockLook and look:Dot(L.lockLook) > 0.99999999 and (L.lockWait or 0) < 2 then
@@ -10935,7 +10997,7 @@ function Flick3DState.commitFlick3D(camera, part, anchorX, anchorY, finishReache
 	end
 	if Flick3DState.cursorStale(camera) then return true end
 	if Config.A3DFlickAnyPart or Config.A3DShotConfirm then
-		if Config.A3DTrackingMethod == "Camera" then
+		if Config.A3DTrackingMethod == "Camera" and not Flick3DState.freeCursor() then
 			local vs = camera.ViewportSize
 			anchorX, anchorY = vs.X * 0.5, vs.Y * 0.5
 		else
@@ -11433,7 +11495,7 @@ local function aim3DStep(dt)
 	local cursorDX, cursorDY = aimX - cx, aimY - cy
 	local cursorDistance = sqrt(cursorDX * cursorDX + cursorDY * cursorDY)
 	local trackAnchorX, trackAnchorY = cx, cy
-	if Config.A3DTrackingMethod == "Camera" then
+	if Config.A3DTrackingMethod == "Camera" and not Flick3DState.freeCursor() then
 		local viewport = camera.ViewportSize
 		trackAnchorX, trackAnchorY = viewport.X * 0.5, viewport.Y * 0.5
 	end
@@ -11561,8 +11623,8 @@ local function aim3DStep(dt)
 					local currentCFrame = camera.CFrame
 
 					local lookDir = (lookPosition - cameraPosition).Unit
-					local desiredCFrame = math.abs(lookDir.Y) > 0.9995
-						and CFrame.lookAt(cameraPosition, lookPosition, currentCFrame.UpVector)
+					local desiredCFrame = (Flick3DState.freeCursor() and Flick3DState.cursorAim(camera, currentCFrame, cameraPosition, lookPosition, trackAnchorX, trackAnchorY))
+						or (math.abs(lookDir.Y) > 0.9995 and CFrame.lookAt(cameraPosition, lookPosition, currentCFrame.UpVector))
 						or CFrame.lookAt(cameraPosition, lookPosition)
 					local relative = currentCFrame:ToObjectSpace(desiredCFrame)
 					local pitch, yaw, roll = relative:ToOrientation()
