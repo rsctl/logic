@@ -42,7 +42,7 @@ local Config = {
 	FOVFilled = false,
 	FOVFillTransparency = 0.85,
 	FOVR = 0, FOVG = 255, FOVB = 140,
-	FOVColor = Color3.fromRGB(0, 255, 140),
+	FOVColor = Color3.fromRGB(217, 119, 87),
 	MarkerColor = Color3.fromRGB(255, 70, 70),
 	HitboxAreaColor = Color3.fromRGB(120, 200, 255),
 
@@ -188,7 +188,7 @@ local Config = {
 	A3DFOVShape = "Circle",
 	A3DFOVFillTransparency = 0.85,
 	A3DFOVR = 0, A3DFOVG = 170, A3DFOVB = 255,
-	A3DFOVColor = Color3.fromRGB(0, 170, 255),
+	A3DFOVColor = Color3.fromRGB(217, 119, 87),
 	A3DMarkerColor = Color3.fromRGB(0, 190, 255),
 	A3DHitboxColor = Color3.fromRGB(255, 190, 70),
 	A3DPriority = "Closest",
@@ -1900,32 +1900,32 @@ local function pickTarget()
 end
 
 local Theme = {
-	Window = Color3.fromRGB(59, 59, 59),
-	Title = Color3.fromRGB(0, 0, 0),
-	Panel = Color3.fromRGB(10, 10, 10),
-	Elem = Color3.fromRGB(3, 3, 3),
-	Accent = Color3.fromRGB(81, 240, 168),
-	Off = Color3.fromRGB(89, 29, 49),
+	Window = Color3.fromRGB(82, 81, 74),
+	Title = Color3.fromRGB(27, 27, 25),
+	Panel = Color3.fromRGB(44, 44, 43),
+	Elem = Color3.fromRGB(27, 27, 25),
+	Accent = Color3.fromRGB(217, 119, 87),
+	Off = Color3.fromRGB(96, 42, 39),
 	Warn = Color3.fromRGB(92, 72, 34),
-	Text = Color3.fromRGB(240, 240, 240),
-	Sub = Color3.fromRGB(150, 150, 150),
-	Body = Color3.fromRGB(5, 5, 5),
-	Border = Color3.fromRGB(37, 37, 39),
-	Section = Color3.fromRGB(81, 240, 168),
-	TabBorder = Color3.fromRGB(25, 25, 26),
-	TabOn = Color3.fromRGB(10, 10, 10),
-	TabOff = Color3.fromRGB(0, 0, 0),
-	TabOnText = Color3.fromRGB(150, 150, 150),
-	TabOffText = Color3.fromRGB(240, 240, 240),
-	Hover = Color3.fromRGB(33, 106, 73),
-	TitleText = Color3.fromRGB(240, 240, 240),
-	SliderTop = Color3.fromRGB(158, 255, 161),
-	SliderBottom = Color3.fromRGB(33, 106, 73),
-	Well = Color3.fromRGB(0, 0, 0),
-	FrameLine = Color3.fromRGB(17, 17, 18),
-	WellLine = Color3.fromRGB(25, 25, 26),
-	SectionShade = Color3.fromRGB(33, 106, 73),
-	KeyEmpty = Color3.fromRGB(59, 59, 59),
+	Text = Color3.fromRGB(241, 241, 239),
+	Sub = Color3.fromRGB(183, 181, 169),
+	Body = Color3.fromRGB(38, 38, 36),
+	Border = Color3.fromRGB(62, 62, 56),
+	Section = Color3.fromRGB(217, 119, 87),
+	TabBorder = Color3.fromRGB(49, 48, 45),
+	TabOn = Color3.fromRGB(44, 44, 43),
+	TabOff = Color3.fromRGB(38, 38, 36),
+	TabOnText = Color3.fromRGB(183, 181, 169),
+	TabOffText = Color3.fromRGB(241, 241, 239),
+	Hover = Color3.fromRGB(131, 63, 41),
+	TitleText = Color3.fromRGB(241, 241, 239),
+	SliderTop = Color3.fromRGB(237, 163, 130),
+	SliderBottom = Color3.fromRGB(131, 63, 41),
+	Well = Color3.fromRGB(27, 27, 25),
+	FrameLine = Color3.fromRGB(34, 34, 32),
+	WellLine = Color3.fromRGB(49, 48, 45),
+	SectionShade = Color3.fromRGB(131, 63, 41),
+	KeyEmpty = Color3.fromRGB(82, 81, 74),
 	Corner = UDim.new(0, 0),
 	Round = UDim.new(0, 6),
 	Font = Enum.Font.SourceSans,
@@ -12674,8 +12674,20 @@ function Theme.textSize(label, maxWidth)
 		Theme.textService = ts
 	end
 	local text = label.Text or ""
+	local cache = Theme.textCache
+	if not cache or Theme.textCacheN > 6000 then
+		cache = {}
+		Theme.textCache, Theme.textCacheN = cache, 0
+	end
+	local key = text .. "\0" .. label.TextSize .. "\0" .. label.Font.Name .. "\0" .. (maxWidth and math.floor(maxWidth) or 0)
+	local hit = cache[key]
+	if hit then return hit end
 	local ok, v = pcall(ts.GetTextSize, ts, text, label.TextSize, label.Font, Vector2.new(maxWidth or 10000, 10000))
-	if ok and v then return v end
+	if ok and v then
+		cache[key] = v
+		Theme.textCacheN += 1
+		return v
+	end
 	return Vector2.new(#text * label.TextSize * 0.5, label.TextSize)
 end
 
@@ -30461,10 +30473,26 @@ bind(UserInputService.InputChanged, function(input)
 			local scale = math.max(0.1, WindowScale.Scale)
 			local w = math.clamp(math.floor(w0 + d.X * rx + 0.5), 440, math.max(440, vs.X / scale))
 			local h = math.clamp(math.floor(h0 + d.Y * ry + 0.5), 300, math.max(300, vs.Y / scale))
-			FULL_SIZE = UDim2.fromOffset(w, h)
-			Window.Size = FULL_SIZE
-			Window.Position = UDim2.new(sp.X.Scale, sp.X.Offset + (rx < 0 and (w0 - w) or 0),
-				sp.Y.Scale, sp.Y.Offset + (ry < 0 and (h0 - h) or 0))
+			wd.goal = { UDim2.fromOffset(w, h), UDim2.new(sp.X.Scale, sp.X.Offset + (rx < 0 and (w0 - w) or 0),
+				sp.Y.Scale, sp.Y.Offset + (ry < 0 and (h0 - h) or 0)) }
+			if not wd.apply then
+				wd.apply = function()
+					local g = wd.goal
+					wd.goal = nil
+					wd.at = os.clock()
+					if not g or g[1] == Window.Size and g[2] == Window.Position then return end
+					FULL_SIZE = g[1]
+					Window.Size = g[1]
+					Window.Position = g[2]
+				end
+			end
+			if not wd.timer then
+				wd.timer = true
+				task.delay(math.max(0, 0.05 - (os.clock() - (wd.at or 0))), function()
+					wd.timer = nil
+					if WinDrag == wd then wd.apply() end
+				end)
+			end
 		else
 			Window.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
 		end
@@ -30487,6 +30515,7 @@ bind(UserInputService.InputEnded, function(input)
 
 	if t == Enum.UserInputType.MouseButton1 then
 		local wasResize = WinDrag and WinDrag.resize
+		if wasResize and WinDrag.apply then WinDrag.apply() end
 		WinDrag = nil
 		if wasResize and Theme.resizeEnd then Theme.resizeEnd() end
 	end
