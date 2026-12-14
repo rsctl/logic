@@ -2593,7 +2593,7 @@ function Theme.bootLoading(overlay, fromCard)
 	card.Name = "Card"
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.fromScale(0.5, 0.5)
-	card.Size = UDim2.fromOffset(236, 72)
+	card.Size = UDim2.fromOffset(264, 76)
 	card.BackgroundColor3 = Theme.Body
 	card.BorderSizePixel = 0
 	card.Active = true
@@ -2602,24 +2602,70 @@ function Theme.bootLoading(overlay, fromCard)
 	card.Parent = overlay
 	Instance.new("UICorner", card).CornerRadius = Theme.Round
 	Theme.border(card, Theme.Border)
+	local plot = Instance.new("Frame")
+	plot.Position = UDim2.fromOffset(12, 12)
+	plot.Size = UDim2.fromOffset(52, 52)
+	plot.BackgroundColor3 = Theme.Well
+	plot.BorderSizePixel = 0
+	plot.ZIndex = 52
+	plot.Parent = card
+	Instance.new("UICorner", plot).CornerRadius = Theme.Round
+	Theme.border(plot, Theme.FrameLine)
+	for _, axis in ipairs({ { UDim2.new(0, 6, 0.5, 0), UDim2.new(1, -12, 0, 1) }, { UDim2.new(0.5, 0, 0, 6), UDim2.new(0, 1, 1, -12) } }) do
+		local line = Instance.new("Frame")
+		line.Position, line.Size = axis[1], axis[2]
+		line.BackgroundColor3 = Theme.FrameLine
+		line.BorderSizePixel = 0
+		line.ZIndex = 53
+		line.Parent = plot
+	end
+	local dots = {}
+	for i = 1, 56 do
+		local dot = Instance.new("Frame")
+		local size = i == 1 and 5 or 3
+		dot.AnchorPoint = Vector2.new(0.5, 0.5)
+		dot.Position = UDim2.fromScale(0.5, 0.5)
+		dot.Size = UDim2.fromOffset(size, size)
+		dot.BackgroundColor3 = i == 1 and Theme.Text or Theme.Accent
+		dot.BackgroundTransparency = i == 1 and 0 or math.min(0.94, 0.08 + ((i - 1) / 56) ^ 0.8 * 0.88)
+		dot.BorderSizePixel = 0
+		dot.ZIndex = 54
+		dot.Parent = plot
+		Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+		dots[i] = dot
+	end
 	local mark = Instance.new("TextLabel")
-	mark.Position = UDim2.fromOffset(14, 9)
-	mark.Size = UDim2.new(1, -28, 0, 16)
+	mark.Position = UDim2.fromOffset(76, 13)
+	mark.Size = UDim2.new(1, -134, 0, 16)
 	mark.BackgroundTransparency = 1
 	mark.Text = "Logic"
 	mark.TextXAlignment = Enum.TextXAlignment.Left
-	Theme.label(mark, 14, Theme.TitleText)
+	Theme.label(mark, 15, Theme.TitleText)
 	mark.ZIndex = 52
 	mark.Parent = card
-	local row = Instance.new("Frame")
-	row.Position = UDim2.fromOffset(14, 28)
-	row.Size = UDim2.new(1, -28, 0, 16)
-	row.BackgroundTransparency = 1
-	row.ZIndex = 52
-	row.Parent = card
+	local percent = Instance.new("TextLabel")
+	percent.AnchorPoint = Vector2.new(1, 0)
+	percent.Position = UDim2.new(1, -14, 0, 13)
+	percent.Size = UDim2.fromOffset(44, 16)
+	percent.BackgroundTransparency = 1
+	percent.Text = "0%"
+	percent.TextXAlignment = Enum.TextXAlignment.Right
+	Theme.label(percent, 13, Theme.Sub)
+	percent.ZIndex = 53
+	percent.Parent = card
+	local status = Instance.new("TextLabel")
+	status.Position = UDim2.fromOffset(76, 31)
+	status.Size = UDim2.new(1, -90, 0, 16)
+	status.BackgroundTransparency = 1
+	status.Text = "Signing in..."
+	status.TextXAlignment = Enum.TextXAlignment.Left
+	status.TextTruncate = Enum.TextTruncate.AtEnd
+	Theme.label(status, 13, Theme.Sub)
+	status.ZIndex = 53
+	status.Parent = card
 	local track = Instance.new("Frame")
-	track.Position = UDim2.fromOffset(14, 52)
-	track.Size = UDim2.new(1, -28, 0, 3)
+	track.Position = UDim2.fromOffset(76, 55)
+	track.Size = UDim2.new(1, -90, 0, 3)
 	track.BackgroundColor3 = Theme.Border
 	track.BorderSizePixel = 0
 	track.ClipsDescendants = true
@@ -2642,26 +2688,7 @@ function Theme.bootLoading(overlay, fromCard)
 		ColorSequenceKeypoint.new(1, Theme.Accent),
 	})
 	shine.Parent = fill
-	local status = Instance.new("TextLabel")
-	status.Size = UDim2.new(1, -44, 1, 0)
-	status.BackgroundTransparency = 1
-	status.Text = "Signing in..."
-	status.TextXAlignment = Enum.TextXAlignment.Left
-	status.TextTruncate = Enum.TextTruncate.AtEnd
-	Theme.label(status, 13, Theme.Sub)
-	status.ZIndex = 53
-	status.Parent = row
-	local percent = Instance.new("TextLabel")
-	percent.AnchorPoint = Vector2.new(1, 0)
-	percent.Position = UDim2.fromScale(1, 0)
-	percent.Size = UDim2.new(0, 44, 1, 0)
-	percent.BackgroundTransparency = 1
-	percent.Text = "0%"
-	percent.TextXAlignment = Enum.TextXAlignment.Right
-	Theme.label(percent, 13, Theme.Sub)
-	percent.ZIndex = 53
-	percent.Parent = row
-	local L = { card = card, fill = fill, status = status, percent = percent, target = 0.06, shown = 0 }
+	local L = { card = card, fill = fill, status = status, percent = percent, target = 0.06, shown = 0, dots = dots, phase = 0 }
 	B.loading = L
 	L.conn = RunService.Heartbeat:Connect(function(dt)
 		if not card.Parent then
@@ -2677,6 +2704,15 @@ function Theme.bootLoading(overlay, fromCard)
 		fill.Size = UDim2.fromScale(math.clamp(L.shown, 0, 1), 1)
 		percent.Text = tostring(math.floor(math.clamp(L.shown, 0, 1) * 100 + 0.5)) .. "%"
 		shine.Offset = Vector2.new((os.clock() * 0.9) % 2 - 1, 0)
+		L.phase += math.min(dt, 0.1) * 2.4
+		local p = math.clamp(L.shown, 0, 1)
+		local e = p * p * (3 - 2 * p)
+		local fa, fb = 3 - 2 * e, 2 - e
+		local delta = 0.35 + (math.pi / 2 - 0.35) * e
+		for i, dot in ipairs(dots) do
+			local t = L.phase - (i - 1) * 0.1
+			dot.Position = UDim2.new(0.5, math.sin(fa * t + delta) * 18, 0.5, math.sin(fb * t) * 18)
+		end
 	end)
 	Theme.bootSwap(overlay, fromCard, card, "UIAnimLoading", function() B.pending = false end)
 end
@@ -2728,18 +2764,8 @@ end
 Theme.paletteKeys = { "Window", "Title", "Panel", "Elem", "Accent", "Off", "Text", "Sub", "Body", "Border", "Section", "TabBorder", "TabOn", "TabOff", "TabOnText", "TabOffText", "Hover", "TitleText", "SliderTop", "SliderBottom", "Well", "FrameLine", "WellLine", "SectionShade", "KeyEmpty" }
 Theme.palettes = {
 	{ "LogisticOne", "4040400505050A0A0A0707076A8DD85A242DFAFAFAA1A1A10808082828286A8DD81F1F1F0A0A0A050505A1A1A1FAFAFA2062CEFAFAFAA0BEF92062CE0303031616161F1F1F2062CE404040" },
-	{ "Classic", "57585F0C0D111414141111117A84914E2628D2D2D2A1A1A61414163333359A9DAE2B2B2D111111101010A1A1A6D2D2D2606066C8C6C599A0A94E50570D0D0D2424262A2A2C464A55525254" },
 	{ "designbyte", "3B3B3B0000000A0A0A03030351F0A8591D31F0F0F096969605050525252751F0A819191A0A0A0A000000969696F0F0F0216A49F0F0F09EFFA1216A4900000011111219191A216A493B3B3B" },
-	{ "Claude +", "52514A1B1B192C2C2B1B1B19D97757602A27F1F1EFB7B5A92626243E3E38D9775731302D2C2C2B262624B7B5A9F1F1EF833F29F1F1EFEDA382833F291B1B1922222031302D833F2952514A" },
-	{ "Vescrow 1.2", "363559020409060A1304060D0F2EA92E0D18FDFCFE9999A804070E1B1A420F2EA9151434060A130204099999A8FDFCFE091B61FDFCFE6377C7091B610102050E0F26151434091B61363559" },
-	{ "Terminal", "00530800000005050502020200FF4159000000FF41008F11020202003B0000FF41002C00050505000000008F1100FF41008C2400FF4159FF84008C24000000001E00002C00008C24005308" },
-	{ "claude blu 2", "474A4E1111112425261919195795D95F2323B6BBC3A9B1B71A1B1C383B3E5795D92E3033242526111111A9B1B7B6BBC3385A7FB6BBC392BAE6385A7F0A0A0A2426282E3033385A7F474A4E" },
-	{ "Whatsapp", "414F570B141A1F2C34131E2400A884592423E9EDEF8696A01520272A394200A8842230381F2C340B141A8696A0E9EDEF056554E9EDEF59C6AF056554070C101A262E223038056554414F57" },
-	{ "Amber Mono 2.0", "5956510A0A0A1717170F0F0FE171004A0609F5F5F5A6A09B10101044403BE1710036322F1717170A0A0AA6A09BF5F5F5804304F5F5F5ECA35980430406060627252236322F804304595651" },
 	{ "india", "3939390A0A0A050505080808FF9933601717EBEBEB999999080808212121FF99331B1B1B0505050A0A0A999999EBEBEB915921EBEBEBFFBD7A9159210606061616161B1B1B915921393939" },
-	{ "Terminal Dark Russian", "5555550505050D0D0D080808C116152E0505EBEBEB808080090909404040C116153131310D0D0D050505808080EBEBEB6C0E0EEBEBEBD768676C0E0E0303032222223131316C0E0E555555" },
-	{ "Codex", "4B4B4B1111111A1A1A1515150169CC591B1AFCFCFCA0A0A01616163333330169CC2A2A2A1A1A1A111111A0A0A0FCFCFC084178FCFCFC5A9EDE0841780A0A0A2222222A2A2A0841784B4B4B" },
-	{ "T-800 mk101", "4D444B0000001717170909099F07122E0809D2C4DEC2B6CF0C0C0C3B32379F07122C2629171717000000C2B6CFD2C4DE57040AD2C4DEC15E6557040A0000001E191C2C262957040A4D444B" },
 	{ "Celestial", "45494C12121217181C14141658D3DB61171CE7E9EA8B98A51415172F333658D3DB282B2D17181C1212128B98A5E7E9EA387C81E7E9EA92E2E8387C810B0B0B202224282B2D387C8145494C" },
 	{ "Stillwater", "3F47520F1419161C2412171D7AB0D0573435E5E9EE8590A012181E28313D7AB0D0222A34161C240F14198590A0E5E9EE4A6A7EE5E9EEA9CCE04A6A7E090C0F1C222B222A344A6A7E3F4752" },
 	{ "openprofile", "3939390A0A0A1414140E0E0EF3BC16601717EBEBEB9999990F0F0F212121F3BC161B1B1B1414140A0A0A999999EBEBEB8A6C11EBEBEBF7D3688A6C110606061616161B1B1B8A6C11393939" },
@@ -2771,9 +2797,10 @@ function Theme.rgbKey(c)
 	return math.floor(c.R * 255 + 0.5) * 65536 + math.floor(c.G * 255 + 0.5) * 256 + math.floor(c.B * 255 + 0.5)
 end
 
-function Theme.setTheme(name)
+function Theme.setTheme(name, animate)
 	local p = Theme.palette(name)
 	if not p then return false end
+	if Theme.themeFade then Theme.themeFade.finish() end
 	local map = {}
 	for _, k in ipairs(Theme.paletteKeys) do
 		local old = Theme[k]
@@ -2792,44 +2819,82 @@ function Theme.setTheme(name)
 	local function swap(c)
 		return map[Theme.rgbKey(c)]
 	end
+	local list = {}
 	local function walk(root)
 		if not root or not root.Parent then return end
 		for _, d in ipairs(root:GetDescendants()) do
 			if d:IsA("GuiObject") then
 				local n = swap(d.BackgroundColor3)
-				if n then d.BackgroundColor3 = n end
+				if n then list[#list + 1] = { d, "BackgroundColor3", d.BackgroundColor3, n } end
 				if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
 					n = swap(d.TextColor3)
-					if n then d.TextColor3 = n end
+					if n then list[#list + 1] = { d, "TextColor3", d.TextColor3, n } end
 					if d:IsA("TextBox") then
 						n = swap(d.PlaceholderColor3)
-						if n then d.PlaceholderColor3 = n end
+						if n then list[#list + 1] = { d, "PlaceholderColor3", d.PlaceholderColor3, n } end
 					end
 				elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
 					n = swap(d.ImageColor3)
-					if n then d.ImageColor3 = n end
+					if n then list[#list + 1] = { d, "ImageColor3", d.ImageColor3, n } end
 				end
 				if d:IsA("ScrollingFrame") then
 					n = swap(d.ScrollBarImageColor3)
-					if n then d.ScrollBarImageColor3 = n end
+					if n then list[#list + 1] = { d, "ScrollBarImageColor3", d.ScrollBarImageColor3, n } end
 				end
 			elseif d:IsA("UIStroke") then
 				local n = swap(d.Color)
-				if n then d.Color = n end
+				if n then list[#list + 1] = { d, "Color", d.Color, n } end
 			elseif d:IsA("UIGradient") then
-				local kps, changed = {}, false
-				for i, kp in ipairs(d.Color.Keypoints) do
+				local from, to, changed = d.Color.Keypoints, {}, false
+				for i, kp in ipairs(from) do
 					local n = swap(kp.Value)
 					if n then changed = true end
-					kps[i] = ColorSequenceKeypoint.new(kp.Time, n or kp.Value)
+					to[i] = ColorSequenceKeypoint.new(kp.Time, n or kp.Value)
 				end
-				if changed then d.Color = ColorSequence.new(kps) end
+				if changed then list[#list + 1] = { d, "Gradient", from, to } end
 			end
 		end
 	end
 	pcall(walk, Screen)
 	pcall(walk, Theme.notifyGui)
 	pcall(walk, Theme.boot.overlay)
+	local function apply(a)
+		for _, e in ipairs(list) do
+			local inst = e[1]
+			if inst.Parent then
+				if e[2] == "Gradient" then
+					local kps = {}
+					for i, kp in ipairs(e[3]) do kps[i] = ColorSequenceKeypoint.new(kp.Time, kp.Value:Lerp(e[4][i].Value, a)) end
+					inst.Color = ColorSequence.new(kps)
+				else
+					inst[e[2]] = e[3]:Lerp(e[4], a)
+				end
+			end
+		end
+	end
+	if not animate or #list == 0 then
+		pcall(apply, 1)
+		return true
+	end
+	local start = clock()
+	local F = {}
+	F.finish = function()
+		if F.conn then
+			F.conn:Disconnect()
+			F.conn = nil
+		end
+		if Theme.themeFade == F then Theme.themeFade = nil end
+		pcall(apply, 1)
+	end
+	F.conn = RunService.Heartbeat:Connect(function()
+		local a = math.clamp((clock() - start) / 0.45, 0, 1)
+		if a >= 1 then
+			F.finish()
+		else
+			pcall(apply, a < 0.5 and 2 * a * a or 1 - (2 - 2 * a) ^ 2 / 2)
+		end
+	end)
+	Theme.themeFade = F
 	return true
 end
 
@@ -3836,7 +3901,7 @@ do
     end
 end
 
-Theme.loadStep(0.14, "Starting Logic...")
+Theme.loadStep(0.14, "Starting up...")
 
 task.spawn(function()
     while Screen.Parent do
@@ -9742,8 +9807,9 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local scale = 1
 	local server = 0
 	server = G.serverDelay(now) + math.min(st.interval or st.frame, 0.2) * 0.5
+	local W = G.weapon()
 	local travel = 0
-	local speed = 0
+	local speed = W.kind == "Projectile" and W.speed or 0
 	if speed > 0 then travel = math.min(distance / speed, 1.5) end
 	local own = ping * 0.5
 	local horizon = math.clamp((base or 0) + own + server + 0.04 + st.frame * 0.5 + travel, 0, 0.3 + travel) * scale
@@ -9753,6 +9819,9 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	if planar >= 0.5 or airborne or (st.acc and st.acc.Magnitude > 4) then
 		local cap = math.clamp(distance * 0.18, 0.5, 8) + planar * travel
 		t = math.min(horizon * (0.5 + 0.5 * confidence), cap / math.max(planar, 0.01))
+		if W.learned and W.weight > 0 then
+			t = math.min(t + (W.learned + travel - t) * W.weight, cap / math.max(planar, 0.01))
+		end
 		local y = 0
 		if airborne then y = math.clamp(velocity.Y * t - 0.5 * workspace.Gravity * t * t, -6, 6) end
 		goal = Vector3.new(velocity.X * t, y, velocity.Z * t)
@@ -9770,6 +9839,19 @@ function A3DGroup.pingPredict(camera, part, now, base)
 			goal -= move * (st.frame * 1.5)
 		end
 	end
+	if W.kind == "Projectile" and W.drop > 1 and travel > 0 then
+		goal += Vector3.new(0, math.min(0.5 * W.drop * travel * travel, 25), 0)
+	end
+	if W.bn >= 3 then
+		local mean = W.bx * W.bx + W.by * W.by
+		local trust = math.clamp((W.bn - 2) / 6, 0, 1) / (1 + W.bvar / math.max(mean, 1e-6))
+		if trust > 0.05 then
+			local cf = camera.CFrame
+			local fix = (cf.RightVector * W.bx + cf.UpVector * W.by) * distance * trust
+			if fix.Magnitude > 6 then fix = fix.Unit * 6 end
+			goal -= fix
+		end
+	end
 	local offset = st.offset
 	local reverse = goal:Dot(offset) < 0
 	local alpha = dt > 0 and (1 - math.exp(-dt * (reverse and 45 or 22))) or 1
@@ -9778,8 +9860,293 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	info.lead, info.speed, info.distance, info.time = t, planar, distance, now
 	info.confidence, info.server, info.travel = confidence, server, travel
 	info.accel = st.acc and st.acc.Magnitude or 0
+	info.weapon = W
 	return offset
 end
+
+A3DGroup.wlBank = {}
+A3DGroup.wlShots = {}
+A3DGroup.wlHp = setmetatable({}, { __mode = "k" })
+
+function A3DGroup.weaponKey()
+	local char = LocalPlayer.Character
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	return tool and tool.Name or "No Tool"
+end
+
+function A3DGroup.weapon(key)
+	key = key or A3DGroup.weaponKey()
+	local W = A3DGroup.wlBank[key]
+	if not W then
+		W = { key = key, kind = "Unknown", shots = 0, tracers = 0, moving = 0, speed = 0, drop = 0,
+			bx = 0, by = 0, bvar = 0, bn = 0, hits = {}, miss = {}, info = 0, weight = 0 }
+		A3DGroup.wlBank[key] = W
+	end
+	return W
+end
+
+function A3DGroup.weaponLearnT(W, model)
+	local total, hitsTotal = 0, 0
+	for b = 1, 14 do
+		total += (W.hits[b] or 0) + (W.miss[b] or 0)
+		hitsTotal += W.hits[b] or 0
+	end
+	W.info = total
+	if total < 3 or (hitsTotal < 0.5 and total >= 20) then
+		W.learned, W.weight = nil, 0
+		return
+	end
+	local mb = math.clamp(math.floor((model or 0) / 0.05) + 1, 1, 14)
+	local best, bestScore = mb, -1
+	for b = 1, 14 do
+		local h = (W.hits[b] or 0) + 0.5 * ((W.hits[b - 1] or 0) + (W.hits[b + 1] or 0))
+		local m = W.miss[b] or 0
+		local score = (1 + h) / (2 + h + m) - math.abs(b - mb) * 0.004
+		if score > bestScore then best, bestScore = b, score end
+	end
+	W.learned = (best - 0.5) * 0.05
+	W.weight = math.clamp(0.3 + total * 0.03, 0, 0.9)
+end
+
+function A3DGroup.weaponKind(W)
+	if W.moving >= 2 and W.moving >= W.tracers then
+		W.kind = "Projectile"
+	elseif W.tracers >= 2 then
+		W.kind = "Hitscan"
+	else
+		W.kind = "Unknown"
+	end
+end
+
+function A3DGroup.weaponRay(s, M, I)
+	local W = s.W
+	local dir = I - M
+	if dir.Magnitude < 1 then return end
+	s.ray = { M, dir.Unit }
+	W.tracers += 1
+	local along = (I - s.origin):Dot(s.dir)
+	if along > 5 then
+		local e = I - (s.origin + s.dir * along)
+		local bx, by = e:Dot(s.cf.RightVector) / along, e:Dot(s.cf.UpVector) / along
+		if math.abs(bx) < 0.12 and math.abs(by) < 0.12 then
+			W.bn += 1
+			local k = 1 / math.min(W.bn, 8)
+			W.bx += (bx - W.bx) * k
+			W.by += (by - W.by) * k
+			W.bvar += ((bx - W.bx) ^ 2 + (by - W.by) ^ 2 - W.bvar) * k
+		end
+	end
+	A3DGroup.weaponKind(W)
+end
+
+function A3DGroup.weaponObj(s, o)
+	local inst = o.inst
+	local pos = o.pos
+	local W = s.W
+	local shooter = s.origin
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local function near(p)
+		local d = (p - shooter).Magnitude
+		if hrp then d = math.min(d, (p - hrp.Position).Magnitude) end
+		return d
+	end
+	if o.beam then
+		local a, b = o.a, o.b
+		if a and b then
+			if near(a) > near(b) then a, b = b, a end
+			if near(a) < 20 and (b - a).Magnitude > 4 then A3DGroup.weaponRay(s, a, b) end
+		end
+		return
+	end
+	if #pos < 2 then return end
+	local first, last = pos[1], pos[#pos]
+	local span = last[1] - first[1]
+	local moved = (last[2] - first[2]).Magnitude
+	if span > 0.02 and moved > 3 and moved / span > 20 and near(first[2]) < 15 then
+		local v = moved / span
+		W.moving += 1
+		W.speed = W.speed == 0 and v or W.speed + (v - W.speed) * 0.3
+		if #pos >= 3 then
+			local mid = pos[math.floor(#pos / 2) + 1]
+			local t1, t2, t3 = first[1], mid[1], last[1]
+			if t2 - t1 > 0.01 and t3 - t2 > 0.01 then
+				local a = 2 * ((last[2].Y - mid[2].Y) / (t3 - t2) - (mid[2].Y - first[2].Y) / (t2 - t1)) / (t3 - t1)
+				local g = math.clamp(-a, 0, 400)
+				W.drop = W.drop + (g - W.drop) * 0.3
+			end
+		end
+		s.ray = s.ray or { first[2], (last[2] - first[2]).Unit }
+		A3DGroup.weaponKind(W)
+		return
+	end
+	if moved > 1 then return end
+	local size = o.size
+	local dims = { size.X, size.Y, size.Z }
+	table.sort(dims)
+	local long, thick = dims[3], dims[2]
+	if long >= 3 and thick <= 0.8 and long >= thick * 4 then
+		local cf = o.cf
+		local axis = size.X >= size.Y and size.X >= size.Z and cf.RightVector or (size.Y >= size.Z and cf.UpVector or cf.LookVector)
+		local a, b = cf.Position + axis * (long / 2), cf.Position - axis * (long / 2)
+		if near(a) > near(b) then a, b = b, a end
+		if near(a) < 20 then A3DGroup.weaponRay(s, a, b) end
+		return
+	end
+	if dims[3] <= 2.5 and not s.ray then
+		local p = first[2]
+		local along = (p - s.origin):Dot(s.dir)
+		if along > 10 and ((p - s.origin) - s.dir * along).Magnitude <= along * 0.12 + 3 then
+			A3DGroup.weaponRay(s, s.origin, p)
+		end
+	end
+end
+
+function A3DGroup.weaponResolve(s)
+	local W = s.W
+	W.shots += 1
+	if not (s.hum and s.rel and s.part and s.moving and #s.track >= 4) then return end
+	local O, u = s.origin, s.dir
+	if s.ray then O, u = s.ray[1], s.ray[2] end
+	local best, bestD
+	for _, e in ipairs(s.track) do
+		local v = e[2] + s.rel - O
+		local along = v:Dot(u)
+		if along > 0 then
+			local d = (v - u * along).Magnitude
+			if not bestD or d < bestD then best, bestD = e[1], d end
+		end
+	end
+	local radius = math.clamp(s.part.Size.Magnitude * 0.5, 1, 3.5)
+	if not bestD or bestD > radius or best >= 0.68 then return end
+	local travel = (W.kind == "Projectile" and W.speed > 0) and math.min(s.distance / W.speed, 1.5) or 0
+	local b = math.clamp(math.floor((best - travel) / 0.05) + 1, 1, 14)
+	for k = 1, 14 do
+		if W.hits[k] then W.hits[k] *= 0.97 end
+		if W.miss[k] then W.miss[k] *= 0.97 end
+	end
+	if s.hit then
+		W.hits[b] = (W.hits[b] or 0) + 1
+	else
+		W.miss[b] = (W.miss[b] or 0) + 1
+	end
+	A3DGroup.weaponLearnT(W, s.lead)
+end
+
+function A3DGroup.weaponSeen(inst)
+	local G = A3DGroup
+	local s = G.wlShots[#G.wlShots]
+	if not s or clock() - s.t > 0.35 then return end
+	local beam = inst:IsA("Beam")
+	if not (beam or inst:IsA("BasePart")) then return end
+	if string.sub(inst.Name, 1, 5) == "Logic" or inst:GetAttribute(Theme.instTag) ~= nil then return end
+	local char = LocalPlayer.Character
+	if char and inst:IsDescendantOf(char) and not inst:FindFirstAncestorOfClass("Tool") then return end
+	local m = inst:FindFirstAncestorOfClass("Model")
+	if m and m ~= char and m:FindFirstChildOfClass("Humanoid") then return end
+	s.objs = s.objs or {}
+	if #s.objs >= 12 then return end
+	s.objs[#s.objs + 1] = { inst = inst, at = clock(), pos = {}, beam = beam }
+end
+
+function A3DGroup.weaponStep()
+	local G = A3DGroup
+	local now = clock()
+	local shots = G.wlShots
+	local claimed = {}
+	for _, s in ipairs(shots) do
+		local hum = s.hum
+		if hum and not claimed[hum] and hum.Parent then
+			local cur = hum.Health
+			local base = G.wlHp[hum]
+			if base and cur < base - 0.01 then
+				for _, other in ipairs(shots) do
+					if other.hum == hum and not other.hit and now - other.t >= 0.02 then
+						other.hit = now - other.t
+						break
+					end
+				end
+			end
+			G.wlHp[hum] = cur
+			claimed[hum] = true
+		end
+	end
+	for i = #shots, 1, -1 do
+		local s = shots[i]
+		local age = now - s.t
+		if s.root and s.root.Parent and age <= 0.7 then
+			s.track[#s.track + 1] = { age, s.root.Position }
+		end
+		if s.objs then
+			for _, o in ipairs(s.objs) do
+				if not o.done then
+					local inst = o.inst
+					local oage = now - o.at
+					if o.beam then
+						local a0, a1 = inst.Attachment0, inst.Attachment1
+						if a0 and a1 then o.a, o.b = a0.WorldPosition, a1.WorldPosition end
+						if oage > 0.03 or not inst.Parent then o.done = true end
+					else
+						if inst.Parent then
+							o.pos[#o.pos + 1] = { oage, inst.Position }
+							o.size, o.cf = inst.Size, inst.CFrame
+						end
+						if oage > 0.3 or not inst.Parent then o.done = true end
+					end
+					if o.done and (o.size or o.beam) then pcall(G.weaponObj, s, o) end
+				end
+			end
+		end
+		if age > 1 or (s.hit and age > 0.7) then
+			pcall(G.weaponResolve, s)
+			table.remove(shots, i)
+		end
+	end
+	if #shots == 0 then
+		if G.wlConn then G.wlConn:Disconnect() end
+		if G.wlAdd then G.wlAdd:Disconnect() end
+		G.wlConn, G.wlAdd = nil, nil
+	end
+end
+
+function A3DGroup.weaponClick()
+	if not (Config.A3DPredictionEnabled and Config.A3DPredictionPing) then return end
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+	local G = A3DGroup
+	local now = clock()
+	local part = Target3D and Target3D.part
+	local model
+	if part and part.Parent and part:IsA("BasePart") then
+		model = part:FindFirstAncestorOfClass("Model")
+	else
+		part, model = G.cursorTarget(camera)
+	end
+	local mouse = UserInputService:GetMouseLocation()
+	local ray = camera:ViewportPointToRay(mouse.X, mouse.Y)
+	local hum = model and model:FindFirstChildOfClass("Humanoid")
+	local root = part and (part.AssemblyRootPart or part)
+	local vel = root and root.AssemblyLinearVelocity
+	local s = {
+		t = now, W = G.weapon(), origin = ray.Origin, dir = ray.Direction.Unit, cf = camera.CFrame,
+		part = part, root = root, rel = part and root and (part.Position - root.Position) or nil,
+		hum = hum and hum.Health > 0 and hum or nil, track = {},
+		moving = vel and Vector3.new(vel.X, 0, vel.Z).Magnitude >= 2 or false,
+		lead = (G.ppInfo.time and now - G.ppInfo.time < 0.25) and G.ppInfo.lead or 0,
+		distance = part and (part.Position - camera.CFrame.Position).Magnitude or 0,
+	}
+	if s.hum and G.wlHp[s.hum] == nil then G.wlHp[s.hum] = s.hum.Health end
+	if #G.wlShots >= 24 then table.remove(G.wlShots, 1) end
+	G.wlShots[#G.wlShots + 1] = s
+	if not G.wlConn then G.wlConn = RunService.Heartbeat:Connect(function() pcall(G.weaponStep) end) end
+	if not G.wlAdd then G.wlAdd = workspace.DescendantAdded:Connect(function(inst) pcall(G.weaponSeen, inst) end) end
+end
+
+bind(UserInputService.InputBegan, function(input, gameProcessed)
+	if gameProcessed or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+	if not Auth.authorized or Auth.invalid then return end
+	pcall(A3DGroup.weaponClick)
+end)
 
 A3DGroup.tpTime = -1
 A3DGroup.tpUntil = 0
@@ -12256,7 +12623,7 @@ Theme.help = {
 	A3DPredictionTime = "Set manual lead in seconds. Increase it if tracking falls behind or decrease it if it runs ahead.",
 	A3DPredictionX = "Divide the manual sideways prediction by this value. Raise it to reduce horizontal overshoot.",
 	A3DPredictionY = "Divide the manual vertical prediction by this value. Raise it to reduce overshoot on jumps.",
-	A3DPredictionPing = "Estimates the lead on its own using every factor: your ping, server delay and replication rate, the target's speed and acceleration, your own movement and frame time. Everything is tuned internally.",
+	A3DPredictionPing = "Estimates the lead on its own using every factor: your ping, server delay and replication rate, the target's speed and acceleration, your own movement and frame time. It also studies your weapon: on every click it looks for the shot in the world (tracer, beam, bullet or impact), measures the bullet speed, drop and how far the shot lands from your aim, and checks whether the target lost health. It keeps the lead timing that lands hits for each weapon, so it improves the more you shoot.",
 	A3DPredictionScale = "Multiplies the automatic lead. Lower it if you aim ahead of targets in this game, raise it if you stay behind them. 1 is the default estimate.",
 	A3DPredMyPing = "Adds your own network delay to the lead, so the aim covers the time your input needs to reach the server.",
 	A3DPredServer = "Adds the server processing time and how often the target's position is replicated to you, so it leads by how old the target's position really is.",
@@ -27911,7 +28278,7 @@ do
 			desc = "Reduces how far ahead it aims vertically. Raise it if you overshoot jumping or falling targets.",
 		})
 		createToggle(p, "Adaptive Lead", "A3DPredictionPing", {
-			desc = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It ignores small jitter, follows direction changes quickly and only leads vertically while the target is in the air.",
+			desc = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It also learns your weapon: after each click it finds the shot in the world (tracer, beam, bullet or impact), measures bullet speed, drop and how far the shot lands from your aim, checks if the target lost health, and keeps the lead timing that lands hits. It improves the more you shoot, separately for each tool.",
 		})
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
 			createToggle(p, "Show Hit Area", "A3DPredShowArea")
@@ -27943,6 +28310,12 @@ do
 				local text = string.format("Ping %d ms  |  Server %d ms  |  Lead %d ms  |  %.0f st/s  |  %.0f st", math.floor(ping * 1000 + 0.5), math.floor((d.server or 0) * 1000 + 0.5), math.floor(d.lead * 1000 + 0.5), d.speed, d.distance)
 				if (d.travel or 0) > 0 then text = text .. string.format("  |  Travel %d ms", math.floor(d.travel * 1000 + 0.5)) end
 				if (d.accel or 0) > 0.5 then text = text .. string.format("  |  Accel %.0f st/s2", d.accel) end
+				local W = d.weapon
+				if W then
+					text = text .. string.format("  |  %s: %s, %d shots", W.key, W.kind, W.shots)
+					if W.kind == "Projectile" and W.speed > 0 then text = text .. string.format("  |  Bullet %.0f st/s", W.speed) end
+					if W.learned and W.weight > 0 then text = text .. string.format("  |  Learned lead %d ms (%d%%)", math.floor(W.learned * 1000 + 0.5), math.floor(W.weight * 100 + 0.5)) end
+				end
 				-- Break between metrics instead of separating numbers from units.
 				local width = info.AbsoluteSize.X / math.max(WindowScale.Scale, 0.01) - 8
 				if width > 0 then
@@ -28699,9 +29072,9 @@ do
 		desc = "Colors of the whole menu, the loader and the default FOV color. It is saved for every game. Colors made from mixes of the theme finish updating the next time you run the script.",
 	})
 	register(function()
-		if Config.UITheme ~= Theme.themeApplied and Theme.setTheme(Config.UITheme) then
+		if Config.UITheme ~= Theme.themeApplied and Theme.setTheme(Config.UITheme, Theme.animOn()) then
 			Theme.prefsSave()
-			task.defer(refreshAll)
+			task.delay(Theme.animOn() and 0.5 or 0, refreshAll)
 		end
 	end)
 	local help = Theme.groupBox(root, right, "Quick Help")
