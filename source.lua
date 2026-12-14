@@ -2225,10 +2225,84 @@ function Theme.findOtherInstances()
 	return found
 end
 
+Theme.paletteKeys = { "Window", "Title", "Panel", "Elem", "Accent", "Off", "Text", "Sub", "Body", "Border", "Section", "TabBorder", "TabOn", "TabOff", "TabOnText", "TabOffText", "Hover", "TitleText", "SliderTop", "SliderBottom", "Well", "FrameLine", "WellLine", "SectionShade", "KeyEmpty" }
+Theme.palettes = {
+	{ "LogisticOne", "4040400505050A0A0A0707076A8DD85A242DFAFAFAA1A1A10808082828286A8DD81F1F1F0A0A0A050505A1A1A1FAFAFA2062CEFAFAFAA0BEF92062CE0303031616161F1F1F2062CE404040" },
+	{ "designbyte", "3B3B3B0000000A0A0A03030351F0A8591D31F0F0F096969605050525252751F0A819191A0A0A0A000000969696F0F0F0216A49F0F0F09EFFA1216A4900000011111219191A216A493B3B3B" },
+	{ "india", "3939390A0A0A050505080808FF9933601717EBEBEB999999080808212121FF99331B1B1B0505050A0A0A999999EBEBEB915921EBEBEBFFBD7A9159210606061616161B1B1B915921393939" },
+	{ "Celestial", "45494C12121217181C14141658D3DB61171CE7E9EA8B98A51415172F333658D3DB282B2D17181C1212128B98A5E7E9EA387C81E7E9EA92E2E8387C810B0B0B202224282B2D387C8145494C" },
+	{ "Stillwater", "3F47520F1419161C2412171D7AB0D0573435E5E9EE8590A012181E28313D7AB0D0222A34161C240F14198590A0E5E9EE4A6A7EE5E9EEA9CCE04A6A7E090C0F1C222B222A344A6A7E3F4752" },
+	{ "openprofile", "3939390A0A0A1414140E0E0EF3BC16601717EBEBEB9999990F0F0F212121F3BC161B1B1B1414140A0A0A999999EBEBEB8A6C11EBEBEBF7D3688A6C110606061616161B1B1B8A6C11393939" },
+	{ "Black", "2E2E2E000000080808030303FFFFFF591300FFFFFFA1A1A1040404111111FFFFFF0D0D0D080808000000A1A1A1FFFFFF8C8C8CFFFFFFFFFFFF8C8C8C0000000808080D0D0D8C8C8C2E2E2E" },
+	{ "Florense", "303030030303000000020202FFFFFF5B5B5BFAFAFA999999020202141414FFFFFF101010000000030303999999FAFAFA8E8E8EFAFAFAFFFFFF8E8E8E0202020C0C0C1010108E8E8E303030" },
+}
+
+Theme.paletteExtra = { "ButtonHover", "DangerText", "DangerFill", "DangerEdge", "PickRow" }
+Theme.paletteAll = table.clone(Theme.paletteKeys)
+for _, k in ipairs(Theme.paletteExtra) do table.insert(Theme.paletteAll, k) end
+Theme.paletteRole = {
+	Window = "win", KeyEmpty = "win", Title = "bg", TabOff = "bg", Panel = "card", TabOn = "card",
+	Text = "fg", TabOffText = "fg", TitleText = "fg", Sub = "mfg", TabOnText = "mfg", Accent = "pr", Section = "pr",
+	Hover = "hov", SliderBottom = "hov", SectionShade = "hov", TabBorder = "tb", WellLine = "tb",
+}
+
+function Theme.palette(name)
+	for _, e in ipairs(Theme.palettes) do
+		if e[1] == name then
+			local p = {}
+			for i, k in ipairs(Theme.paletteKeys) do
+				local h = string.sub(e[2], i * 6 - 5, i * 6)
+				p[k] = Color3.fromRGB(tonumber(string.sub(h, 1, 2), 16), tonumber(string.sub(h, 3, 4), 16), tonumber(string.sub(h, 5, 6), 16))
+			end
+			local white = Color3.new(1, 1, 1)
+			p.ButtonHover = p.Elem:Lerp(p.Text, 0.07)
+			p.DangerText = p.Off:Lerp(Color3.fromRGB(255, 196, 200), 0.75)
+			p.DangerFill = p.Off:Lerp(p.Body, 0.6)
+			p.DangerEdge = p.Off:Lerp(white, 0.3)
+			p.PickRow = p.Accent:Lerp(p.Body, 0.55)
+			local used = { [16777215] = true, [0] = true }
+			local roles = {}
+			for _, k in ipairs(Theme.paletteAll) do
+				local role = Theme.paletteRole[k] or k
+				local c = roles[role]
+				if not c then
+					c = p[k]
+					local r, g, b = math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)
+					local tries = 0
+					while used[r * 65536 + g * 256 + b] and tries < 40 do
+						tries += 1
+						local d = r + g + b > 382 and -1 or 1
+						if tries % 3 == 1 then
+							b = math.clamp(b + d, 0, 255)
+						elseif tries % 3 == 2 then
+							g = math.clamp(g + d, 0, 255)
+						else
+							r = math.clamp(r + d, 0, 255)
+						end
+					end
+					used[r * 65536 + g * 256 + b] = true
+					c = Color3.fromRGB(r, g, b)
+					roles[role] = c
+				end
+				p[k] = c
+			end
+			return p
+		end
+	end
+	return nil
+end
+
 function Theme.askReplace()
 
 	for _, child in ipairs(Gui:GetChildren()) do
 		if child:IsA("ScreenGui") and child:GetAttribute(Theme.promptTag) ~= nil then child:Destroy() end
+	end
+	local c = Theme.palette("LogisticOne") or Theme
+	if type(readfile) == "function" then
+		pcall(function()
+			local data = game:GetService("HttpService"):JSONDecode(readfile("Logic/Interface.json"))
+			c = type(data) == "table" and type(data.values) == "table" and type(data.values.UITheme) == "string" and Theme.palette(data.values.UITheme) or c
+		end)
 	end
 	local prompt = Instance.new("ScreenGui")
 	prompt:SetAttribute(Theme.promptTag, Theme.runId)
@@ -2241,17 +2315,17 @@ function Theme.askReplace()
 	frame.AnchorPoint = Vector2.new(0.5, 0.5)
 	frame.Position = UDim2.fromScale(0.5, 0.5)
 	frame.Size = UDim2.fromOffset(320, 118)
-	frame.BackgroundColor3 = Theme.Body
+	frame.BackgroundColor3 = c.Body
 	frame.BorderSizePixel = 0
 	frame.Active = true
 	frame.Parent = prompt
-	Theme.border(frame, Theme.Accent)
+	Theme.border(frame, c.Accent)
 	local title = Instance.new("TextLabel")
 	title.Position = UDim2.fromOffset(12, 8)
 	title.Size = UDim2.new(1, -24, 0, 20)
 	title.BackgroundTransparency = 1
 	title.Text = "Logic is already running"
-	Theme.label(title, 17, Theme.Accent)
+	Theme.label(title, 17, c.Accent)
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Parent = frame
 	local body = Instance.new("TextLabel")
@@ -2259,29 +2333,30 @@ function Theme.askReplace()
 	body.Size = UDim2.new(1, -24, 0, 40)
 	body.BackgroundTransparency = 1
 	body.Text = "Do you want to replace the previous GUI with this one, or cancel?"
-	Theme.label(body, 15, Theme.Text)
+	Theme.label(body, 15, c.Text)
 	body.TextWrapped = true
 	body.TextXAlignment = Enum.TextXAlignment.Left
 	body.TextYAlignment = Enum.TextYAlignment.Top
 	body.Parent = frame
 	local answer = nil
-	local function button(text, x, color, value)
+	local function button(text, x, color, value, edge)
 		local b = Instance.new("TextButton")
 		b.Position = UDim2.new(0, x, 1, -34)
 		b.Size = UDim2.new(0.5, -18, 0, 24)
 		b.BackgroundColor3 = color
 		b.BorderSizePixel = 0
-		b.AutoButtonColor = true
+		b.AutoButtonColor = false
 		b.Text = text
-		Theme.label(b, 15, Theme.Text)
+		Theme.label(b, 15, edge == c.Accent and c.Accent or c.Text)
 		b.Parent = frame
-		Theme.border(b, Theme.Border)
+		Theme.border(b, edge)
+		b.MouseEnter:Connect(function() b.BackgroundColor3 = c.ButtonHover end)
+		b.MouseLeave:Connect(function() b.BackgroundColor3 = color end)
 		b.MouseButton1Click:Connect(function() answer = value end)
 		return b
 	end
-	local replaceButton = button("Replace", 12, Theme.Accent, true)
-	button("Cancel", 0, Theme.Elem, false).Position = UDim2.new(0.5, 6, 1, -34)
-	replaceButton.TextColor3 = Color3.new(1, 1, 1)
+	button("Replace", 12, c.Elem, true, c.Accent)
+	button("Cancel", 0, c.Elem, false, c.Border).Position = UDim2.new(0.5, 6, 1, -34)
 	prompt.Parent = Gui
 	while answer == nil do
 		if not prompt.Parent then answer = false break end
@@ -2881,73 +2956,6 @@ function Theme.bootFinish()
 	open()
 end
 
-Theme.paletteKeys = { "Window", "Title", "Panel", "Elem", "Accent", "Off", "Text", "Sub", "Body", "Border", "Section", "TabBorder", "TabOn", "TabOff", "TabOnText", "TabOffText", "Hover", "TitleText", "SliderTop", "SliderBottom", "Well", "FrameLine", "WellLine", "SectionShade", "KeyEmpty" }
-Theme.palettes = {
-	{ "LogisticOne", "4040400505050A0A0A0707076A8DD85A242DFAFAFAA1A1A10808082828286A8DD81F1F1F0A0A0A050505A1A1A1FAFAFA2062CEFAFAFAA0BEF92062CE0303031616161F1F1F2062CE404040" },
-	{ "designbyte", "3B3B3B0000000A0A0A03030351F0A8591D31F0F0F096969605050525252751F0A819191A0A0A0A000000969696F0F0F0216A49F0F0F09EFFA1216A4900000011111219191A216A493B3B3B" },
-	{ "india", "3939390A0A0A050505080808FF9933601717EBEBEB999999080808212121FF99331B1B1B0505050A0A0A999999EBEBEB915921EBEBEBFFBD7A9159210606061616161B1B1B915921393939" },
-	{ "Celestial", "45494C12121217181C14141658D3DB61171CE7E9EA8B98A51415172F333658D3DB282B2D17181C1212128B98A5E7E9EA387C81E7E9EA92E2E8387C810B0B0B202224282B2D387C8145494C" },
-	{ "Stillwater", "3F47520F1419161C2412171D7AB0D0573435E5E9EE8590A012181E28313D7AB0D0222A34161C240F14198590A0E5E9EE4A6A7EE5E9EEA9CCE04A6A7E090C0F1C222B222A344A6A7E3F4752" },
-	{ "openprofile", "3939390A0A0A1414140E0E0EF3BC16601717EBEBEB9999990F0F0F212121F3BC161B1B1B1414140A0A0A999999EBEBEB8A6C11EBEBEBF7D3688A6C110606061616161B1B1B8A6C11393939" },
-	{ "Black", "2E2E2E000000080808030303FFFFFF591300FFFFFFA1A1A1040404111111FFFFFF0D0D0D080808000000A1A1A1FFFFFF8C8C8CFFFFFFFFFFFF8C8C8C0000000808080D0D0D8C8C8C2E2E2E" },
-	{ "Florense", "303030030303000000020202FFFFFF5B5B5BFAFAFA999999020202141414FFFFFF101010000000030303999999FAFAFA8E8E8EFAFAFAFFFFFF8E8E8E0202020C0C0C1010108E8E8E303030" },
-}
-
-Theme.paletteExtra = { "ButtonHover", "DangerText", "DangerFill", "DangerEdge", "PickRow" }
-Theme.paletteAll = table.clone(Theme.paletteKeys)
-for _, k in ipairs(Theme.paletteExtra) do table.insert(Theme.paletteAll, k) end
-Theme.paletteRole = {
-	Window = "win", KeyEmpty = "win", Title = "bg", TabOff = "bg", Panel = "card", TabOn = "card",
-	Text = "fg", TabOffText = "fg", TitleText = "fg", Sub = "mfg", TabOnText = "mfg", Accent = "pr", Section = "pr",
-	Hover = "hov", SliderBottom = "hov", SectionShade = "hov", TabBorder = "tb", WellLine = "tb",
-}
-
-function Theme.palette(name)
-	for _, e in ipairs(Theme.palettes) do
-		if e[1] == name then
-			local p = {}
-			for i, k in ipairs(Theme.paletteKeys) do
-				local h = string.sub(e[2], i * 6 - 5, i * 6)
-				p[k] = Color3.fromRGB(tonumber(string.sub(h, 1, 2), 16), tonumber(string.sub(h, 3, 4), 16), tonumber(string.sub(h, 5, 6), 16))
-			end
-			local white = Color3.new(1, 1, 1)
-			p.ButtonHover = p.Elem:Lerp(p.Text, 0.07)
-			p.DangerText = p.Off:Lerp(Color3.fromRGB(255, 196, 200), 0.75)
-			p.DangerFill = p.Off:Lerp(p.Body, 0.6)
-			p.DangerEdge = p.Off:Lerp(white, 0.3)
-			p.PickRow = p.Accent:Lerp(p.Body, 0.55)
-			local used = { [16777215] = true, [0] = true }
-			local roles = {}
-			for _, k in ipairs(Theme.paletteAll) do
-				local role = Theme.paletteRole[k] or k
-				local c = roles[role]
-				if not c then
-					c = p[k]
-					local r, g, b = math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)
-					local tries = 0
-					while used[r * 65536 + g * 256 + b] and tries < 40 do
-						tries += 1
-						local d = r + g + b > 382 and -1 or 1
-						if tries % 3 == 1 then
-							b = math.clamp(b + d, 0, 255)
-						elseif tries % 3 == 2 then
-							g = math.clamp(g + d, 0, 255)
-						else
-							r = math.clamp(r + d, 0, 255)
-						end
-					end
-					used[r * 65536 + g * 256 + b] = true
-					c = Color3.fromRGB(r, g, b)
-					roles[role] = c
-				end
-				p[k] = c
-			end
-			return p
-		end
-	end
-	return nil
-end
-
 function Theme.paletteNames()
 	local list = {}
 	for _, e in ipairs(Theme.palettes) do list[#list + 1] = e[1] end
@@ -3488,7 +3496,7 @@ do
     end
 
     local overlay = mk("Frame", {
-        Name = "LogicAuthGate", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
+        Name = "LogicAuthGate", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Window,
         BackgroundTransparency = 0.35, BorderSizePixel = 0, Active = true, ZIndex = 50, Visible = false,
     }, Screen)
     local window = mk("Frame", {
