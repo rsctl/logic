@@ -12282,6 +12282,20 @@ function Theme.describeAction(button, page, text)
 end
 
 
+function Theme.explain(page, text)
+	local target = rawget(page, "title")
+	if not target then
+		local order = -1
+		for _, child in ipairs(page.frame:GetChildren()) do
+			if child:IsA("GuiObject") and child:GetAttribute("Section") and child.LayoutOrder > order then target, order = child, child.LayoutOrder end
+		end
+	end
+	if not target then return end
+	local old = target:GetAttribute("DescText")
+	target:SetAttribute("DescText", old and (old .. " " .. text) or text)
+	Theme.descRows[target] = rawget(page, "base") or page
+end
+
 local function addDesc(page, opts)
 	local base = rawget(page, "base") or page
 	local mark = base.descMark or 0
@@ -21074,7 +21088,10 @@ function WorldState.avatarPanel(page)
 	hint.TextTruncate = Enum.TextTruncate.AtEnd
 	hint.Text = "Click to select, click again for what is under it"
 	Theme.label(hint, 12, Theme.Sub)
+	hint.Visible = false
 	hint.Parent = vp
+	vp:SetAttribute("DescText", "Click a part of the avatar to select it, click again for what is under it.")
+	Theme.descRows[vp] = true
 	A.viewer = { vp = vp, world = world, cam = cam, marks = {}, empty = empty, panel = panel, rig = rig }
 	local V = A.viewer
 	vp:GetPropertyChangedSignal("AbsoluteSize"):Connect(WorldState.avatarCamera)
@@ -25504,7 +25521,9 @@ function WorldState.waypointPanel(page)
 	hint.Text = "Right-click a waypoint for its options, or empty space to save your position. Double-click a waypoint to teleport. Waypoints are saved for this game."
 	Theme.label(hint, 14, Theme.Sub)
 	hint.LayoutOrder = nextOrder(page)
+	hint.Visible = false
 	hint.Parent = page.frame
+	Theme.explain(page, hint.Text)
 	local holder = Instance.new("Frame")
 	holder.Name = "WaypointListHolder"
 	holder.Size = UDim2.new(1, 0, 0, 180)
@@ -25962,7 +25981,9 @@ function WorldState.savedPanel(page)
 	hint.Text = "Save the avatar you loaded, with its edits and presets. Double-click to wear it again, right-click for more options."
 	Theme.label(hint, 14, Theme.Sub)
 	hint.LayoutOrder = nextOrder(page)
+	hint.Visible = false
 	hint.Parent = page.frame
+	Theme.explain(page, hint.Text)
 	local holder = Instance.new("Frame")
 	holder.Name = "SavedAvatarsHolder"
 	holder.Size = UDim2.new(1, 0, 0, 170)
@@ -27046,7 +27067,7 @@ do
 			end
 		end,
 	})
-	createBanner(p, "WASD to move, E / Q to go up / down, hold Shift to boost.", function() return true end)
+	Theme.explain(p, "WASD to move, E / Q to go up / down, hold Shift to boost.")
 
 	createSection(p, "Flight")
 	createSlider(p, "Fly Speed", "WFreecamSpeed", 0.1, 10, 0.1)
@@ -27109,7 +27130,9 @@ do
 	hint.Text = "Click an item to select it in the Avatar View, right-click for Delete or Copy Asset ID. Double-click or use the arrow to open it."
 	Theme.label(hint, 14, Theme.Sub)
 	hint.LayoutOrder = nextOrder(p)
+	hint.Visible = false
 	hint.Parent = p.frame
+	Theme.explain(p, hint.Text)
 	local list = Instance.new("ScrollingFrame")
 	list.Name = "ModelExplorer"
 	list.Size = UDim2.new(1, 0, 0, 200)
@@ -28140,11 +28163,8 @@ function Theme.settingsHeader(page, title, subtitle)
 	heading.Size = UDim2.new(1, 0, 0, 22); heading.BackgroundTransparency = 1
 	heading.Text = title; heading.TextXAlignment = Enum.TextXAlignment.Left
 	Theme.label(heading, 20); heading.LayoutOrder = 1; heading.Parent = holder
-	local desc = Instance.new("TextLabel")
-	desc.Size = UDim2.new(1, 0, 0, 0); desc.AutomaticSize = Enum.AutomaticSize.Y
-	desc.BackgroundTransparency = 1; desc.TextWrapped = true; desc.Text = subtitle
-	desc.TextXAlignment = Enum.TextXAlignment.Left; Theme.label(desc, 14, Theme.Sub)
-	desc.LayoutOrder = 2; desc.Parent = holder
+	holder:SetAttribute("DescText", subtitle)
+	Theme.descRows[holder] = page
 end
 
 function Theme.groupColumns(page)
@@ -28310,6 +28330,11 @@ function Theme.boxPage(page)
 		local side = (splitAt and i >= splitAt) and 2 or 1
 		heights[side] += g.weight
 		g.box = Theme.groupBox(page, side == 1 and left or right, g.title)
+		local sectionDesc = g.section:GetAttribute("DescText")
+		if sectionDesc then
+			g.box.title:SetAttribute("DescText", sectionDesc)
+			Theme.descRows[g.box.title] = Theme.descRows[g.section] or page
+		end
 		local layout = g.box.frame:FindFirstChildOfClass("UIListLayout")
 		if layout then layout.HorizontalAlignment = Enum.HorizontalAlignment.Right end
 		g.section.Parent = nil
@@ -28527,11 +28552,11 @@ do
 	WorldState.avatar.lastLarpFit = Config.PlayerAliasKeepProportions ~= false
 
 	createSection(p, "Server Players")
-	Theme.note(p, "Click a player to replace them with another user. Right-click for names, badges and the player list icon. Only you see these changes.", Theme.Sub)
+	Theme.explain(p, "Click a player to replace them with another user. Right-click for names, badges and the player list icon. Only you see these changes.")
 	alias.buildList(p)
 
 	createSection(p, "Fake Players")
-	Theme.note(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab, click them to view their profile) and in the In this server list of the Roblox menu (Esc). Right-click the list to add one. Click or right-click a fake player for options: rename, change character, move it with the mouse or to exact coordinates, and make it say something in the chat. Clicking it in the player list or in the Esc menu opens the same menu Roblox shows for real players.", Theme.Sub)
+	Theme.explain(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab, click them to view their profile) and in the In this server list of the Roblox menu (Esc). Right-click the list to add one. Click or right-click a fake player for options: rename, change character, move it with the mouse or to exact coordinates, and make it say something in the chat. Clicking it in the player list or in the Esc menu opens the same menu Roblox shows for real players.")
 	alias.fakePanel(p)
 
 	createSection(p, "Status")
@@ -28547,23 +28572,12 @@ do
 	local left, right = Theme.groupColumns(root)
 	local menu = Theme.groupBox(root, left, "Menu")
 	createKeybind(menu, "Menu Key", "MenuKey", { desc = "The key that opens and closes this menu. Default: Right Control." })
-	Theme.note(menu, "Press it any time to show or hide this window.", Theme.Sub)
+	Theme.explain(menu, "Press it any time to show or hide this window.")
 	local layoutBox = Theme.groupBox(root, left, "Layout")
 	createCycle(layoutBox, "Tab Layout", "UILayout", { "Frames", "List" })
-	local layoutNote = Theme.note(layoutBox, "", Theme.Sub)
-	register(function()
-		layoutNote.Text = (Config.UILayout == "List" and "One scrolling list per tab, options from top to bottom."
-			or "Busy tabs are split into boxes side by side.")
-	end, p)
+	Theme.explain(layoutBox, "List: one scrolling list per tab, options from top to bottom. Frames: busy tabs are split into boxes side by side.")
 	local help = Theme.groupBox(root, right, "Quick Help")
-	for _, tip in ipairs({
-		"Right-click an option's name to see what it does and to reset it.",
-		"Right-click a tab or category to reset all of it.",
-		"Right-click the config list to create, load or edit configs.",
-		"A dot next to a tab means you changed something in it.",
-	}) do
-		Theme.note(help, "• " .. tip)
-	end
+	Theme.explain(help, "Right-click an option's name to see what it does and to reset it. Right-click a tab or category to reset all of it. Right-click the config list to create, load or edit configs. A dot next to a tab means you changed something in it.")
 end
 
 do
@@ -28577,14 +28591,7 @@ do
 	createCycle(box, "CPU Profile", "CPUMode", { "Auto", "Low CPU", "Medium CPU", "High CPU" }, {
 		desc = "Auto (default): watches your FPS and lowers how often visuals refresh only when the game starts to struggle, then raises it again when there's room, so you always get the smoothest result without tuning anything. Low / Medium / High: fixed refresh rates for slower or faster PCs. Aiming, detection and movement always run at full speed.",
 	})
-	local info = Theme.note(box, "")
-	local explain = {
-		Auto = "Recommended. Adjusts by itself to keep your FPS smooth.",
-		["Low CPU"] = "Fewest visual refreshes. Best for slow PCs or busy games.",
-		["Medium CPU"] = "Balanced refresh rate for most PCs.",
-		["High CPU"] = "Most visual refreshes. Use on fast PCs for the smoothest ESP.",
-	}
-	register(function() info.Text = explain[Config.CPUMode] or "" end, p)
+
 end
 
 do
@@ -28593,7 +28600,7 @@ do
 	local root = p
 	local left, right = Theme.groupColumns(root)
 	local restore = Theme.groupBox(root, left, "Restore Defaults")
-	Theme.note(restore, "Puts every option back to its default. Your saved configs are kept.", Theme.Sub)
+	Theme.explain(restore, "Puts every option back to its default. Your saved configs are kept.")
 	createButton(restore, "Reset All Settings", Theme.Off, function()
 		for k, v in pairs(Defaults) do Config[k] = v end
 		Flick3DState.cancelGunPick()
@@ -28605,10 +28612,10 @@ do
 		refreshAll()
 	end)
 	local session = Theme.groupBox(root, right, "End Session")
-	Theme.note(session, "Closes Logic in this game. Run the script again to bring it back.", Theme.Sub)
+	Theme.explain(session, "Closes Logic in this game. Run the script again to bring it back.")
 	createButton(session, "Unload Script", Theme.Off, selfDestruct)
 	local remove = Theme.groupBox(root, right, "Uninstall")
-	Theme.note(remove, "Removes Logic completely: closes it, deletes every config, game config, saved login and setting from this PC, and removes everything it drew on screen.", Theme.Sub)
+	Theme.explain(remove, "Removes Logic completely: closes it, deletes every config, game config, saved login and setting from this PC, and removes everything it drew on screen.")
 	local armed = false
 	Theme.uninstallButton = createButton(remove, "Uninstall Logic", Theme.Off, function()
 		if not armed then
@@ -29897,7 +29904,7 @@ do
 	bind(Screen.Destroying, autoExit)
 
 	p = Theme.groupBox(root, root, "Game Config")
-	Theme.note(p, "Every experience gets its own config in Saved Profiles, created the first time you run Logic there. Everything you change is saved to it right away, and it loads by itself when you join again. Click the LIVE tag next to it to pause saving while you build a manual config.", Theme.Sub)
+	Theme.explain(p, "Every experience gets its own config in Saved Profiles, created the first time you run Logic there. Everything you change is saved to it right away, and it loads by itself when you join again. Click the LIVE tag next to it to pause saving while you build a manual config.")
 	local autoRow = Instance.new("TextButton")
 	autoRow.Size = UDim2.new(1, 0, 0, 18); autoRow.BackgroundTransparency = 1
 	autoRow.BorderSizePixel = 0; autoRow.Text = ""; autoRow.AutoButtonColor = false
@@ -29906,13 +29913,14 @@ do
 	local autoBox, autoFill, autoText = Theme.checkParts(autoRow, 18, 15)
 	autoText.Text = "Auto Game Config"
 	local gameLine = Theme.note(p, "", Theme.Text)
-	local stateLine = Theme.note(p, "", Theme.Sub)
+	local stateLine = { Text = "" }
 	register(function()
 		Theme.paintCheck(autoBox, autoFill, auto.enabled)
 		gameLine.Text = (auto.name or ("Place " .. tostring(game.PlaceId))) .. "   (ID " .. tostring(auto.gameId) .. ")"
 		local mode = not auto.enabled and "Auto Game Config is off. "
 			or (auto.paused[auto.key] and "Live saving is paused. " or "Live saving is on. ")
 		stateLine.Text = mode .. auto.state
+		autoRow:SetAttribute("DescText", Theme.actionHelp["Auto Game Config"] .. " Now: " .. stateLine.Text)
 	end, p)
 	autoRow.MouseButton1Click:Connect(function()
 		auto.enabled = not auto.enabled
