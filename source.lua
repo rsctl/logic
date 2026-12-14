@@ -23908,6 +23908,7 @@ do
 	end
 
 	function Alias.fakeRow(fake)
+		if not Config.PlayerAliasEnabled then return end
 		local now = clock()
 		for _, spec in ipairs({ { "list", "row", "LocalFakePlayer" }, { "menu", "menuRow", "LocalFakeLabel" } }) do
 			local area, slot = spec[1], spec[2]
@@ -23977,11 +23978,28 @@ do
 		Alias.fakeRender()
 	end
 
+	function Alias.fakeShow(on)
+		if not on then
+			if Alias.dropState then Alias.fakeDropClose(true) end
+			if Alias.placing then Alias.placing.finish(false) end
+		end
+		for _, fake in ipairs(Alias.fakes) do
+			if fake.model then pcall(function() fake.model.Parent = on and workspace or nil end) end
+			if not on then
+				for _, slot in ipairs({ "row", "menuRow" }) do
+					if fake[slot] then pcall(function() fake[slot]:Destroy() end) end
+					fake[slot], fake[slot .. "Next"] = nil, nil
+				end
+			end
+		end
+		if on and #Alias.fakes > 0 then Alias.fakeLoop() end
+	end
+
 	function Alias.fakeLoop()
 		if Alias.fakeLooping then return end
 		Alias.fakeLooping = true
 		task.spawn(function()
-			while #Alias.fakes > 0 and not WorldState.avatar.closed do
+			while #Alias.fakes > 0 and not WorldState.avatar.closed and Config.PlayerAliasEnabled do
 				pcall(Alias.dropWatch)
 				pcall(Alias.learnRows)
 				for _, fake in ipairs(table.clone(Alias.fakes)) do
@@ -24097,7 +24115,12 @@ do
 		pcall(Alias.fakeRow, fake)
 		Alias.fakeLoop()
 		Alias.fakeRender()
-		Theme.notify("Larp Tool", "Added " .. fake.display .. " (@" .. exact .. "). Right-click it in the list for options.")
+		if Config.PlayerAliasEnabled then
+			Theme.notify("Larp Tool", "Added " .. fake.display .. " (@" .. exact .. "). Right-click it in the list for options.")
+		else
+			Alias.fakeShow(false)
+			Theme.notify("Larp Tool", "Added " .. fake.display .. ". Turn on Larp Tool to show it.")
+		end
 	end
 
 	function Alias.fakeCharacter(fake, text)
@@ -24118,6 +24141,7 @@ do
 				Alias.fakeModel(fake, look)
 				fake.thumbId, fake.lookUser = id, exact
 				Alias.fakeRefresh(fake)
+				if not Config.PlayerAliasEnabled then Alias.fakeShow(false) end
 				Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " now wears the avatar of @" .. exact .. ".")
 			end)
 			if not ok then Theme.notify("Larp Tool", "Could not change the character: " .. tostring(err):gsub("^.-:%d+: ", "")) end
@@ -24479,6 +24503,7 @@ do
 
 	function Alias.sync()
 		if Alias.sessions.__config then Alias.stop("__config") end
+		pcall(Alias.fakeShow, Config.PlayerAliasEnabled == true)
 		if not Config.PlayerAliasEnabled then
 			local any = false
 			for key in pairs(Alias.sessions) do
@@ -24789,11 +24814,13 @@ do
 	}
 
 	function Alias.enable(player)
-		local was = Config.PlayerAliasEnabled
-		Config.PlayerAliasEnabled = true
-		refreshAll()
+		if not Config.PlayerAliasEnabled then
+			Alias.updateStatus()
+			if Alias.renderList then Alias.renderList() end
+			Theme.notify("Larp Tool", "Saved. Turn on Larp Tool to apply it.")
+			return
+		end
 		Alias.apply(player)
-		if not was then Alias.sync() end
 	end
 
 	function Alias.commit(player, kind, text)
