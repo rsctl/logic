@@ -722,6 +722,35 @@ function Flick3DState.windowActive()
 	end
 	return true
 end
+Flick3DState.diag = { log = {}, counts = {}, holdUntil = 0, last = {}, moves = {} }
+function Flick3DState.finite(...)
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		if type(v) ~= "number" or v ~= v or v >= 1e9 or v <= -1e9 then return false end
+	end
+	return true
+end
+function Flick3DState.anomaly(source, kind, detail, hold)
+	local D = Flick3DState.diag
+	local now = clock()
+	local key = source .. "|" .. kind
+	D.counts[kind] = (D.counts[kind] or 0) + 1
+	if hold then D.holdUntil = math.max(D.holdUntil, now + hold) end
+	if D.last[key] and now - D.last[key] < 0.5 then return end
+	D.last[key] = now
+	table.insert(D.log, { t = now, source = source, kind = kind, detail = detail or "" })
+	if #D.log > 40 then table.remove(D.log, 1) end
+end
+function Flick3DState.diagText(limit)
+	local D = Flick3DState.diag
+	local now = clock()
+	local lines = {}
+	for i = #D.log, math.max(1, #D.log - (limit or 40) + 1), -1 do
+		local e = D.log[i]
+		lines[#lines + 1] = string.format("%.1fs ago  [%s] %s  %s", now - e.t, e.source, e.kind, e.detail)
+	end
+	return lines
+end
 bind(UserInputService.WindowFocusReleased, function() Flick3DState.focused = false end)
 bind(UserInputService.WindowFocused, function() Flick3DState.focused = true end)
 local function frameCursor()
@@ -733,8 +762,22 @@ local function frameCursor()
 end
 
 local warnedMove = false
-local function moveCursor(dx, dy)
+local function moveCursor(dx, dy, source)
+	source = source or "unknown"
 	if Perf.uiBlock or not Flick3DState.windowActive() then return false end
+	local D = Flick3DState.diag
+	if not Flick3DState.finite(dx, dy) then
+		Flick3DState.anomaly(source, "invalid move", "dx/dy is NaN or infinite", 0.25)
+		return false
+	end
+	local camera0 = workspace.CurrentCamera
+	local view0 = camera0 and camera0.ViewportSize
+	if view0 and math.abs(dx) + math.abs(dy) > (view0.X + view0.Y) * 0.75 then
+		Flick3DState.anomaly(source, "oversized move", string.format("%d, %d px", dx, dy), 0.25)
+		return false
+	end
+	if clock() < D.holdUntil then return false end
+	D.moves[source] = (D.moves[source] or 0) + 1
 	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
 		local camera = workspace.CurrentCamera
 		local vs = camera and camera.ViewportSize
@@ -9558,20 +9601,100 @@ function A3DGroup.replGap(part, now)
 	return flat * math.min(stale, 0.2)
 end
 
+A3DGroup.net = { np = { hist = {} }, dp = { hist = {} }, source = "none" }
+
+function A3DGroup.netSample(S, v, now)
+	S.sampled, S.missing = now, false
+	if S.value == nil or math.abs(v - S.value) > 1e-6 then S.value, S.changed = v, now end
+	S.frozen = now - (S.changed or now) > 8
+	table.insert(S.hist, { now, v })
+	while #S.hist > 0 and now - S.hist[1][1] > 8 do table.remove(S.hist, 1) end
+end
+
+function A3DGroup.netMedian(S, from, to)
+	local vals = {}
+	for _, e in ipairs(S.hist) do
+		if e[1] >= from and e[1] <= to then vals[#vals + 1] = e[2] end
+	end
+	if #vals == 0 then return nil, 0 end
+	table.sort(vals)
+	local med = vals[math.ceil(#vals / 2)]
+	local dev = {}
+	for i, v in ipairs(vals) do dev[i] = math.abs(v - med) end
+	table.sort(dev)
+	return med, dev[math.ceil(#dev / 2)], #vals
+end
+
+function A3DGroup.netStep(S, now, label)
+	local recent, jitter, n1 = A3DGroup.netMedian(S, now - 1.5, now)
+	local before, _, n2 = A3DGroup.netMedian(S, now - 6, now - 2.5)
+	S.jitter = jitter
+	if not (recent and before) or (n1 or 0) < 4 or (n2 or 0) < 6 then return end
+	local delta = recent - before
+	if math.abs(delta) > 0.04 and math.abs(delta) > jitter * 3 and (not S.stepAt or now - S.stepAt > 6) then
+		S.step, S.stepAt = delta, now
+		Flick3DState.anomaly("network", "latency step", string.format("%s %+d ms", label, math.floor(delta * 1000 + 0.5)))
+	end
+end
+
 function A3DGroup.rtt(now)
 	local G = A3DGroup
 	local ping = G.currentPing(now)
 	if not G.rttNext or now >= G.rttNext then
 		G.rttNext = now + 0.25
+		local N = G.net
+		local okPing, rawPing = pcall(function() return LocalPlayer:GetNetworkPing() end)
+		if okPing and type(rawPing) == "number" and rawPing >= 0 and rawPing < 10 then
+			G.netSample(N.np, rawPing, now)
+		else
+			N.np.missing = true
+		end
 		local ok, value = pcall(function()
 			return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
 		end)
-		local raw = ping * 2
-		if ok and type(value) == "number" and value > 0 and value < 5000 then raw = value / 1000 end
+		if ok and type(value) == "number" and value > 0 and value < 5000 then
+			G.netSample(N.dp, value / 1000, now)
+			G.netStep(N.dp, now, "Data Ping")
+		else
+			N.dp.missing = true
+		end
+		local raw, source
+		if N.dp.value and not N.dp.missing then
+			raw, source = N.dp.value, N.dp.frozen and "Data Ping, unchanged" or "Data Ping"
+		elseif ping > 0 then
+			raw, source = ping * 2, N.np.frozen and "2x network ping (estimate, unchanged)" or "2x network ping (estimate)"
+		elseif G.rttValue then
+			raw, source = G.rttValue, "last value (no fresh source)"
+		else
+			raw, source = 0, "none"
+		end
 		raw = math.min(raw, 2)
+		N.source = source
 		G.rttValue = G.rttValue and (G.rttValue + (raw - G.rttValue) * 0.5) or raw
 	end
 	return G.rttValue or ping * 2
+end
+
+function A3DGroup.netText(now)
+	local N = A3DGroup.net
+	local rtt = A3DGroup.rtt(now)
+	local parts = { string.format("RTT %d ms [%s]", math.floor(rtt * 1000 + 0.5), N.source) }
+	local function src(S, name, scale)
+		if S.missing or not S.value then
+			parts[#parts + 1] = name .. " unavailable"
+		else
+			local text = string.format("%s %d ms (%.1f s ago", name, math.floor(S.value * scale * 1000 + 0.5), now - (S.sampled or now))
+			if S.frozen then text = text .. string.format(", same value for %d s: stable or not updating", math.floor(now - (S.changed or now))) end
+			parts[#parts + 1] = text .. ")"
+		end
+	end
+	src(N.dp, "Data Ping", 1)
+	src(N.np, "Network ping", 1)
+	if N.dp.jitter then parts[#parts + 1] = string.format("Jitter %d ms", math.floor(N.dp.jitter * 1000 + 0.5)) end
+	if N.dp.stepAt and now - N.dp.stepAt < 30 then
+		parts[#parts + 1] = string.format("Step %+d ms %d s ago", math.floor(N.dp.step * 1000 + 0.5), math.floor(now - N.dp.stepAt))
+	end
+	return table.concat(parts, "  |  ")
 end
 
 function A3DGroup.serverDelay(now)
@@ -9602,6 +9725,11 @@ function A3DGroup.areaHide(from)
 		local box = A3DGroup.areaBoxes[i]
 		if box.Visible then box.Visible = false end
 	end
+	if not from then
+		for _, box in ipairs(A3DGroup.areaSeen or {}) do
+			if box.Visible then box.Visible = false end
+		end
+	end
 end
 
 function A3DGroup.leadArea()
@@ -9630,17 +9758,60 @@ function A3DGroup.leadArea()
 	local ok, offset = pcall(G.pingPredict, camera, root, clock(), 0)
 	G.pp, G.ppInfo = savePP, saveInfo
 	if not ok or typeof(offset) ~= "Vector3" then offset = Vector3.zero end
+	if G.pp.root == root and G.ppInfo.time and clock() - G.ppInfo.time < 0.2 and G.pp.offset
+		and (G.pp.offset - offset).Magnitude > 2.5 then
+		Flick3DState.anomaly("Show Hit Area", "history mismatch", string.format("aim and hit area leads differ by %.1f studs", (G.pp.offset - offset).Magnitude))
+	end
 	local count = 0
+	local seen = 0
+	local function observed(item)
+		local cf, half = item.CFrame, item.Size * 0.5
+		local minX, minY, maxX, maxY, front = math.huge, math.huge, -math.huge, -math.huge, false
+		for _, sx in ipairs({ -1, 1 }) do
+			for _, sy in ipairs({ -1, 1 }) do
+				for _, sz in ipairs({ -1, 1 }) do
+					local p = camera:WorldToViewportPoint((cf * CFrame.new(half.X * sx, half.Y * sy, half.Z * sz)).Position)
+					if p.Z > 0 and Flick3DState.finite(p.X, p.Y) then
+						front = true
+						minX, minY = math.min(minX, p.X), math.min(minY, p.Y)
+						maxX, maxY = math.max(maxX, p.X), math.max(maxY, p.Y)
+					end
+				end
+			end
+		end
+		if not front then return end
+		seen += 1
+		G.areaSeen = G.areaSeen or {}
+		local box = G.areaSeen[seen]
+		if not box then
+			box = Instance.new("Frame")
+			box.Name = "SeenArea"
+			box.BackgroundTransparency = 1
+			box.BorderSizePixel = 0
+			box.ZIndex = 4
+			local stroke = Instance.new("UIStroke")
+			stroke.Color = Theme.Text
+			stroke.Transparency = 0.55
+			stroke.Thickness = 1
+			stroke.Parent = box
+			box.Parent = Theme.overlayRef
+			G.areaSeen[seen] = box
+		end
+		box.Position = UDim2.fromOffset(minX, minY)
+		box.Size = UDim2.fromOffset(math.max(2, maxX - minX), math.max(2, maxY - minY))
+		if not box.Visible then box.Visible = true end
+	end
 	local signs = { -1, 1 }
 	for _, item in ipairs(model:GetChildren()) do
 		if item:IsA("BasePart") and G.areaLimbs[item.Name] then
+			if offset.Magnitude > 0.3 then observed(item) end
 			local cf, half = item.CFrame + offset, item.Size * 0.5
 			local minX, minY, maxX, maxY, front = math.huge, math.huge, -math.huge, -math.huge, false
 			for _, sx in ipairs(signs) do
 				for _, sy in ipairs(signs) do
 					for _, sz in ipairs(signs) do
 						local p = camera:WorldToViewportPoint((cf * CFrame.new(half.X * sx, half.Y * sy, half.Z * sz)).Position)
-						if p.Z > 0 then
+						if p.Z > 0 and Flick3DState.finite(p.X, p.Y) then
 							front = true
 							minX, minY = math.min(minX, p.X), math.min(minY, p.Y)
 							maxX, maxY = math.max(maxX, p.X), math.max(maxY, p.Y)
@@ -9674,6 +9845,9 @@ function A3DGroup.leadArea()
 	end
 	G.areaShown = true
 	G.areaHide(count + 1)
+	for i = seen + 1, #(G.areaSeen or {}) do
+		if G.areaSeen[i].Visible then G.areaSeen[i].Visible = false end
+	end
 end
 
 A3DGroup.spin = { active = false, next = 0, flick = {}, cx = 0, cy = 0 }
@@ -9774,7 +9948,7 @@ function A3DGroup.spinTurn(yaw, pitch)
 		local wx = px >= 0 and math.floor(px + 0.5) or math.ceil(px - 0.5)
 		local wy = py >= 0 and math.floor(py + 0.5) or math.ceil(py - 0.5)
 		S.cx, S.cy = px - wx, py - wy
-		if wx ~= 0 or wy ~= 0 then moveCursor(wx, wy) end
+		if wx ~= 0 or wy ~= 0 then moveCursor(wx, wy, "360 Spin") end
 	end
 end
 
@@ -10000,6 +10174,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		if raw.Magnitude > 250 then raw = raw.Unit * 250 end
 		st.acc = (st.acc or Vector3.zero):Lerp(raw, 1 - math.exp(-dt * 8))
 	end
+	st.dv = st.vel and (flat - st.vel).Magnitude or 0
 	st.vel, st.src = flat, src
 	local scale = 1
 	local rtt = G.rtt(now)
@@ -10055,6 +10230,14 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local maxLead = math.clamp(distance * 0.3, 3, 14)
 	if goal.Magnitude > maxLead then goal = goal.Unit * maxLead end
 	offset = offset:Lerp(goal, alpha)
+	if not Flick3DState.finite(offset.X, offset.Y, offset.Z) then
+		Flick3DState.anomaly("Adaptive Lead", "invalid lead", "lead is NaN or infinite; reset", 0.1)
+		st.offset = Vector3.zero
+		return Vector3.zero
+	end
+	if st.offset and (offset - st.offset).Magnitude > 3 + (st.dv or 0) * math.max(t, 0.05) * 2 then
+		Flick3DState.anomaly("Adaptive Lead", "lead jump", string.format("%.1f studs in one frame", (offset - st.offset).Magnitude))
+	end
 	st.offset = offset
 	local stale = now - (st.changeAt or now)
 	if stale > st.frame * 1.5 and planar >= 0.5 then
@@ -10064,6 +10247,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	info.stale = stale
 	info.lead, info.speed, info.distance, info.time = t, planar, distance, now
 	info.confidence, info.server, info.travel, info.rtt = confidence, server, travel, rtt
+	info.samples, info.measured = n, measured ~= nil
 	info.accel = st.acc and st.acc.Magnitude or 0
 	info.weapon = W
 	return offset
@@ -10522,7 +10706,7 @@ function H2D.lim.holdStep(st, dx, dy, alpha)
 	local sx, sy = dx * alpha + st.rx, dy * alpha + st.ry
 	local ix, iy = math.round(sx), math.round(sy)
 	st.rx, st.ry = sx - ix, sy - iy
-	if ix ~= 0 or iy ~= 0 then moveCursor(ix, iy) end
+	if ix ~= 0 or iy ~= 0 then moveCursor(ix, iy, "Aim limit hold") end
 end
 
 function H2D.lim.speed(value)
@@ -10535,7 +10719,7 @@ function H2D.lim.mouseStep(st, dx, dy, dt, value)
 	local sx, sy = dx * alpha + st.rx, dy * alpha + st.ry
 	local ix, iy = math.round(sx), math.round(sy)
 	st.rx, st.ry = sx - ix, sy - iy
-	if ix ~= 0 or iy ~= 0 then moveCursor(ix, iy) end
+	if ix ~= 0 or iy ~= 0 then moveCursor(ix, iy, "Aim limit") end
 end
 
 function H2D.lim.step2D(target, cx, cy, busy)
@@ -11072,6 +11256,45 @@ function Flick3DState.cursorAim(camera, current, origin, lookPosition, ax, ay)
 	local turned = CFrame.fromAxisAngle(axis / sn, math.atan2(sn, from:Dot(to))):VectorToWorldSpace(current.LookVector)
 	if math.abs(turned.Y) > 0.9995 then return nil end
 	return CFrame.lookAt(origin, origin + turned)
+end
+
+function Flick3DState.watchAim(camera, part, x, y)
+	local L = Flick3DState.lastAim
+	local look = camera.CFrame.LookVector
+	local view = camera.ViewportSize
+	Flick3DState.lastAim = { part = part, x = x, y = y, look = look, frame = FrameId }
+	if not L or L.part ~= part or FrameId - L.frame > 2 then return false end
+	local jump = math.sqrt((x - L.x) ^ 2 + (y - L.y) ^ 2)
+	if jump > (view.X + view.Y) * 0.2 and look:Dot(L.look) > 0.995 then
+		Flick3DState.anomaly("3D tracking", "aim jump", string.format("%.0f px in one frame without camera turn", jump), 0.1)
+		return true
+	end
+	return false
+end
+
+function Flick3DState.viewWatch(camera)
+	if not camera then return end
+	local D = Flick3DState.diag
+	local view, fov, mode = camera.ViewportSize, camera.FieldOfView, UserInputService.MouseBehavior
+	local last = D.view
+	D.view = { size = view, fov = fov, mode = mode }
+	if not last then return end
+	local what
+	if last.size ~= view then
+		what = string.format("resolution %dx%d -> %dx%d", last.size.X, last.size.Y, view.X, view.Y)
+	elseif math.abs(last.fov - fov) > 0.5 then
+		what = string.format("FOV %.0f -> %.0f", last.fov, fov)
+	elseif last.mode ~= mode then
+		what = "mouse lock " .. last.mode.Name .. " -> " .. mode.Name
+	end
+	if not what then return end
+	for _, r in pairs(Rem) do
+		if type(r) == "table" then r[1], r[2] = 0, 0 end
+	end
+	Flick3DState.lockRem[1], Flick3DState.lockRem[2] = 0, 0
+	Flick3DState.freeRem[1], Flick3DState.freeRem[2] = 0, 0
+	Flick3DState.lockSent, Flick3DState.freeSent, Flick3DState.lockLook, Flick3DState.lastAim = nil, nil, nil, nil
+	Flick3DState.anomaly("view", "view changed", what, 0.05)
 end
 
 function Flick3DState.lockedCounts(camera, sx, sy)
@@ -11665,7 +11888,13 @@ local function aim3DStep(dt)
 		end
 	end
 
+	if not Flick3DState.finite(projectedX, projectedY, worldPosition.X, worldPosition.Y, worldPosition.Z) then
+		Flick3DState.anomaly("3D tracking", "invalid projection", "aim point is NaN or infinite", 0.25)
+		setA3DMarker(false)
+		return trackingActive
+	end
 	local aimX, aimY = projectedX + Config.A3DOffsetX, projectedY + Config.A3DOffsetY
+	if Flick3DState.watchAim(camera, part, aimX, aimY) then return trackingActive end
 	local cursorDX, cursorDY = aimX - cx, aimY - cy
 	local cursorDistance = sqrt(cursorDX * cursorDX + cursorDY * cursorDY)
 	local trackAnchorX, trackAnchorY = cx, cy
@@ -11830,7 +12059,7 @@ local function aim3DStep(dt)
 		if sx and (sx ~= 0 or sy ~= 0) then
 			sx, sy = Flick3DState.lockedCounts(camera, sx, sy)
 			if sx ~= 0 or sy ~= 0 then
-				moveCursor(sx, sy)
+				moveCursor(sx, sy, flicking and "3D flick" or "3D tracking")
 				if shotPending then Flick3DState.noteMove(camera, sx, sy) end
 			end
 		end
@@ -25904,7 +26133,7 @@ do
 		Theme.border(list, Theme.WellLine)
 		local layout = Instance.new("UIListLayout")
 		layout.SortOrder = Enum.SortOrder.LayoutOrder
-		layout.Padding = UDim.new(0, 2)
+		layout.Padding = UDim.new(0, 4)
 		layout.Parent = list
 		local pad = Instance.new("UIPadding")
 		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
@@ -25914,50 +26143,11 @@ do
 		local function row(i)
 			local r = L.rows[i]
 			if r then return r end
-			local button = Instance.new("TextButton")
-			button.Size = UDim2.new(1, 0, 0, 34)
-			button.BackgroundColor3 = Theme.Elem
-			button.BackgroundTransparency = 1
-			button.BorderSizePixel = 0
-			button.AutoButtonColor = false
-			button.Selectable = false
-			button.Text = ""
-			button.LayoutOrder = i
-			button.Parent = list
-			Instance.new("UICorner", button).CornerRadius = Theme.Corner
-			local bar = Instance.new("Frame")
-			bar.Size = UDim2.new(0, 2, 1, 0)
-			bar.BackgroundColor3 = Theme.Accent
-			bar.BorderSizePixel = 0
-			bar.Parent = button
-			local icon = Instance.new("ImageLabel")
-			icon.Position = UDim2.fromOffset(6, 3)
-			icon.Size = UDim2.fromOffset(28, 28)
-			icon.BackgroundColor3 = Theme.Well
-			icon.BorderSizePixel = 0
-			icon.ScaleType = Enum.ScaleType.Crop
-			icon.Parent = button
-			Instance.new("UICorner", icon).CornerRadius = UDim.new(1, 0)
-			local name = Instance.new("TextLabel")
-			name.Position = UDim2.fromOffset(40, 2)
-			name.Size = UDim2.new(1, -46, 0, 16)
-			name.BackgroundTransparency = 1
-			name.TextXAlignment = Enum.TextXAlignment.Left
-			name.TextTruncate = Enum.TextTruncate.AtEnd
-			Theme.label(name, 14, Theme.Text)
-			name.Parent = button
-			local sub = Instance.new("TextLabel")
-			sub.Position = UDim2.fromOffset(40, 17)
-			sub.Size = UDim2.new(1, -46, 0, 14)
-			sub.BackgroundTransparency = 1
-			sub.TextXAlignment = Enum.TextXAlignment.Left
-			sub.TextTruncate = Enum.TextTruncate.AtEnd
-			Theme.label(sub, 13, Theme.Sub)
-			sub.Parent = button
-			r = { button = button, bar = bar, name = name, sub = sub, icon = icon }
+			r = Theme.personRow(list, i)
+			local button = r.button
 			L.rows[i] = r
-			button.MouseEnter:Connect(function() button.BackgroundTransparency = 0 end)
-			button.MouseLeave:Connect(function() button.BackgroundTransparency = 1 end)
+			button.MouseEnter:Connect(function() Theme.personState(r, r.picked, true) end)
+			button.MouseLeave:Connect(function() Theme.personState(r, r.picked, false) end)
 			button.MouseButton2Click:Connect(function()
 				if r.player and r.player.Parent then Alias.menu(r.player) end
 			end)
@@ -25981,8 +26171,13 @@ do
 				r.button.Visible = true
 				local thumb = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=48&h=48"
 				if r.icon.Image ~= thumb then r.icon.Image = thumb end
-				r.name.Text = player.DisplayName .. "  @" .. player.Name .. (player == LocalPlayer and "  (you)" or "")
-				r.bar.Visible = entry ~= nil
+				r.name.Text = player.DisplayName
+				Theme.personState(r, entry ~= nil, r.hover)
+				if entry then
+					Theme.personPill(r, Config.PlayerAliasEnabled and "Replaced" or "Paused", Config.PlayerAliasEnabled)
+				else
+					Theme.personPill(r, player == LocalPlayer and "You" or nil, false)
+				end
 				if entry then
 					local parts = {}
 					if entry.username or (entry.display or "") ~= "" then
@@ -25990,12 +26185,11 @@ do
 						parts[#parts + 1] = "→ " .. shown .. " (@" .. (entry.username or player.Name) .. ")"
 					end
 					if entry.avatarUser then parts[#parts + 1] = "avatar @" .. entry.avatarUser end
-					if not Config.PlayerAliasEnabled then parts[#parts + 1] = "paused" end
 					if entry.note then parts[#parts + 1] = entry.note end
 					r.sub.Text = table.concat(parts, "  ·  ")
 					r.sub.TextColor3 = Theme.Text
 				else
-					r.sub.Text = "Click or right-click to replace"
+					r.sub.Text = "@" .. player.Name
 					r.sub.TextColor3 = Theme.Sub
 				end
 			end
@@ -26031,8 +26225,9 @@ function WorldState.sessionCleanup()
 end
 
 function Theme.inputDialog(title, placeholder, onOk, initial)
-	local old = Screen:FindFirstChild("LogicInput")
+	local old = Screen:FindFirstChild("LogicInput", true)
 	if old then old:Destroy() end
+	local win = Theme.windowRef
 	local shade = Instance.new("TextButton")
 	shade.Name = "LogicInput"
 	shade.Size = UDim2.fromScale(1, 1)
@@ -26043,7 +26238,12 @@ function Theme.inputDialog(title, placeholder, onOk, initial)
 	shade.Selectable = false
 	shade.Text = ""
 	shade.ZIndex = 170
-	shade.Parent = Screen
+	if win and win.Visible then
+		shade.Parent = win
+		Instance.new("UICorner", shade).CornerRadius = Theme.Round
+	else
+		shade.Parent = Screen
+	end
 	local box = Instance.new("Frame")
 	box.AnchorPoint = Vector2.new(0.5, 0.5)
 	box.Position = UDim2.fromScale(0.5, 0.45)
@@ -26754,51 +26954,104 @@ function WorldState.savedMenu(index)
 	Theme.contextMenu(Theme.screenPoint(), entry and entry.name or "Saved Avatars", specs)
 end
 
-function WorldState.savedRow(i)
-	local S = WorldState.savedAvatars
+function Theme.personRow(parent, order)
 	local button = Instance.new("TextButton")
-	button.Name = "SavedAvatar"
-	button.Size = UDim2.new(1, 0, 0, 34)
+	button.Size = UDim2.new(1, 0, 0, 42)
 	button.BackgroundColor3 = Theme.Elem
-	button.BackgroundTransparency = 1
+	button.BackgroundTransparency = 0.4
 	button.BorderSizePixel = 0
-	button.Text = ""
 	button.AutoButtonColor = false
 	button.Selectable = false
-	button.LayoutOrder = i
-	button.Parent = S.view
-	Instance.new("UICorner", button).CornerRadius = Theme.Corner
-	local stroke = Theme.border(button, Theme.Border)
+	button.Text = ""
+	button.LayoutOrder = order
+	button.Parent = parent
+	Instance.new("UICorner", button).CornerRadius = Theme.Round
+	local stroke = Theme.border(button, Theme.FrameLine)
 	local bar = Instance.new("Frame")
-	bar.Size = UDim2.new(0, 2, 1, 0)
+	bar.AnchorPoint = Vector2.new(0, 0.5)
+	bar.Position = UDim2.fromScale(0, 0.5)
+	bar.Size = UDim2.new(0, 3, 1, -16)
 	bar.BackgroundColor3 = Theme.Accent
 	bar.BorderSizePixel = 0
+	bar.Visible = false
 	bar.Parent = button
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+	local ring = Instance.new("Frame")
+	ring.AnchorPoint = Vector2.new(0, 0.5)
+	ring.Position = UDim2.new(0, 9, 0.5, 0)
+	ring.Size = UDim2.fromOffset(30, 30)
+	ring.BackgroundColor3 = Theme.Panel
+	ring.BorderSizePixel = 0
+	ring.Parent = button
+	Instance.new("UICorner", ring).CornerRadius = UDim.new(1, 0)
+	local ringStroke = Theme.border(ring, Theme.Border)
 	local icon = Instance.new("ImageLabel")
-	icon.Position = UDim2.fromOffset(6, 3)
-	icon.Size = UDim2.fromOffset(28, 28)
-	icon.BackgroundColor3 = Theme.Well
-	icon.BorderSizePixel = 0
+	icon.Size = UDim2.fromScale(1, 1)
+	icon.BackgroundTransparency = 1
 	icon.ScaleType = Enum.ScaleType.Crop
-	icon.Parent = button
+	icon.Parent = ring
 	Instance.new("UICorner", icon).CornerRadius = UDim.new(1, 0)
+	local pill = Instance.new("TextLabel")
+	pill.AnchorPoint = Vector2.new(1, 0.5)
+	pill.Position = UDim2.new(1, -8, 0.5, 0)
+	pill.Size = UDim2.fromOffset(0, 18)
+	pill.AutomaticSize = Enum.AutomaticSize.X
+	pill.BackgroundColor3 = Theme.Panel
+	pill.BorderSizePixel = 0
+	pill.Visible = false
+	Theme.label(pill, 11, Theme.Sub)
+	pill.Parent = button
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 7), UDim.new(0, 7)
+	pad.Parent = pill
 	local name = Instance.new("TextLabel")
-	name.Position = UDim2.fromOffset(40, 2)
-	name.Size = UDim2.new(1, -46, 0, 16)
+	name.Position = UDim2.fromOffset(48, 5)
+	name.Size = UDim2.new(1, -56, 0, 17)
 	name.BackgroundTransparency = 1
 	name.TextXAlignment = Enum.TextXAlignment.Left
 	name.TextTruncate = Enum.TextTruncate.AtEnd
 	Theme.label(name, 14, Theme.Text)
 	name.Parent = button
 	local sub = Instance.new("TextLabel")
-	sub.Position = UDim2.fromOffset(40, 17)
-	sub.Size = UDim2.new(1, -46, 0, 14)
+	sub.Position = UDim2.fromOffset(48, 22)
+	sub.Size = UDim2.new(1, -56, 0, 15)
 	sub.BackgroundTransparency = 1
 	sub.TextXAlignment = Enum.TextXAlignment.Left
 	sub.TextTruncate = Enum.TextTruncate.AtEnd
-	Theme.label(sub, 13, Theme.Sub)
+	Theme.label(sub, 12, Theme.Sub)
 	sub.Parent = button
-	local r = { button = button, stroke = stroke, bar = bar, icon = icon, name = name, sub = sub, hover = false }
+	return { button = button, stroke = stroke, bar = bar, ring = ring, ringStroke = ringStroke, icon = icon, pill = pill, name = name, sub = sub, hover = false, picked = false }
+end
+
+function Theme.personState(r, picked, hover)
+	r.picked, r.hover = picked, hover
+	r.button.BackgroundTransparency = (picked or hover) and 0 or 0.4
+	r.stroke.Color = picked and Theme.Accent or (hover and Theme.Border or Theme.FrameLine)
+	r.bar.Visible = picked
+	r.ringStroke.Color = picked and Theme.Accent or Theme.Border
+end
+
+function Theme.personPill(r, text, accent)
+	local reserve = 56
+	if text and text ~= "" then
+		r.pill.Visible = true
+		if r.pill.Text ~= text then r.pill.Text = text end
+		r.pill.TextColor3 = accent and Theme.Text or Theme.Sub
+		r.pill.BackgroundColor3 = accent and Theme.PickRow or Theme.Panel
+		reserve += Theme.textSize(r.pill).X + 22
+	else
+		r.pill.Visible = false
+	end
+	r.name.Size = UDim2.new(1, -reserve, 0, 17)
+	r.sub.Size = UDim2.new(1, -reserve, 0, 15)
+end
+
+function WorldState.savedRow(i)
+	local S = WorldState.savedAvatars
+	local r = Theme.personRow(S.view, i)
+	r.button.Name = "SavedAvatar"
+	local button = r.button
 	S.rows[i] = r
 	button.MouseEnter:Connect(function() r.hover = true; WorldState.savedRender() end)
 	button.MouseLeave:Connect(function() r.hover = false; WorldState.savedRender() end)
@@ -26831,13 +27084,12 @@ function WorldState.savedRender()
 		local picked = S.selected == i
 		r.button.Visible = true
 		r.name.Text = entry.name
-		r.name.TextColor3 = picked and Theme.Text or Theme.Sub
-		r.sub.Text = "@" .. tostring(entry.user or "?") .. "  ·  " .. #(type(entry.desc.accessories) == "table" and entry.desc.accessories or {}) .. " accessories"
+		r.sub.Text = "@" .. tostring(entry.user or "?")
+		local count = #(type(entry.desc.accessories) == "table" and entry.desc.accessories or {})
+		Theme.personPill(r, count == 1 and "1 accessory" or (count .. " accessories"), false)
 		local thumb = entry.userId and ("rbxthumb://type=AvatarHeadShot&id=" .. tostring(entry.userId) .. "&w=48&h=48") or ""
 		if r.icon.Image ~= thumb then r.icon.Image = thumb end
-		r.bar.Visible = picked
-		r.button.BackgroundTransparency = (picked or r.hover) and 0 or 1
-		r.stroke.Enabled = picked
+		Theme.personState(r, picked, r.hover)
 	end
 	for i = #S.list + 1, #S.rows do S.rows[i].button.Visible = false end
 	S.empty.Visible = #S.list == 0
@@ -26879,7 +27131,7 @@ function WorldState.savedPanel(page)
 	Theme.border(view, Theme.WellLine)
 	local layout = Instance.new("UIListLayout")
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Padding = UDim.new(0, 2)
+	layout.Padding = UDim.new(0, 4)
 	layout.Parent = view
 	local pad = Instance.new("UIPadding")
 	pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
@@ -28714,16 +28966,22 @@ do
 					return
 				end
 				local now = clock()
-				local ping = A3DGroup.currentPing(now)
 				local d = A3DGroup.ppInfo
+				local net = A3DGroup.netText(now)
+				local text
 				if not d.time or now - d.time > 0.25 then
-					info.Text = string.format("Ping %d ms  |  Waiting for a 3D target", math.floor(ping * 1000 + 0.5))
-					return
+					text = net .. "  |  Waiting for a 3D target"
+				else
+					text = net .. string.format("  |  Update %d ms  |  Lead %d ms (estimate)  |  %.0f st/s  |  %.0f st", math.floor((d.server or 0) * 1000 + 0.5), math.floor(d.lead * 1000 + 0.5), d.speed, d.distance)
+					if not d.measured then
+						text = text .. string.format("  |  Low data: %d position samples, using reported velocity only", d.samples or 0)
+					elseif (d.confidence or 0) < 0.3 then
+						text = text .. string.format("  |  Inconsistent data: confidence %d%%", math.floor((d.confidence or 0) * 100 + 0.5))
+					end
 				end
-				local text = string.format("Round trip %d ms  |  Update %d ms  |  Lead %d ms  |  %.0f st/s  |  %.0f st", math.floor((d.rtt or ping * 2) * 1000 + 0.5), math.floor((d.server or 0) * 1000 + 0.5), math.floor(d.lead * 1000 + 0.5), d.speed, d.distance)
-				if (d.travel or 0) > 0 then text = text .. string.format("  |  Travel %d ms", math.floor(d.travel * 1000 + 0.5)) end
-				if (d.accel or 0) > 0.5 then text = text .. string.format("  |  Accel %.0f st/s2", d.accel) end
-				local W = d.weapon
+				if d.time and now - d.time <= 0.25 and (d.travel or 0) > 0 then text = text .. string.format("  |  Travel %d ms", math.floor(d.travel * 1000 + 0.5)) end
+				if d.time and now - d.time <= 0.25 and (d.accel or 0) > 0.5 then text = text .. string.format("  |  Accel %.0f st/s2", d.accel) end
+				local W = d.time and now - d.time <= 0.25 and d.weapon
 				if W then
 					text = text .. string.format("  |  %s: %s, %d shots", W.key, W.kind, W.shots)
 					if W.kind == "Projectile" and W.speed > 0 then text = text .. string.format("  |  Bullet %.0f st/s", W.speed) end
@@ -28755,6 +29013,71 @@ do
 				end
 			end)
 		end
+	end)
+	createSection(p, "Diagnostics")
+	Theme.explain(p, "Records anything unusual the aim and prediction saw: invalid or jumping screen positions, oversized cursor moves (with the part of Logic that asked for them), lead jumps, latency steps and resolution, FOV or mouse-lock changes. When one happens, cursor output pauses briefly instead of moving on bad data.")
+	do
+		local diag = Instance.new("TextLabel")
+		diag.Size = UDim2.new(1, 0, 0, 18)
+		diag.AutomaticSize = Enum.AutomaticSize.Y
+		diag.TextWrapped = true
+		diag.TextXAlignment = Enum.TextXAlignment.Left
+		diag.TextYAlignment = Enum.TextYAlignment.Top
+		diag.BorderSizePixel = 0
+		diag.BackgroundColor3 = Theme.Elem
+		Theme.label(diag, 13, Theme.Sub)
+		diag.LayoutOrder = nextOrder(p)
+		diag.Parent = p.frame
+		Instance.new("UICorner", diag).CornerRadius = UDim.new(0, 5)
+		Theme.border(diag, Theme.Border)
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 6), UDim.new(0, 6)
+		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 4), UDim.new(0, 4)
+		pad.Parent = diag
+		local function refresh()
+			local D = Flick3DState.diag
+			local counts = {}
+			for kind, c in pairs(D.counts) do counts[#counts + 1] = kind .. " " .. c end
+			table.sort(counts)
+			local lines = Flick3DState.diagText(4)
+			local moves = {}
+			for source, c in pairs(D.moves) do moves[#moves + 1] = source .. " " .. c end
+			table.sort(moves)
+			local text = #counts == 0 and "No anomalies recorded" or ("Anomalies: " .. table.concat(counts, ", "))
+			if #lines > 0 then text = text .. "\n" .. table.concat(lines, "\n") end
+			if #moves > 0 then text = text .. "\nCursor moves by source: " .. table.concat(moves, ", ") end
+			if clock() < D.holdUntil then text = text .. "\nCursor output paused" end
+			if diag.Text ~= text then diag.Text = text end
+		end
+		register(refresh, p)
+		task.spawn(function()
+			while diag.Parent and Screen.Parent do
+				if p.frame.Visible and WindowShown then refresh() end
+				task.wait(0.5)
+			end
+		end)
+	end
+	Theme.actionRow(p, "Diagnostics Report", "Copy", function()
+		local now = clock()
+		local D = Flick3DState.diag
+		local out = { "Logic diagnostics", A3DGroup.netText(now) }
+		for kind, c in pairs(D.counts) do out[#out + 1] = "count " .. kind .. ": " .. c end
+		for source, c in pairs(D.moves) do out[#out + 1] = "moves " .. source .. ": " .. c end
+		for _, line in ipairs(Flick3DState.diagText(40)) do out[#out + 1] = line end
+		local clip = setclipboard or toclipboard
+		if type(clip) == "function" and pcall(clip, table.concat(out, "\n")) then
+			Theme.notify("Diagnostics", "Report copied to the clipboard.")
+		else
+			Theme.notify("Diagnostics", "Your executor cannot copy to the clipboard.")
+		end
+	end)
+	Theme.actionRow(p, "Clear Diagnostics", "Clear", function()
+		local D = Flick3DState.diag
+		table.clear(D.log)
+		table.clear(D.counts)
+		table.clear(D.last)
+		table.clear(D.moves)
+		refreshAll()
 	end)
 end
 
@@ -31685,6 +32008,7 @@ bind(RunService.RenderStepped, function(dt)
 	if not Auth.authorized then return end
 	FrameId += 1
 	Camera = workspace.CurrentCamera
+	pcall(Flick3DState.viewWatch, Camera)
 	if Theme.winAnim then Theme.windowFrame(dt) end
 	if next(WorldState.avatar.applied) then WorldState.avatarStep() end
 
@@ -31873,7 +32197,7 @@ bind(RunService.RenderStepped, function(dt)
 	end
 	if sx and (sx ~= 0 or sy ~= 0) then
 		sx, sy = Flick3DState.lockedCounts(Camera, sx, sy)
-		if sx ~= 0 or sy ~= 0 then moveCursor(sx, sy) end
+		if sx ~= 0 or sy ~= 0 then moveCursor(sx, sy, "2D aim") end
 	end
 end)
 
