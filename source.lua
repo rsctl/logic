@@ -9280,7 +9280,7 @@ end
 function A3DGroup.leadArea()
 	local G = A3DGroup
 	local camera = workspace.CurrentCamera
-	if not (Config.A3DPredictionPing and camera) then
+	if not (Config.A3DPredictionPing and Config.A3DPredShowArea and camera) then
 		if G.areaShown then
 			G.areaShown = false
 			G.areaHide()
@@ -9611,7 +9611,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		end
 		st.changePos, st.changeAt = position, now
 	end
-	local window = math.clamp(Config.A3DPredWindow or 0.2, 0.08, 0.5)
+	local window = 0.2
 	while n > 3 and now - hist[1].t > window do
 		table.remove(hist, 1)
 		n -= 1
@@ -9669,11 +9669,11 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		st.acc = (st.acc or Vector3.zero):Lerp(raw, 1 - math.exp(-dt * 8))
 	end
 	st.vel = flat
-	local scale = math.clamp(Config.A3DPredictionScale or 1, 0, 3)
+	local scale = 1
 	local server = 0
 	server = G.serverDelay(now) + math.min(st.interval or st.frame, 0.2) * 0.5
 	local travel = 0
-	local speed = Config.A3DPredBulletSpeed or 0
+	local speed = 0
 	if speed > 0 then travel = math.min(distance / speed, 1.5) end
 	local own = ping * 0.5
 	local horizon = math.clamp((base or 0) + own + server + 0.04 + st.frame * 0.5 + travel, 0, 0.3 + travel) * scale
@@ -9697,7 +9697,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		local mine = char and char:FindFirstChild("HumanoidRootPart")
 		local move = mine and mine.AssemblyLinearVelocity
 		if move and move.Magnitude < 300 then
-			goal -= move * (st.frame * 1.5 * math.clamp(Config.A3DPredLocalScale or 1, 0, 3))
+			goal -= move * (st.frame * 1.5)
 		end
 	end
 	local offset = st.offset
@@ -12151,7 +12151,7 @@ Theme.help = {
 	A3DPredictionTime = "Set manual lead in seconds. Increase it if tracking falls behind or decrease it if it runs ahead.",
 	A3DPredictionX = "Divide the manual sideways prediction by this value. Raise it to reduce horizontal overshoot.",
 	A3DPredictionY = "Divide the manual vertical prediction by this value. Raise it to reduce overshoot on jumps.",
-	A3DPredictionPing = "Estimates the lead on its own using every factor: your ping, server delay and replication rate, the target's speed and acceleration, your own movement, frame time and, with a Projectile Speed, the travel time over distance. It also draws on screen the area where you will hit if you shoot with your cursor inside it, even with Aim Assist off.",
+	A3DPredictionPing = "Estimates the lead on its own using every factor: your ping, server delay and replication rate, the target's speed and acceleration, your own movement and frame time. Everything is tuned internally.",
 	A3DPredictionScale = "Multiplies the automatic lead. Lower it if you aim ahead of targets in this game, raise it if you stay behind them. 1 is the default estimate.",
 	A3DPredMyPing = "Adds your own network delay to the lead, so the aim covers the time your input needs to reach the server.",
 	A3DPredServer = "Adds the server processing time and how often the target's position is replicated to you, so it leads by how old the target's position really is.",
@@ -27157,10 +27157,7 @@ do
 			desc = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It ignores small jitter, follows direction changes quickly and only leads vertically while the target is in the air.",
 		})
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
-			createSlider(p, "Lead Scale", "A3DPredictionScale", 0, 3, 0.05)
-			createSlider(p, "Target Motion Window (s)", "A3DPredWindow", 0.08, 0.5, 0.01)
-			createSlider(p, "Your Movement Scale", "A3DPredLocalScale", 0, 3, 0.05)
-			createSlider(p, "Projectile Speed (st/s)", "A3DPredBulletSpeed", 0, 3000, 10)
+			createToggle(p, "Show Hit Area", "A3DPredShowArea")
 		end)
 		do
 			local info = Instance.new("TextLabel")
