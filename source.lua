@@ -1953,7 +1953,21 @@ local Theme = {
 	chrome = {},
 }
 
+function Theme.slice()
+	local B = Theme.boot
+	if not B or not B.loading or B.thread ~= coroutine.running() then return end
+	local now = os.clock()
+	local at = B.sliceAt
+	if not at then
+		B.sliceAt = now
+	elseif now - at > 0.009 then
+		task.wait()
+		B.sliceAt = os.clock()
+	end
+end
+
 function Theme.label(l, size, color)
+	Theme.slice()
 	l.Font = Theme.Font
 	l.TextSize = (size or 15) + Theme.FontDelta
 	l.TextColor3 = color or Theme.Text
@@ -1962,6 +1976,7 @@ function Theme.label(l, size, color)
 end
 
 function Theme.border(inst, color, thickness)
+	Theme.slice()
 	local st = Instance.new("UIStroke")
 	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	st.Color = color or Theme.Border
@@ -2720,7 +2735,11 @@ function Theme.bootLoading(overlay, fromCard)
 			L.shown += dt * 0.025
 		end
 		fill.Size = UDim2.fromScale(math.clamp(L.shown, 0, 1), 1)
-		percent.Text = tostring(math.floor(math.clamp(L.shown, 0, 1) * 100 + 0.5)) .. "%"
+		local pct = math.floor(math.clamp(L.shown, 0, 1) * 100 + 0.5)
+		if pct ~= L.pct then
+			L.pct = pct
+			percent.Text = pct .. "%"
+		end
 		shine.Offset = Vector2.new((os.clock() * 0.9) % 2 - 1, 0)
 		L.phase += math.min(dt, 0.1) * 2.4
 		local p = math.clamp(L.shown, 0, 1)
@@ -2740,8 +2759,11 @@ function Theme.loadStep(progress, text)
 	if not L or not L.card.Parent then return end
 	L.target = math.max(L.target, progress)
 	if text then L.status.Text = text end
+	Theme.boot.thread = coroutine.running()
 	task.wait()
+	Theme.boot.sliceAt = os.clock()
 end
+
 
 function Theme.bootFinish()
 	local B = Theme.boot
@@ -12369,6 +12391,7 @@ end
 
 local function nextOrder(page)
 	page.order += 1
+	Theme.slice()
 	return page.order
 end
 
@@ -13405,8 +13428,22 @@ function Theme.pointerOverUI()
 	end
 	if Window.Visible then
 		if inside(Window) then return true end
-		for _, child in ipairs(Window:GetChildren()) do
-			if child:IsA("GuiObject") and inside(child) then return true end
+		local kids = Theme.windowKids
+		if not kids then
+			kids = {}
+			for _, child in ipairs(Window:GetChildren()) do
+				if child:IsA("GuiObject") then kids[#kids + 1] = child end
+			end
+			Theme.windowKids = kids
+			local function reset() Theme.windowKids = nil end
+			if not Theme.windowKidsWatch then
+				Theme.windowKidsWatch = true
+				Window.ChildAdded:Connect(reset)
+				Window.ChildRemoved:Connect(reset)
+			end
+		end
+		for _, child in ipairs(kids) do
+			if inside(child) then return true end
 		end
 	end
 	for g in pairs(Theme.uiRoots) do
@@ -30656,11 +30693,13 @@ function Theme.applyLayout()
 				elseif not page.boxState then
 					Theme.boxPage(page)
 				end
+				Theme.slice()
 			end
 		end
 	end
 	for row, relayout in pairs(Theme.columnLayouts or {}) do
 		if row.Parent then relayout() end
+		Theme.slice()
 	end
 	UIDirty = true
 end
@@ -31567,26 +31606,46 @@ end
 xpcall(buildUI, function() end)
 
 function Theme.fitText(l)
-	if not (l:IsA("TextLabel") or l:IsA("TextButton")) or l.TextScaled then return end
+	if not (l:IsA("TextLabel") or l:IsA("TextButton")) or l.TextScaled or l.TextWrapped then return end
 	if l.AutomaticSize ~= Enum.AutomaticSize.None or l:FindFirstChildOfClass("UITextSizeConstraint") then return end
 	local size = l.Size
 	if size.Y.Scale == 0 and size.Y.Offset <= 0 then return end
 	local family = ""
 	pcall(function() family = l.FontFace.Family end)
 	if family:find("BuilderIcons", 1, true) then return end
-	local c = Instance.new("UITextSizeConstraint")
-	c.Name = "LogicFit"
-	c.MaxTextSize = math.max(1, math.floor(l.TextSize + 0.5))
-	c.MinTextSize = math.min(8, c.MaxTextSize)
-	c.Parent = l
-	l.TextScaled = true
-	l:GetPropertyChangedSignal("TextSize"):Connect(function()
+	local conns
+	local function check()
+		if l.TextScaled then return end
+		local width = l.AbsoluteSize.X
+		if width <= 1 or l.Text == "" then return end
+		local pad = l:FindFirstChildOfClass("UIPadding")
+		local scale = math.max(WindowScale.Scale, 0.01)
+		local avail = width / scale - (pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0)
+		if Theme.textSize(l).X <= avail + 1 then return end
+		local c = Instance.new("UITextSizeConstraint")
+		c.Name = "LogicFit"
 		c.MaxTextSize = math.max(1, math.floor(l.TextSize + 0.5))
 		c.MinTextSize = math.min(8, c.MaxTextSize)
-	end)
+		c.Parent = l
+		l.TextScaled = true
+		for _, conn in ipairs(conns) do conn:Disconnect() end
+		l:GetPropertyChangedSignal("TextSize"):Connect(function()
+			if l.TextScaled then return end
+			c.MaxTextSize = math.max(1, math.floor(l.TextSize + 0.5))
+			c.MinTextSize = math.min(8, c.MaxTextSize)
+		end)
+	end
+	conns = {
+		l:GetPropertyChangedSignal("AbsoluteSize"):Connect(check),
+		l:GetPropertyChangedSignal("Text"):Connect(check),
+	}
+	check()
 end
 
-for _, d in ipairs(Screen:GetDescendants()) do pcall(Theme.fitText, d) end
+for i, d in ipairs(Screen:GetDescendants()) do
+	if d:IsA("TextLabel") or d:IsA("TextButton") then pcall(Theme.fitText, d) end
+	if i % 40 == 0 then Theme.slice() end
+end
 Screen.DescendantAdded:Connect(function(d)
 	if d:IsA("TextLabel") or d:IsA("TextButton") then task.defer(function() if d.Parent then pcall(Theme.fitText, d) end end) end
 end)
