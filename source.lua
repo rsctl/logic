@@ -603,6 +603,7 @@ local Config = {
 	UIAnimMenu = true,
 	UILayout = "Frames",
 	UITheme = "LogisticOne",
+	UINotices = true,
 	UIAnimNotify = true,
 }
 local Defaults = table.clone(Config)
@@ -2315,7 +2316,7 @@ do
 end
 
 Theme.globalKeys = {
-	CPUMode = true, UILayout = true, UITheme = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
+	CPUMode = true, UILayout = true, UITheme = true, UINotices = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
 	UIAnimWindow = true, UIAnimMinimize = true, UIAnimMenu = true, UIAnimNotify = true,
 }
 Theme.unsavedKeys = {
@@ -3146,6 +3147,7 @@ end
 
 function Theme.notify(title, message, opts)
 	opts = opts or {}
+	if Config.UINotices == false and not opts.force then return end
 	if Theme.boot.hold then
 		table.insert(Theme.boot.queue, { title, message, opts })
 		return
@@ -11580,9 +11582,16 @@ local function aim3DStep(dt)
 	if worldFallback then
 
 		projectedX, projectedY, onScreen, behindCamera = A3DGroup.screenPoint(camera, worldPosition)
+		Flick3DState.baseX, Flick3DState.baseY = A3DGroup.screenPoint(camera, Flick3DState.predBase)
 	else
 		local projected, visible = worldToViewport(camera, worldPosition)
 		projectedX, projectedY, onScreen, behindCamera = projected.X, projected.Y, visible, projected.Z <= 0
+		local baseProjected, baseVisible = worldToViewport(camera, Flick3DState.predBase)
+		Flick3DState.baseX, Flick3DState.baseY = baseProjected.X, baseProjected.Y
+		if baseProjected.Z > 0 and baseVisible and not onScreen then onScreen = true end
+		if behindCamera and baseProjected.Z > 0 then
+			projectedX, projectedY, behindCamera = baseProjected.X, baseProjected.Y, false
+		end
 		if behindCamera or (not onScreen and Config.A3DStopOffscreen) then
 			setA3DMarker(false)
 			return trackingActive
@@ -11605,14 +11614,15 @@ local function aim3DStep(dt)
 
 	if Config.A3DOnlyInFOV and not Config.A3DGlobalMode then
 		local originX, originY = getA3DFOVOrigin(cx, cy)
-		local fovX, fovY = aimX - originX, aimY - originY
+		local fovX = (Flick3DState.baseX or projectedX) + Config.A3DOffsetX - originX
+		local fovY = (Flick3DState.baseY or projectedY) + Config.A3DOffsetY - originY
 		if not A3DGroup.inFOV(fovX, fovY) then
 			return trackingActive
 		end
 	end
 
-	if not worldFallback and Config.A3DOnlyInFOV and Config.A3DGlobalMode
-		and Config.A3DMaxCursorDistance > 0 and cursorDistance > Config.A3DMaxCursorDistance then
+	if not worldFallback and Config.A3DOnlyInFOV and Config.A3DGlobalMode and Config.A3DMaxCursorDistance > 0
+		and math.sqrt(((Flick3DState.baseX or projectedX) + Config.A3DOffsetX - cx) ^ 2 + ((Flick3DState.baseY or projectedY) + Config.A3DOffsetY - cy) ^ 2) > Config.A3DMaxCursorDistance then
 		return trackingActive
 	end
 	if onScreen and not behindCamera then
@@ -13137,6 +13147,7 @@ Theme.help = {
 	UIAnimWindow = "Animate the main window when you open or close it.",
 	UIAnimMinimize = "Smoothly collapse the window to its title bar and expand it again.",
 	UILayout = "Frames groups settings side by side. List stacks them in a single scrolling column.",
+	UINotices = "Show the pop-up messages in the corner, like Config loaded, saves, warnings and tips. Turn it off to keep the screen clean; it is saved for every game.",
 	UITheme = "Colors of the whole menu, the loader and the default FOV color. It is saved for every game. Colors made from mixes of the theme finish updating the next time you run the script.",
 	UIAnimMenu = "Animate menus, help popups, dialogs and the color picker as they open.",
 	UIAnimNotify = "Slide notifications into view and animate their progress indicator.",
@@ -29729,6 +29740,10 @@ do
 			task.delay(Theme.animOn() and 0.5 or 0, refreshAll)
 		end
 	end)
+	createToggle(look, "Notifications", "UINotices", {
+		onChange = Theme.prefsSave,
+		desc = "Show the pop-up messages in the corner, like Config loaded, saves, warnings and tips. Turn it off to keep the screen clean; it is saved for every game.",
+	})
 	local help = Theme.groupBox(root, right, "Quick Help")
 	Theme.explain(help, "Right-click an option's name to see what it does and to reset it. Right-click a tab or category to reset all of it. Right-click the config list to create, load or edit configs. A dot next to a tab means you changed something in it.")
 end
