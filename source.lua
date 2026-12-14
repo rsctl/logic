@@ -9470,6 +9470,22 @@ function A3DGroup.currentPing(now)
 	return G.pingValue
 end
 
+function A3DGroup.rtt(now)
+	local G = A3DGroup
+	local ping = G.currentPing(now)
+	if not G.rttNext or now >= G.rttNext then
+		G.rttNext = now + 0.25
+		local ok, value = pcall(function()
+			return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+		end)
+		local raw = ping * 2
+		if ok and type(value) == "number" and value > 0 and value < 5000 then raw = value / 1000 end
+		raw = math.min(raw, 2)
+		G.rttValue = G.rttValue and (G.rttValue + (raw - G.rttValue) * 0.5) or raw
+	end
+	return G.rttValue or ping * 2
+end
+
 function A3DGroup.serverDelay(now)
 	local G = A3DGroup
 	if G.serverNext and now < G.serverNext then return G.serverValue or 0 end
@@ -9888,7 +9904,6 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local state = humanoid and humanoid:GetState()
 	local airborne = state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall
 	local planar = math.sqrt(velocity.X * velocity.X + velocity.Z * velocity.Z)
-	local ping = G.currentPing(now)
 	local frame = Flick3DState.frameDt or 1 / 60
 	st.frame += (frame - st.frame) * (1 - math.exp(-math.max(dt, 0) * 12))
 	local flat = Vector3.new(velocity.X, 0, velocity.Z)
@@ -9899,14 +9914,13 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	end
 	st.vel, st.src = flat, src
 	local scale = 1
-	local server = 0
-	server = G.serverDelay(now) + math.min(st.interval or st.frame, 0.2) * 0.5
+	local rtt = G.rtt(now)
+	local server = math.clamp(st.interval or st.frame, 1 / 60, 0.2)
 	local W = G.weapon()
 	local travel = 0
 	local speed = W.kind == "Projectile" and W.speed or 0
 	if speed > 0 then travel = math.min(distance / speed, 1.5) end
-	local own = ping * 0.5
-	local horizon = math.clamp((base or 0) + own + server + 0.04 + st.frame * 0.5 + travel, 0, 0.3 + travel + math.clamp(ping - 0.1, 0, 0.5)) * scale
+	local horizon = math.clamp((base or 0) + rtt + server + st.frame * 0.5 + travel, 0, 1.2 + travel) * scale
 	local confidence = math.clamp(quality / (1 + G.pingJitter * 5), 0, 1)
 	local goal = Vector3.zero
 	local t = 0
@@ -9914,7 +9928,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		local cap = math.clamp(distance * 0.18, 0.5, 8) + planar * travel
 		t = math.min(horizon * (0.5 + 0.5 * confidence), cap / math.max(planar, 0.01))
 		if W.learned and W.weight > 0 then
-			t = math.min(t + (W.learned + travel - t) * W.weight, cap / math.max(planar, 0.01))
+			t = math.min(t + (math.max(0, W.learned + rtt) + travel - t) * W.weight, cap / math.max(planar, 0.01))
 		end
 		t *= 0.35 + 0.65 * warm
 		local y = 0
@@ -9958,7 +9972,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	end
 	info.stale = stale
 	info.lead, info.speed, info.distance, info.time = t, planar, distance, now
-	info.confidence, info.server, info.travel = confidence, server, travel
+	info.confidence, info.server, info.travel, info.rtt = confidence, server, travel, rtt
 	info.accel = st.acc and st.acc.Magnitude or 0
 	info.weapon = W
 	return offset
@@ -9996,7 +10010,7 @@ function A3DGroup.weaponLearnT(W, model)
 		W.learned, W.weight = nil, 0
 		return
 	end
-	local mb = math.clamp(math.floor((model or 0) / 0.05) + 1, 1, 28)
+	local mb = math.clamp(math.floor(((model or 0) + 0.3) / 0.05) + 1, 1, 28)
 	local best, bestScore = mb, -1
 	for b = 1, 28 do
 		local h = (W.hits[b] or 0) + 0.5 * ((W.hits[b - 1] or 0) + (W.hits[b + 1] or 0))
@@ -10004,7 +10018,7 @@ function A3DGroup.weaponLearnT(W, model)
 		local score = (1 + h) / (2 + h + m) - math.abs(b - mb) * 0.004
 		if score > bestScore then best, bestScore = b, score end
 	end
-	W.learned = (best - 0.5) * 0.05
+	W.learned = (best - 0.5) * 0.05 - 0.3
 	W.weight = math.clamp(0.3 + total * 0.03, 0, 0.9)
 end
 
@@ -10120,7 +10134,7 @@ function A3DGroup.weaponResolve(s)
 	local radius = math.clamp(s.part.Size.Magnitude * 0.5, 1, 3.5)
 	if not bestD or bestD > radius or best >= s.win - 0.02 then return end
 	local travel = (W.kind == "Projectile" and W.speed > 0) and math.min(s.distance / W.speed, 1.5) or 0
-	local b = math.clamp(math.floor((best - travel) / 0.05) + 1, 1, 28)
+	local b = math.clamp(math.floor((best - travel - (s.rtt or 0) + 0.3) / 0.05) + 1, 1, 28)
 	for k = 1, 28 do
 		if W.hits[k] then W.hits[k] *= 0.97 end
 		if W.miss[k] then W.miss[k] *= 0.97 end
@@ -10130,7 +10144,7 @@ function A3DGroup.weaponResolve(s)
 	else
 		W.miss[b] = (W.miss[b] or 0) + 1
 	end
-	A3DGroup.weaponLearnT(W, s.lead)
+	A3DGroup.weaponLearnT(W, s.lead - travel - (s.rtt or 0))
 end
 
 function A3DGroup.weaponSeen(inst)
@@ -10234,7 +10248,8 @@ function A3DGroup.weaponClick()
 		moving = vel and Vector3.new(vel.X, 0, vel.Z).Magnitude >= 2 or false,
 		lead = (G.ppInfo.time and now - G.ppInfo.time < 0.25) and G.ppInfo.lead or 0,
 		distance = part and (part.Position - camera.CFrame.Position).Magnitude or 0,
-		win = 0.7 + math.min(G.pingValue or 0, 0.7),
+		win = 0.7 + math.min(G.rttValue or (G.pingValue or 0) * 2, 0.9),
+		rtt = G.rttValue or (G.pingValue or 0) * 2,
 	}
 	if s.hum and G.wlHp[s.hum] == nil then G.wlHp[s.hum] = s.hum.Health end
 	if #G.wlShots >= 24 then table.remove(G.wlShots, 1) end
@@ -28525,14 +28540,14 @@ do
 					info.Text = string.format("Ping %d ms  |  Waiting for a 3D target", math.floor(ping * 1000 + 0.5))
 					return
 				end
-				local text = string.format("Ping %d ms  |  Server %d ms  |  Lead %d ms  |  %.0f st/s  |  %.0f st", math.floor(ping * 1000 + 0.5), math.floor((d.server or 0) * 1000 + 0.5), math.floor(d.lead * 1000 + 0.5), d.speed, d.distance)
+				local text = string.format("Round trip %d ms  |  Update %d ms  |  Lead %d ms  |  %.0f st/s  |  %.0f st", math.floor((d.rtt or ping * 2) * 1000 + 0.5), math.floor((d.server or 0) * 1000 + 0.5), math.floor(d.lead * 1000 + 0.5), d.speed, d.distance)
 				if (d.travel or 0) > 0 then text = text .. string.format("  |  Travel %d ms", math.floor(d.travel * 1000 + 0.5)) end
 				if (d.accel or 0) > 0.5 then text = text .. string.format("  |  Accel %.0f st/s2", d.accel) end
 				local W = d.weapon
 				if W then
 					text = text .. string.format("  |  %s: %s, %d shots", W.key, W.kind, W.shots)
 					if W.kind == "Projectile" and W.speed > 0 then text = text .. string.format("  |  Bullet %.0f st/s", W.speed) end
-					if W.learned and W.weight > 0 then text = text .. string.format("  |  Learned lead %d ms (%d%%)", math.floor(W.learned * 1000 + 0.5), math.floor(W.weight * 100 + 0.5)) end
+					if W.learned and W.weight > 0 then text = text .. string.format("  |  Learned lead %d ms (%d%%)", math.floor(math.max(0, W.learned + (d.rtt or 0)) * 1000 + 0.5), math.floor(W.weight * 100 + 0.5)) end
 				end
 				-- Break between metrics instead of separating numbers from units.
 				local width = info.AbsoluteSize.X / math.max(WindowScale.Scale, 0.01) - 8
