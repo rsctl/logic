@@ -660,12 +660,6 @@ local Config = {
 	AvatarEmotes = true,
 	AvatarAnimations = true,
 	AvatarKeepProportions = true,
-	AvatarColorHead = Color3.fromRGB(163, 162, 165),
-	AvatarColorTorso = Color3.fromRGB(163, 162, 165),
-	AvatarColorLeftArm = Color3.fromRGB(163, 162, 165),
-	AvatarColorRightArm = Color3.fromRGB(163, 162, 165),
-	AvatarColorLeftLeg = Color3.fromRGB(163, 162, 165),
-	AvatarColorRightLeg = Color3.fromRGB(163, 162, 165),
 	PlayerAliasKeepProportions = true,
 	PlayerAliasFakeName = "",
 	AvatarKorbloxSide = "Right",
@@ -2689,8 +2683,6 @@ Theme.globalKeys = {
 Theme.unsavedKeys = {
 	A3DMaster = true, A3DEnabled = true,
 	AvatarViewRig = true, WWaypointSelected = true,
-	AvatarColorHead = true, AvatarColorTorso = true, AvatarColorLeftArm = true,
-	AvatarColorRightArm = true, AvatarColorLeftLeg = true, AvatarColorRightLeg = true,
 }
 function Theme.skipProfileKey(key, gameConfig)
 	if key == "A3DMaster" and gameConfig then return false end
@@ -22407,46 +22399,6 @@ function WorldState.avatarFromCharacter(char)
 	return look, desc
 end
 
-WorldState.avatarColorFields = {
-	{ "Head", "HeadColor3", "Head" }, { "Torso", "TorsoColor3", "UpperTorso", "Torso" },
-	{ "LeftArm", "LeftArmColor3", "LeftUpperArm", "Left Arm" }, { "RightArm", "RightArmColor3", "RightUpperArm", "Right Arm" },
-	{ "LeftLeg", "LeftLegColor3", "LeftUpperLeg", "Left Leg" }, { "RightLeg", "RightLegColor3", "RightUpperLeg", "Right Leg" },
-}
-
-function WorldState.avatarColorSync()
-	local A = WorldState.avatar
-	local look = A.look or A.own
-	if not look then return end
-	local colors = look:FindFirstChildOfClass("BodyColors")
-	if look ~= A.colorLook then
-		A.colorLook = look
-		if not colors then
-			colors = Instance.new("BodyColors")
-			for _, f in ipairs(WorldState.avatarColorFields) do
-				local part = look:FindFirstChild(f[3]) or (f[4] and look:FindFirstChild(f[4]))
-				if part and part:IsA("BasePart") then colors[f[2]] = part.Color end
-			end
-			colors.Parent = look
-		end
-		for _, f in ipairs(WorldState.avatarColorFields) do Config["AvatarColor" .. f[1]] = colors[f[2]] end
-		task.defer(refreshAll)
-		return
-	end
-	if not colors then return end
-	local changed = false
-	for _, f in ipairs(WorldState.avatarColorFields) do
-		local want = Config["AvatarColor" .. f[1]]
-		if typeof(want) == "Color3" and colors[f[2]] ~= want then
-			colors[f[2]] = want
-			changed = true
-		end
-	end
-	if not changed then return end
-	WorldState.avatarView()
-	if A.worn and A.look == look then WorldState.avatarWear(LocalPlayer.Character, look) end
-	WorldState.avatarStatus("Body colors updated.")
-end
-
 function WorldState.avatarCurrent()
 	local A = WorldState.avatar
 	local char = LocalPlayer.Character
@@ -23312,7 +23264,6 @@ function WorldState.avatarView()
 	V.empty.Visible = false
 	WorldState.avatarCamera()
 	WorldState.avatarPreviewAnimate(model, look)
-	if A.colorLook ~= look then pcall(WorldState.avatarColorSync) end
 	local sel = A.selected
 	WorldState.avatarSelect(sel and sel:IsDescendantOf(look) and sel or nil)
 end
@@ -23477,8 +23428,6 @@ function WorldState.avatarPanel(page)
 	Theme.label(hint, 12, Theme.Sub)
 	hint.Visible = false
 	hint.Parent = vp
-	vp:SetAttribute("DescText", "Click a part of the avatar to select it, click again for what is under it.")
-	Theme.descRows[vp] = true
 	A.viewer = { vp = vp, world = world, cam = cam, marks = {}, empty = empty, panel = panel, rig = rig }
 	local V = A.viewer
 	vp:GetPropertyChangedSignal("AbsoluteSize"):Connect(WorldState.avatarCamera)
@@ -29726,12 +29675,6 @@ do
 	createToggle(p, "Keep My Proportions", "AvatarKeepProportions", { onChange = WorldState.avatarRefreshOptions })
 	A.lastFit, A.lastAnimations = Config.AvatarKeepProportions ~= false, Config.AvatarAnimations ~= false
 	register(WorldState.avatarRefreshOptions)
-
-	createSection(p, "Body Colors")
-	for _, f in ipairs(WorldState.avatarColorFields) do
-		Visuals2D.createColorButton(p, ({ Head = "Head", Torso = "Torso", LeftArm = "Left Arm", RightArm = "Right Arm", LeftLeg = "Left Leg", RightLeg = "Right Leg" })[f[1]], "AvatarColor" .. f[1])
-	end
-	register(function() pcall(WorldState.avatarColorSync) end, p)
 
 	createSection(p, "Saved Avatars")
 	WorldState.savedPanel(p)
