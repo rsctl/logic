@@ -14725,11 +14725,18 @@ local function createSlider(page, text, key, min, max, step, opts)
 	field.Parent = holder
 	Instance.new("UICorner", field).CornerRadius = Theme.Corner
 	local fieldStroke = Theme.border(field, Theme.Border)
-	Theme.fitRow(holder, label, 0, nil, function(_, h)
+	Theme.fitRow(holder, label, 0, nil, function(_, h, _, width)
 		label.Size = UDim2.new(1, 0, 0, h)
 		track.Position = UDim2.fromOffset(0, h + 3)
-		field.Position = UDim2.new(1, 0, 0, h + 2)
-		Theme.fitSize(holder, h + 20)
+		if width - 54 < 70 then
+			track.Size = UDim2.new(1, 0, 0, 14)
+			field.Position = UDim2.new(1, 0, 0, h + 21)
+			Theme.fitSize(holder, h + 39)
+		else
+			track.Size = UDim2.new(1, -54, 0, 14)
+			field.Position = UDim2.new(1, 0, 0, h + 2)
+			Theme.fitSize(holder, h + 20)
+		end
 	end)
 	local fieldAccent = Instance.new("Frame")
 	fieldAccent.Name = "Accent"
@@ -15555,6 +15562,13 @@ function Theme.actionRow(page, text, action, fn, opts)
 		local y = inline and 0 or h + 2
 		label.Size = UDim2.new(1, inline and -(cw + 8) or 0, 0, inline and 18 or h)
 		btn.Position = UDim2.new(1, 0, 0, y)
+		if box and not inline and width - 64 < 80 then
+			box.Position = UDim2.new(1, 0, 0, y)
+			box.Size = UDim2.new(1, 0, 0, 18)
+			btn.Position = UDim2.new(1, 0, 0, y + 22)
+			Theme.fitSize(holder, y + 40)
+			return
+		end
 		if box then
 			box.Position = UDim2.new(1, -64, 0, y)
 			box.Size = UDim2.fromOffset(math.max(1, (inline and cw or width) - 64), 18)
@@ -15586,7 +15600,7 @@ function Theme.guide(item, head, tail)
 	item:SetAttribute("Depth", depth)
 	local size = item.Size
 	item.Size = UDim2.new(size.X.Scale, size.X.Offset - 18, size.Y.Scale, size.Y.Offset)
-	local x = -14 - 18 * (depth - 1)
+	local x = -12 - 18 * (depth - 1)
 	local g = Instance.new("Frame")
 	g.Name = "Guide"
 	g.BackgroundColor3 = Theme.Border
@@ -15603,8 +15617,8 @@ function Theme.guide(item, head, tail)
 		local tick = Instance.new("Frame")
 		tick.Name = "GuideTick"
 		tick.AnchorPoint = Vector2.new(0, 0.5)
-		tick.Position = UDim2.new(0, -14, 0.5, 0)
-		tick.Size = UDim2.fromOffset(7, 1)
+		tick.Position = UDim2.new(0, -12, 0, 8)
+		tick.Size = UDim2.fromOffset(5, 1)
 		tick.BackgroundColor3 = Theme.Border
 		tick.BorderSizePixel = 0
 		tick.Active = false
