@@ -22442,51 +22442,54 @@ end
 
 WorldState.avatarMirrorKinds = { Accessory = true, Hat = true, Shirt = true, Pants = true, ShirtGraphic = true, BodyColors = true, CharacterMesh = true }
 
+function WorldState.avatarLookKey(char)
+	local parts = {}
+	local function mesh(inst)
+		if inst:IsA("MeshPart") then return tostring(inst.MeshId) .. "|" .. tostring(inst.TextureID) end
+		local m = inst:FindFirstChildWhichIsA("SpecialMesh")
+		return m and (tostring(m.MeshId) .. "|" .. tostring(m.TextureId)) or ""
+	end
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Accoutrement") then
+			local handle = item:FindFirstChild("Handle")
+			parts[#parts + 1] = "A" .. item.Name .. (handle and mesh(handle) or "")
+		elseif item:IsA("Shirt") then
+			parts[#parts + 1] = "S" .. tostring(item.ShirtTemplate)
+		elseif item:IsA("Pants") then
+			parts[#parts + 1] = "P" .. tostring(item.PantsTemplate)
+		elseif item:IsA("ShirtGraphic") then
+			parts[#parts + 1] = "G" .. tostring(item.Graphic)
+		elseif item:IsA("CharacterMesh") then
+			parts[#parts + 1] = "C" .. tostring(item.MeshId)
+		elseif item:IsA("BodyColors") then
+			parts[#parts + 1] = "B" .. tostring(item.HeadColor3) .. tostring(item.TorsoColor3) .. tostring(item.LeftArmColor3)
+				.. tostring(item.RightArmColor3) .. tostring(item.LeftLegColor3) .. tostring(item.RightLegColor3)
+		elseif item:IsA("BasePart") and WorldState.avatarLimbs[item.Name] then
+			parts[#parts + 1] = "L" .. item.Name .. mesh(item) .. string.format("%.2f,%.2f,%.2f", item.Size.X, item.Size.Y, item.Size.Z)
+		end
+	end
+	local face = char:FindFirstChild("Head") and char.Head:FindFirstChildOfClass("Decal")
+	if face then parts[#parts + 1] = "F" .. tostring(face.Texture) end
+	table.sort(parts)
+	return table.concat(parts, ";")
+end
+
 function WorldState.avatarMirrorChar()
 	local A = WorldState.avatar
 	local char = LocalPlayer.Character
 	if A.closed or not char or not char.Parent then return end
-	local mine = not A.look or A.look:GetAttribute("Source") == "Character"
-	if A.worn and A.look and not mine then
-		local look = A.look
-		if A.mirrorFor ~= look then
-			A.mirrorFor, A.mirrorBase, A.mirrorAdded = look, {}, {}
-			for _, item in ipairs(char:GetChildren()) do A.mirrorBase[item] = true end
-			return
-		end
-		local changed = false
-		for item, copy in pairs(A.mirrorAdded) do
-			if item.Parent ~= char then
-				if copy.Parent then copy:Destroy() end
-				A.mirrorAdded[item] = nil
-				changed = true
-			end
-		end
-		for _, item in ipairs(char:GetChildren()) do
-			if not A.mirrorBase[item] and not A.mirrorAdded[item] and WorldState.avatarMirrorKinds[item.ClassName] then
-				local copy = WorldState.avatarKeep(item)
-				if copy then
-					for _, j in ipairs(copy:GetDescendants()) do
-						if j:IsA("JointInstance") or j:IsA("WeldConstraint") then j:Destroy() end
-					end
-					if not copy:IsA("Accoutrement") then
-						local old = look:FindFirstChildOfClass(copy.ClassName)
-						if old then old:Destroy() end
-					end
-					copy.Parent = look
-					if copy:IsA("Accoutrement") then pcall(WorldState.avatarAttach, look, copy) end
-					A.mirrorAdded[item] = copy
-					changed = true
-				end
-			end
-		end
-		if not changed then return end
-		WorldState.avatarWear(char, look)
-		WorldState.avatarView()
-		WorldState.avatarExplorer()
+	local key = WorldState.avatarLookKey(char)
+	if A.mirrorKey == nil or A.mirrorChar ~= char then
+		A.mirrorKey, A.mirrorChar = key, char
 		return
 	end
-	if A.worn or not mine then return end
+	if key == A.mirrorKey then return end
+	A.mirrorKey = key
+	if A.worn then
+		A.worn = false
+		WorldState.avatarRestore(char)
+		pcall(WorldState.avatarRecord)
+	end
 	local look, desc = WorldState.avatarFromCharacter(char)
 	if not look then return end
 	A.look, A.desc, A.r6, A.selected = look, desc, nil, nil
@@ -22495,6 +22498,7 @@ function WorldState.avatarMirrorChar()
 		A.descOf = A.descOf or setmetatable({}, { __mode = "k" })
 		A.descOf[look] = desc
 	end
+	WorldState.avatarStatus("Your avatar was changed in the game. The Avatar View now shows it; edit it here and press Load to wear your edits.")
 	WorldState.avatarView()
 	WorldState.avatarExplorer()
 end
@@ -22506,13 +22510,14 @@ function WorldState.avatarMirrorWatch()
 	local function queue()
 		local token = (A.mirrorToken or 0) + 1
 		A.mirrorToken = token
-		task.delay(0.6, function()
+		task.delay(0.8, function()
 			if A.mirrorToken == token then pcall(WorldState.avatarMirrorChar) end
 		end)
 	end
 	local function hook(char)
 		for _, c in ipairs(A.mirrorConns or {}) do c:Disconnect() end
 		A.mirrorConns = {}
+		A.mirrorKey, A.mirrorChar = nil, nil
 		if not char then return end
 		local function watchItem(item)
 			if item:IsA("BodyColors") or item:IsA("Clothing") or item:IsA("ShirtGraphic") then
@@ -22521,20 +22526,19 @@ function WorldState.avatarMirrorWatch()
 		end
 		for _, item in ipairs(char:GetChildren()) do watchItem(item) end
 		table.insert(A.mirrorConns, char.ChildAdded:Connect(function(item)
-			if WorldState.avatarMirrorKinds[item.ClassName] then
+			if WorldState.avatarMirrorKinds[item.ClassName] or (item:IsA("BasePart") and WorldState.avatarLimbs[item.Name]) then
 				watchItem(item)
 				queue()
 			end
 		end))
 		table.insert(A.mirrorConns, char.ChildRemoved:Connect(function(item)
-			if WorldState.avatarMirrorKinds[item.ClassName] then queue() end
+			if WorldState.avatarMirrorKinds[item.ClassName] or (item:IsA("BasePart") and WorldState.avatarLimbs[item.Name]) then queue() end
 		end))
-		A.mirrorFor = nil
 		queue()
 	end
 	hook(LocalPlayer.Character)
 	bind(LocalPlayer.CharacterAdded, function(char)
-		task.wait(1)
+		task.wait(2)
 		if LocalPlayer.Character == char then hook(char) end
 	end)
 end
@@ -23291,6 +23295,17 @@ function WorldState.avatarView()
 		A.ownLoading = true
 		V.empty.Text = "Loading your avatar..."
 		task.spawn(function()
+			local fromChar, charDesc = WorldState.avatarFromCharacter(LocalPlayer.Character)
+			if fromChar then
+				A.ownLoading = false
+				if not A.look then
+					A.own, A.ownDesc, A.ownR6 = fromChar, charDesc, nil
+					A.open[fromChar] = true
+					WorldState.avatarView()
+					WorldState.avatarExplorer()
+				end
+				return
+			end
 			local result
 			task.spawn(function()
 				local ok, look, desc = pcall(WorldState.avatarFetch, LocalPlayer.UserId, LocalPlayer.Name)
@@ -23300,7 +23315,6 @@ function WorldState.avatarView()
 			while not result and clock() - started < 10 do task.wait(0.1) end
 			if not result then result = {} end
 			local own, desc = result[1], result[2]
-			if not own then own, desc = WorldState.avatarFromCharacter(LocalPlayer.Character) end
 			A.ownLoading = false
 			if own and not A.look then
 				A.own, A.ownDesc, A.ownR6 = own, desc, nil
@@ -28567,14 +28581,14 @@ function WorldState.savedThumb(r, entry)
 		cam.FieldOfView = 30
 		cam.Parent = vp
 		vp.CurrentCamera = cam
-		r.body, r.bodyCam = vp, cam
+		local world = Instance.new("WorldModel")
+		world.Parent = vp
+		r.body, r.bodyCam, r.bodyWorld = vp, cam, world
 	end
 	local key = tostring(entry.id or entry.name)
 	if r.bodyKey == key then return end
 	r.bodyKey = key
-	for _, d in ipairs(r.body:GetChildren()) do
-		if d:IsA("Model") then d:Destroy() end
-	end
+	for _, d in ipairs(r.bodyWorld:GetChildren()) do d:Destroy() end
 	local fallback = entry.userId and ("rbxthumb://type=Avatar&id=" .. tostring(entry.userId) .. "&w=150&h=150") or ""
 	local function show(model)
 		if r.bodyKey ~= key then return end
@@ -28588,6 +28602,11 @@ function WorldState.savedThumb(r, entry)
 			return
 		end
 		r.icon.Image = ""
+		copy.Parent = r.bodyWorld
+		local hum = copy:FindFirstChildOfClass("Humanoid")
+		if hum then pcall(function() hum:BuildRigFromAttachments() end) end
+		pcall(WorldState.avatarSolve, copy)
+		pcall(WorldState.avatarPlaceAccessories, copy)
 		local root = copy:FindFirstChild("HumanoidRootPart")
 		local basis = root and (root.CFrame - root.CFrame.Position) or CFrame.new()
 		local lo, hi
@@ -28618,7 +28637,6 @@ function WorldState.savedThumb(r, entry)
 		local dist = math.max((extent.Y * 0.5) / tanV, (extent.X * 0.5) / (tanV * aspect)) * 1.03 + extent.Z * 0.5
 		local front = basis.LookVector
 		r.bodyCam.CFrame = CFrame.lookAt(center + front * dist, center)
-		copy.Parent = r.body
 	end
 	local cached = S.thumbs[key]
 	if cached ~= nil then
