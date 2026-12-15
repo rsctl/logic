@@ -15684,7 +15684,18 @@ function Theme.keyConflict(key, value)
 		local selectPair = (key == "HitboxKey" and other == "A3DKey") or (key == "A3DKey" and other == "HitboxKey")
 		if otherSide ~= side and not selectPair and Config[other] == value then return Theme.keyNames[other] end
 	end
+	if Config.A3DTargetSource ~= "Memory" then
+		if key == "A3DTrackKey" and value == Config.A3DKey then return Theme.keyNames.A3DKey end
+		if key == "A3DKey" and value == Config.A3DTrackKey then return Theme.keyNames.A3DTrackKey end
+	end
 	return nil
+end
+
+function Theme.keyClash()
+	if Config.A3DTargetSource ~= "Memory" and Config.A3DTrackKey == Config.A3DKey and Config.A3DTrackKey ~= Enum.KeyCode.Unknown then
+		Config.A3DTrackKey = Enum.KeyCode.Unknown
+		A3DTrackHeld = false
+	end
 end
 
 function Theme.keyRefuse(state, render, who)
@@ -30031,7 +30042,8 @@ do
 	createSection(p, "Targeting")
 	createCycle(p, "Target Source", "A3DTargetSource", { "Memory", "Select With Cursor" }, {
 		lock = a3dLocked,
-		desc = "Memory: follows other players automatically. Select With Cursor: point at a bot or NPC and press the select key to train on it and every target like it.",
+		onChange = function() Theme.keyClash() end,
+		desc = "Memory: follows other players automatically. Select With Cursor: point at a bot or NPC and press the select key to train on it and every target like it. In this mode the Aim Assist key and the Select key can't be the same.",
 	})
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Memory" end, function()
 		Theme.multiCycle(p, "Body Parts", "A3DMemoryPart", { "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg", "Closest Part" }, {
@@ -31647,6 +31659,7 @@ do
 		Flick3DState.cancelGunPick()
 		releaseTarget3D(); H2D.clearAll(); Flick3DState.resetTrigger(); KeyHeld = false
 		local count = 0; for k, v in pairs(pending) do Config[k] = v; count += 1 end
+		Theme.keyClash()
 		if Config.A3DMaster then
 			A3DAutoAcquireSuppressed = false; start3DSeed()
 			A3DTrackActive = Config.A3DEnabled and Config.A3DMode == "Toggle"
