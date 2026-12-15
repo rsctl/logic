@@ -12738,8 +12738,15 @@ do
 		b.Size = UDim2.fromOffset(w, 15)
 		b.Text = text
 		b.ZIndex = 41
+		b.BorderSizePixel = 0
+		b.AutoButtonColor = false
+		b.Selectable = false
+		b.BackgroundColor3 = Theme.Elem
 		b.Parent = panel
-		Theme.roundButton(b)
+		Instance.new("UICorner", b).CornerRadius = Theme.Round
+		local edge = Theme.border(b, Theme.Border)
+		b.MouseEnter:Connect(function() edge.Color = Theme.Hover end)
+		b.MouseLeave:Connect(function() edge.Color = Theme.Border end)
 		Theme.label(b, 12, Theme.Text)
 		return b
 	end
