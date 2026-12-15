@@ -16061,6 +16061,17 @@ local function createTextBox(page, text, key, opts)
 	box.BorderSizePixel = 0
 	Theme.label(box, 15)
 	box.ClearTextOnFocus = false
+	if opts and opts.scaled then
+		box.TextScaled = true
+		local limit = Instance.new("UITextSizeConstraint")
+		limit.MaxTextSize = 15 + Theme.FontDelta
+		limit.MinTextSize = 8
+		limit.Parent = box
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 4), UDim.new(0, 4)
+		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 1), UDim.new(0, 1)
+		pad.Parent = box
+	end
 	box.Parent = holder
 	Instance.new("UICorner", box).CornerRadius = Theme.Corner
 	Theme.border(box, Theme.Border)
@@ -28484,6 +28495,88 @@ function WorldState.savedRow(i)
 	return r
 end
 
+function WorldState.savedThumb(r, entry)
+	local S = WorldState.savedAvatars
+	S.thumbs = S.thumbs or {}
+	if not r.full then
+		r.full = true
+		r.ring.Size = UDim2.fromOffset(28, 36)
+		r.ring.Position = UDim2.new(0, 10, 0.5, 0)
+		for _, c in ipairs({ r.ring:FindFirstChildOfClass("UICorner"), r.icon:FindFirstChildOfClass("UICorner") }) do
+			c.CornerRadius = Theme.Round
+		end
+		local vp = Instance.new("ViewportFrame")
+		vp.Name = "Body"
+		vp.Size = UDim2.fromScale(1, 1)
+		vp.BackgroundTransparency = 1
+		vp.Ambient = Color3.fromRGB(160, 160, 166)
+		vp.LightColor = Color3.fromRGB(235, 235, 240)
+		vp.LightDirection = Vector3.new(0.35, -1, -0.65)
+		vp.Parent = r.ring
+		local cam = Instance.new("Camera")
+		cam.FieldOfView = 30
+		cam.Parent = vp
+		vp.CurrentCamera = cam
+		r.body, r.bodyCam = vp, cam
+	end
+	local key = tostring(entry.id or entry.name)
+	if r.bodyKey == key then return end
+	r.bodyKey = key
+	for _, d in ipairs(r.body:GetChildren()) do
+		if d:IsA("Model") then d:Destroy() end
+	end
+	local fallback = entry.userId and ("rbxthumb://type=Avatar&id=" .. tostring(entry.userId) .. "&w=150&h=150") or ""
+	local function show(model)
+		if r.bodyKey ~= key then return end
+		if not model then
+			r.icon.Image = fallback
+			return
+		end
+		r.icon.Image = ""
+		local copy = WorldState.avatarKeep(model)
+		if not copy then return end
+		for _, d in ipairs(copy:GetDescendants()) do
+			if d:IsA("BasePart") then d.Anchored = true end
+		end
+		local root = copy:FindFirstChild("HumanoidRootPart")
+		local okBox, cf, size = pcall(copy.GetBoundingBox, copy)
+		if not okBox then return end
+		local look = root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
+		local dist = (size.Y * 0.5) / math.tan(math.rad(15)) * 1.08
+		r.bodyCam.CFrame = CFrame.lookAt(cf.Position + look * dist, cf.Position)
+		copy.Parent = r.body
+	end
+	local cached = S.thumbs[key]
+	if cached ~= nil then
+		show(cached or nil)
+		return
+	end
+	r.icon.Image = fallback
+	S.thumbQueue = S.thumbQueue or {}
+	table.insert(S.thumbQueue, { key = key, entry = entry, done = show })
+	if S.thumbBusy then return end
+	S.thumbBusy = true
+	task.spawn(function()
+		while #S.thumbQueue > 0 do
+			local job = table.remove(S.thumbQueue, 1)
+			if S.thumbs[job.key] == nil then
+				local ok, model = pcall(function()
+					return WorldState.avatarBuild(WorldState.avatarFromSnapshot(job.entry.desc), "R15")
+				end)
+				if ok and model then
+					for _, d in ipairs(model:GetDescendants()) do
+						if d:IsA("BaseScript") then pcall(function() d.Disabled = true end) end
+					end
+				end
+				S.thumbs[job.key] = ok and model or false
+			end
+			pcall(job.done, S.thumbs[job.key] or nil)
+			task.wait()
+		end
+		S.thumbBusy = false
+	end)
+end
+
 function WorldState.savedRender()
 	local S = WorldState.savedAvatars
 	if not S.view then return end
@@ -28499,10 +28592,9 @@ function WorldState.savedRender()
 		r.name.Text = entry.name
 		local count = #(type(entry.desc.accessories) == "table" and entry.desc.accessories or {})
 		local items = count == 1 and "1 accessory" or (count .. " accessories")
-		r.sub.Text = own and ("Character  |  " .. items) or ("@" .. tostring(entry.user or "?") .. "  |  " .. items)
-		Theme.personPill(r, own and "CHARACTER" or "USER", own)
-		local thumb = entry.userId and ("rbxthumb://type=AvatarHeadShot&id=" .. tostring(entry.userId) .. "&w=48&h=48") or ""
-		if r.icon.Image ~= thumb then r.icon.Image = thumb end
+		r.sub.Text = "@" .. tostring(entry.user or "?") .. "  |  " .. items
+		Theme.personPill(r, nil, false)
+		WorldState.savedThumb(r, entry)
 		Theme.personState(r, picked, r.hover)
 		if not picked then
 			r.ringStroke.Color = own and Theme.Hover or Theme.Border
@@ -29670,7 +29762,7 @@ do
 	local p = newPage(WORLD, "Character Avatar")
 	local A = WorldState.avatar
 	createSection(p, "Load Avatar")
-	createTextBox(p, "Username", "AvatarUsername")
+	createTextBox(p, "Username", "AvatarUsername", { scaled = true })
 	createButton(p, "Preview", Theme.Elem, function() WorldState.avatarCopy(false) end)
 	createButton(p, "Load Avatar", Theme.Elem, function() WorldState.avatarCopy(true) end)
 	createButton(p, "Current Avatar", Theme.Elem, function() WorldState.avatarCurrent() end)
