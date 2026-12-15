@@ -11959,13 +11959,14 @@ local function aim3DStep(dt)
 		local originX, originY = getA3DFOVOrigin(cx, cy)
 		local fovX = (Flick3DState.baseX or projectedX) + Config.A3DOffsetX - originX
 		local fovY = (Flick3DState.baseY or projectedY) + Config.A3DOffsetY - originY
-		if not A3DGroup.inFOV(fovX, fovY) then
+		if not A3DGroup.inFOV(fovX, fovY) and not A3DGroup.inFOV(aimX - originX, aimY - originY) then
 			return trackingActive
 		end
 	end
 
 	if not worldFallback and Config.A3DOnlyInFOV and Config.A3DGlobalMode and Config.A3DMaxCursorDistance > 0
-		and math.sqrt(((Flick3DState.baseX or projectedX) + Config.A3DOffsetX - cx) ^ 2 + ((Flick3DState.baseY or projectedY) + Config.A3DOffsetY - cy) ^ 2) > Config.A3DMaxCursorDistance then
+		and math.sqrt(((Flick3DState.baseX or projectedX) + Config.A3DOffsetX - cx) ^ 2 + ((Flick3DState.baseY or projectedY) + Config.A3DOffsetY - cy) ^ 2) > Config.A3DMaxCursorDistance
+		and math.sqrt((aimX - cx) ^ 2 + (aimY - cy) ^ 2) > Config.A3DMaxCursorDistance then
 		return trackingActive
 	end
 	if onScreen and not behindCamera then
