@@ -660,6 +660,12 @@ local Config = {
 	AvatarEmotes = true,
 	AvatarAnimations = true,
 	AvatarKeepProportions = true,
+	AvatarColorHead = Color3.fromRGB(163, 162, 165),
+	AvatarColorTorso = Color3.fromRGB(163, 162, 165),
+	AvatarColorLeftArm = Color3.fromRGB(163, 162, 165),
+	AvatarColorRightArm = Color3.fromRGB(163, 162, 165),
+	AvatarColorLeftLeg = Color3.fromRGB(163, 162, 165),
+	AvatarColorRightLeg = Color3.fromRGB(163, 162, 165),
 	PlayerAliasKeepProportions = true,
 	PlayerAliasFakeName = "",
 	AvatarKorbloxSide = "Right",
@@ -2683,6 +2689,8 @@ Theme.globalKeys = {
 Theme.unsavedKeys = {
 	A3DMaster = true, A3DEnabled = true,
 	AvatarViewRig = true, WWaypointSelected = true,
+	AvatarColorHead = true, AvatarColorTorso = true, AvatarColorLeftArm = true,
+	AvatarColorRightArm = true, AvatarColorLeftLeg = true, AvatarColorRightLeg = true,
 }
 function Theme.skipProfileKey(key, gameConfig)
 	if key == "A3DMaster" and gameConfig then return false end
@@ -22387,8 +22395,49 @@ function WorldState.avatarFromCharacter(char)
 	end
 	look.Name = LocalPlayer.Name
 	look:SetAttribute("User", LocalPlayer.Name)
+	look:SetAttribute("Source", "Character")
 	if desc then pcall(WorldState.avatarTag, look, desc) end
 	return look, desc
+end
+
+WorldState.avatarColorFields = {
+	{ "Head", "HeadColor3", "Head" }, { "Torso", "TorsoColor3", "UpperTorso", "Torso" },
+	{ "LeftArm", "LeftArmColor3", "LeftUpperArm", "Left Arm" }, { "RightArm", "RightArmColor3", "RightUpperArm", "Right Arm" },
+	{ "LeftLeg", "LeftLegColor3", "LeftUpperLeg", "Left Leg" }, { "RightLeg", "RightLegColor3", "RightUpperLeg", "Right Leg" },
+}
+
+function WorldState.avatarColorSync()
+	local A = WorldState.avatar
+	local look = A.look or A.own
+	if not look then return end
+	local colors = look:FindFirstChildOfClass("BodyColors")
+	if look ~= A.colorLook then
+		A.colorLook = look
+		if not colors then
+			colors = Instance.new("BodyColors")
+			for _, f in ipairs(WorldState.avatarColorFields) do
+				local part = look:FindFirstChild(f[3]) or (f[4] and look:FindFirstChild(f[4]))
+				if part and part:IsA("BasePart") then colors[f[2]] = part.Color end
+			end
+			colors.Parent = look
+		end
+		for _, f in ipairs(WorldState.avatarColorFields) do Config["AvatarColor" .. f[1]] = colors[f[2]] end
+		task.defer(refreshAll)
+		return
+	end
+	if not colors then return end
+	local changed = false
+	for _, f in ipairs(WorldState.avatarColorFields) do
+		local want = Config["AvatarColor" .. f[1]]
+		if typeof(want) == "Color3" and colors[f[2]] ~= want then
+			colors[f[2]] = want
+			changed = true
+		end
+	end
+	if not changed then return end
+	WorldState.avatarView()
+	if A.worn and A.look == look then WorldState.avatarWear(LocalPlayer.Character, look) end
+	WorldState.avatarStatus("Body colors updated.")
 end
 
 function WorldState.avatarCurrent()
@@ -22446,6 +22495,7 @@ function WorldState.avatarCurrent()
 		end
 		look.Name = LocalPlayer.Name
 		look:SetAttribute("User", LocalPlayer.Name)
+		look:SetAttribute("Source", "Character")
 		A.descOf = A.descOf or setmetatable({}, { __mode = "k" })
 		A.descOf[look] = desc
 		local log = {}
@@ -22718,6 +22768,92 @@ function WorldState.avatarUndo()
 	WorldState.avatarStatus("Undid: " .. entry.label .. "." .. (#A.undo > 0 and ("  Next: " .. A.undo[#A.undo].label) or ""))
 end
 
+function WorldState.pngEncode(w, h, rgba)
+	local xor, shift, mask = bit32.bxor, bit32.rshift, bit32.band
+	local function be(n) return string.pack(">I4", n) end
+	local lut = WorldState.pngLut
+	if not lut then
+		lut = {}
+		for i = 0, 255 do
+			local n = i
+			for _ = 1, 8 do n = xor(shift(n, 1), mask(n, 1) == 1 and 0xedb88320 or 0) end
+			lut[i] = n
+		end
+		WorldState.pngLut = lut
+	end
+	local function chunk(kind, data)
+		local str = kind .. data
+		local crc = 0xffffffff
+		for i = 1, #str do
+			crc = xor(shift(crc, 8), lut[mask(xor(crc, string.byte(str, i)), 255)])
+			if i % 131072 == 0 then task.wait() end
+		end
+		return be(#data) .. str .. be(xor(crc, 0xffffffff))
+	end
+	local rows = {}
+	for y = 0, h - 1 do rows[y + 1] = "\0" .. rgba:sub(y * w * 4 + 1, (y + 1) * w * 4) end
+	local raw = table.concat(rows)
+	local blocks = { "\120\001" }
+	local a, b = 1, 0
+	for i = 1, #raw, 65535 do
+		local last = math.min(i + 65534, #raw)
+		local n = last - i + 1
+		blocks[#blocks + 1] = string.pack("<BI2I2", last == #raw and 1 or 0, n, 65535 - n)
+		blocks[#blocks + 1] = raw:sub(i, last)
+		for j = i, last do
+			a = (a + string.byte(raw, j)) % 65521
+			b = (b + a) % 65521
+		end
+		task.wait()
+	end
+	blocks[#blocks + 1] = be(b * 65536 + a)
+	return "\137PNG\r\n\26\n" .. chunk("IHDR", be(w) .. be(h) .. "\8\6\0\0\0")
+		.. chunk("IDAT", table.concat(blocks)) .. chunk("IEND", "")
+end
+
+WorldState.avatarImageProp = { Shirt = "ShirtTemplate", Pants = "PantsTemplate", ShirtGraphic = "Graphic", Decal = "Texture" }
+
+function WorldState.avatarDownload(inst)
+	local prop = WorldState.avatarImageProp[inst.ClassName]
+	if not prop then return end
+	if type(writefile) ~= "function" then
+		WorldState.avatarStatus("Your executor cannot save files (writefile).")
+		return
+	end
+	local uri = tostring(inst[prop] or "")
+	local id = uri:match("rbxassetid://(%d+)") or uri:match("[?&]id=(%d+)") or uri:match("^(%d+)$")
+	if not id then
+		WorldState.avatarStatus(inst.Name .. " has no image to download.")
+		return
+	end
+	WorldState.avatarStatus("Downloading " .. inst.Name .. " (" .. id .. ")...")
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local assets = game:GetService("AssetService")
+			local contentType = getfenv(0).Content
+			local img = assets:CreateEditableImageAsync(contentType.fromUri("rbxassetid://" .. id))
+			if not img then error("Roblox did not create the image") end
+			local size = img.Size
+			local okRead, pixels = pcall(function() return buffer.tostring(img:ReadPixelsBuffer(Vector2.zero, size)) end)
+			img:Destroy()
+			if not okRead then error(tostring(pixels)) end
+			local bytes = WorldState.pngEncode(size.X, size.Y, pixels)
+			pcall(makefolder, "Logic")
+			pcall(makefolder, "Logic/Downloads")
+			local name = "Logic/Downloads/" .. inst.ClassName .. "_" .. id .. ".png"
+			writefile(name, bytes)
+			if type(readfile) == "function" then
+				local okCheck, data = pcall(readfile, name)
+				if okCheck and data ~= bytes then error("the file was not written completely") end
+			end
+			WorldState.avatarStatus("Saved " .. name .. " (" .. size.X .. "x" .. size.Y .. ").")
+		end)
+		if not ok then
+			WorldState.avatarStatus("Could not download " .. inst.Name .. ": " .. tostring(err):gsub("^.-:%d+: ", "") .. ". Roblox only lets scripts read images the game is allowed to edit.")
+		end
+	end)
+end
+
 function WorldState.avatarMenu(inst)
 	local specs = {}
 	local A = WorldState.avatar
@@ -22732,6 +22868,12 @@ function WorldState.avatarMenu(inst)
 			table.insert(specs, { "Delete", function()
 				Theme.closeContextMenu()
 				WorldState.avatarDelete(inst)
+			end })
+		end
+		if WorldState.avatarImageProp[inst.ClassName] then
+			table.insert(specs, { "Download Image (PNG)", function()
+				Theme.closeContextMenu()
+				WorldState.avatarDownload(inst)
 			end })
 		end
 		table.insert(specs, { "Copy Asset ID", function()
@@ -22791,12 +22933,17 @@ function WorldState.avatarPlaceAccessories(model)
 end
 
 function WorldState.avatarPair(src, copy, map)
-	local a, b = src:GetDescendants(), copy:GetDescendants()
 	map[copy] = src
-	if #a == #b then
-		for i = 1, #a do
-			if a[i].Name == b[i].Name and a[i].ClassName == b[i].ClassName then map[b[i]] = a[i] end
-		end
+	local pool = {}
+	for _, c in ipairs(src:GetChildren()) do
+		local key = c.ClassName .. "|" .. c.Name
+		pool[key] = pool[key] or {}
+		table.insert(pool[key], c)
+	end
+	for _, c in ipairs(copy:GetChildren()) do
+		local list = pool[c.ClassName .. "|" .. c.Name]
+		local match = list and table.remove(list, 1)
+		if match then WorldState.avatarPair(match, c, map) end
 	end
 end
 
@@ -23158,6 +23305,7 @@ function WorldState.avatarView()
 	V.empty.Visible = false
 	WorldState.avatarCamera()
 	WorldState.avatarPreviewAnimate(model, look)
+	if A.colorLook ~= look then pcall(WorldState.avatarColorSync) end
 	local sel = A.selected
 	WorldState.avatarSelect(sel and sel:IsDescendantOf(look) and sel or nil)
 end
@@ -28130,9 +28278,10 @@ function WorldState.savedAdd()
 		name = base .. " #" .. n
 	end
 	local okId, id = pcall(Players.GetUserIdFromNameAsync, Players, user)
+	local source = (not A.look or look:GetAttribute("Source") == "Character") and "character" or "user"
 	table.insert(S.list, {
 		id = tostring(os.time()) .. "-" .. tostring(math.random(1000, 9999)),
-		name = name, user = user, userId = okId and id or nil, desc = WorldState.avatarSnapshot(look, desc),
+		name = name, user = user, userId = okId and id or nil, desc = WorldState.avatarSnapshot(look, desc), source = source,
 	})
 	S.selected = #S.list
 	WorldState.savedWrite()
@@ -28378,20 +28527,36 @@ end
 function WorldState.savedRender()
 	local S = WorldState.savedAvatars
 	if not S.view then return end
+	local groups = { user = 0, character = 0 }
 	for i, entry in ipairs(S.list) do
 		local r = S.rows[i] or WorldState.savedRow(i)
 		local picked = S.selected == i
+		local own = entry.source == "character"
+		local group = own and "character" or "user"
+		groups[group] += 1
 		r.button.Visible = true
+		r.button.LayoutOrder = (own and 3000 or 1000) + i
 		r.name.Text = entry.name
-		r.sub.Text = "@" .. tostring(entry.user or "?")
 		local count = #(type(entry.desc.accessories) == "table" and entry.desc.accessories or {})
-		Theme.personPill(r, count == 1 and "1 accessory" or (count .. " accessories"), false)
+		local items = count == 1 and "1 accessory" or (count .. " accessories")
+		r.sub.Text = own and ("Character  |  " .. items) or ("@" .. tostring(entry.user or "?") .. "  |  " .. items)
+		Theme.personPill(r, own and "CHARACTER" or "USER", own)
 		local thumb = entry.userId and ("rbxthumb://type=AvatarHeadShot&id=" .. tostring(entry.userId) .. "&w=48&h=48") or ""
 		if r.icon.Image ~= thumb then r.icon.Image = thumb end
 		Theme.personState(r, picked, r.hover)
+		if not picked then
+			r.ringStroke.Color = own and Theme.Hover or Theme.Border
+			r.button.BackgroundColor3 = own and Theme.Panel or Theme.Elem
+		end
 	end
 	for i = #S.list + 1, #S.rows do S.rows[i].button.Visible = false end
 	S.empty.Visible = #S.list == 0
+	if S.heads then
+		S.heads.user.Visible = groups.user > 0
+		S.heads.user.Text = "Loaded users  (" .. groups.user .. ")"
+		S.heads.character.Visible = groups.character > 0
+		S.heads.character.Text = "Saved from your character  (" .. groups.character .. ")"
+	end
 end
 
 function WorldState.savedPanel(page)
@@ -28446,6 +28611,21 @@ function WorldState.savedPanel(page)
 	empty.LayoutOrder = 0
 	empty.Parent = view
 	S.view, S.empty = view, empty
+	S.heads = {}
+	for key, order in pairs({ user = 999, character = 2999 }) do
+		local head = Instance.new("TextLabel")
+		head.Size = UDim2.new(1, -8, 0, 16)
+		head.BackgroundTransparency = 1
+		head.TextXAlignment = Enum.TextXAlignment.Left
+		Theme.label(head, 12, key == "character" and Theme.Accent or Theme.Sub)
+		head.LayoutOrder = order
+		head.Visible = false
+		head.Parent = view
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft = UDim.new(0, 4)
+		pad.Parent = head
+		S.heads[key] = head
+	end
 	view.InputBegan:Connect(function(input)
 		if input.UserInputType ~= Enum.UserInputType.MouseButton2 then return end
 		local m = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
@@ -29539,6 +29719,12 @@ do
 	createToggle(p, "Keep My Proportions", "AvatarKeepProportions", { onChange = WorldState.avatarRefreshOptions })
 	A.lastFit, A.lastAnimations = Config.AvatarKeepProportions ~= false, Config.AvatarAnimations ~= false
 	register(WorldState.avatarRefreshOptions)
+
+	createSection(p, "Body Colors")
+	for _, f in ipairs(WorldState.avatarColorFields) do
+		Visuals2D.createColorButton(p, ({ Head = "Head", Torso = "Torso", LeftArm = "Left Arm", RightArm = "Right Arm", LeftLeg = "Left Leg", RightLeg = "Right Leg" })[f[1]], "AvatarColor" .. f[1])
+	end
+	register(function() pcall(WorldState.avatarColorSync) end, p)
 
 	createSection(p, "Saved Avatars")
 	WorldState.savedPanel(p)
