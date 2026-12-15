@@ -22182,6 +22182,7 @@ end
 
 function WorldState.avatarEmotes(hum, desc)
 	local A = WorldState.avatar
+	A.mirrorMute = clock() + 1.5
 	local own = hum:FindFirstChildOfClass("HumanoidDescription")
 	if not (own and desc) or Config.AvatarEmotes == false then return end
 	if not A.emoteOrig or A.emoteOrig.owner ~= own then
@@ -22273,6 +22274,7 @@ end
 
 function WorldState.avatarApply(char, hum, look, owner)
 	local A = WorldState.avatar
+	A.mirrorMute = clock() + 1.5
 	if A.closed or not char or not char.Parent or not look or not hum or hum.Health <= 0 then return false end
 	local previous = A.applied[char]
 	if previous then WorldState.avatarUnhide(previous) end
@@ -22308,6 +22310,7 @@ function WorldState.avatarRestore(char)
 	WorldState.avatarUnhide(rec)
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local own = hum and hum:FindFirstChildOfClass("HumanoidDescription")
+	A.mirrorMute = clock() + 1.5
 	if own and A.emoteOrig and A.emoteOrig.owner == own then
 		if A.emoteOrig[1] then pcall(own.SetEmotes, own, A.emoteOrig[1]) end
 		if A.emoteOrig[2] then pcall(own.SetEquippedEmotes, own, A.emoteOrig[2]) end
@@ -22479,11 +22482,13 @@ function WorldState.avatarMirrorChar()
 	local char = LocalPlayer.Character
 	if A.closed or not char or not char.Parent then return end
 	local key = WorldState.avatarLookKey(char)
+	local event = A.mirrorEvent
+	A.mirrorEvent = false
 	if A.mirrorKey == nil or A.mirrorChar ~= char then
 		local before = A.mirrorPrev
 		A.mirrorKey, A.mirrorChar, A.mirrorPrev = key, char, nil
 		if not before or before == key then return end
-	elseif key == A.mirrorKey then
+	elseif key == A.mirrorKey and not (event and A.worn) then
 		return
 	end
 	A.mirrorKey = key
@@ -22509,12 +22514,17 @@ function WorldState.avatarMirrorWatch()
 	local A = WorldState.avatar
 	if A.mirrorWatching then return end
 	A.mirrorWatching = true
-	local function queue()
+	local function queue(fromGame)
+		if fromGame == true then A.mirrorEvent = true end
 		local token = (A.mirrorToken or 0) + 1
 		A.mirrorToken = token
 		task.delay(0.8, function()
 			if A.mirrorToken == token then pcall(WorldState.avatarMirrorChar) end
 		end)
+	end
+	local function gameEdit()
+		if clock() < (A.mirrorMute or 0) then return end
+		queue(true)
 	end
 	local function hook(char)
 		for _, c in ipairs(A.mirrorConns or {}) do c:Disconnect() end
@@ -22524,19 +22534,36 @@ function WorldState.avatarMirrorWatch()
 		if not char then return end
 		local function watchItem(item)
 			if item:IsA("BodyColors") or item:IsA("Clothing") or item:IsA("ShirtGraphic") then
-				table.insert(A.mirrorConns, item.Changed:Connect(queue))
+				table.insert(A.mirrorConns, item.Changed:Connect(gameEdit))
 			end
 		end
 		for _, item in ipairs(char:GetChildren()) do watchItem(item) end
 		table.insert(A.mirrorConns, char.ChildAdded:Connect(function(item)
 			if WorldState.avatarMirrorKinds[item.ClassName] or (item:IsA("BasePart") and WorldState.avatarLimbs[item.Name]) then
 				watchItem(item)
-				queue()
+				gameEdit()
 			end
 		end))
 		table.insert(A.mirrorConns, char.ChildRemoved:Connect(function(item)
-			if WorldState.avatarMirrorKinds[item.ClassName] or (item:IsA("BasePart") and WorldState.avatarLimbs[item.Name]) then queue() end
+			if WorldState.avatarMirrorKinds[item.ClassName] or (item:IsA("BasePart") and WorldState.avatarLimbs[item.Name]) then gameEdit() end
 		end))
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			local function watchDesc(d)
+				if d:IsA("HumanoidDescription") then
+					table.insert(A.mirrorConns, d.Changed:Connect(gameEdit))
+					table.insert(A.mirrorConns, d.DescendantAdded:Connect(gameEdit))
+					table.insert(A.mirrorConns, d.DescendantRemoving:Connect(gameEdit))
+				end
+			end
+			for _, d in ipairs(hum:GetChildren()) do watchDesc(d) end
+			table.insert(A.mirrorConns, hum.ChildAdded:Connect(function(d)
+				if d:IsA("HumanoidDescription") then
+					watchDesc(d)
+					gameEdit()
+				end
+			end))
+		end
 		queue()
 	end
 	hook(LocalPlayer.Character)
@@ -28537,6 +28564,9 @@ function WorldState.savedRow(i)
 	local S = WorldState.savedAvatars
 	local r = Theme.personRow(S.view, i)
 	r.button.Name = "SavedAvatar"
+	r.ring.Visible = false
+	r.name.Position = UDim2.fromOffset(12, 5)
+	r.sub.Position = UDim2.fromOffset(12, 22)
 	local button = r.button
 	S.rows[i] = r
 	button.MouseEnter:Connect(function() r.hover = true; WorldState.savedRender() end)
@@ -28550,8 +28580,10 @@ function WorldState.savedRow(i)
 			return
 		end
 		S.lastIndex, S.lastAt = i, now
+		local changed = S.selected ~= i
 		S.selected = i
 		WorldState.savedRender()
+		if changed then WorldState.savedLoad(i, false) end
 	end)
 	button.MouseButton2Click:Connect(function()
 		if not S.list[i] then return end
@@ -28560,116 +28592,6 @@ function WorldState.savedRow(i)
 		WorldState.savedMenu(i)
 	end)
 	return r
-end
-
-function WorldState.savedThumb(r, entry)
-	local S = WorldState.savedAvatars
-	S.thumbs = S.thumbs or {}
-	if not r.full then
-		r.full = true
-		r.ring.Size = UDim2.fromOffset(28, 36)
-		r.ring.Position = UDim2.new(0, 10, 0.5, 0)
-		for _, c in ipairs({ r.ring:FindFirstChildOfClass("UICorner"), r.icon:FindFirstChildOfClass("UICorner") }) do
-			c.CornerRadius = Theme.Round
-		end
-		local vp = Instance.new("ViewportFrame")
-		vp.Name = "Body"
-		vp.Size = UDim2.fromScale(1, 1)
-		vp.BackgroundTransparency = 1
-		vp.Ambient = Color3.fromRGB(160, 160, 166)
-		vp.LightColor = Color3.fromRGB(235, 235, 240)
-		vp.LightDirection = Vector3.new(0.35, -1, -0.65)
-		vp.Parent = r.ring
-		local cam = Instance.new("Camera")
-		cam.FieldOfView = 30
-		cam.Parent = vp
-		vp.CurrentCamera = cam
-		local world = Instance.new("WorldModel")
-		world.Parent = vp
-		r.body, r.bodyCam, r.bodyWorld = vp, cam, world
-	end
-	local key = tostring(entry.id or entry.name)
-	if r.bodyKey == key then return end
-	r.bodyKey = key
-	for _, d in ipairs(r.bodyWorld:GetChildren()) do d:Destroy() end
-	local fallback = entry.userId and ("rbxthumb://type=Avatar&id=" .. tostring(entry.userId) .. "&w=150&h=150") or ""
-	local function show(model)
-		if r.bodyKey ~= key then return end
-		if not model then
-			r.icon.Image = fallback
-			return
-		end
-		local okRig, copy = pcall(WorldState.avatarRig, model, "R15")
-		if not (okRig and copy) then
-			r.icon.Image = fallback
-			return
-		end
-		r.icon.Image = ""
-		copy.Parent = r.bodyWorld
-		local hum = copy:FindFirstChildOfClass("Humanoid")
-		if hum then pcall(function() hum:BuildRigFromAttachments() end) end
-		pcall(WorldState.avatarSolve, copy)
-		pcall(WorldState.avatarPlaceAccessories, copy)
-		local root = copy:FindFirstChild("HumanoidRootPart")
-		local basis = root and (root.CFrame - root.CFrame.Position) or CFrame.new()
-		local lo, hi
-		for _, part in ipairs(copy:GetChildren()) do
-			if part:IsA("BasePart") and WorldState.avatarLimbs[part.Name] and part.Transparency < 1 then
-				local half = part.Size * 0.5
-				for _, sx in ipairs({ -1, 1 }) do
-					for _, sy in ipairs({ -1, 1 }) do
-						for _, sz in ipairs({ -1, 1 }) do
-							local p = basis:PointToObjectSpace((part.CFrame * CFrame.new(half.X * sx, half.Y * sy, half.Z * sz)).Position)
-							lo = lo and Vector3.new(math.min(lo.X, p.X), math.min(lo.Y, p.Y), math.min(lo.Z, p.Z)) or p
-							hi = hi and Vector3.new(math.max(hi.X, p.X), math.max(hi.Y, p.Y), math.max(hi.Z, p.Z)) or p
-						end
-					end
-				end
-			end
-		end
-		if not lo then
-			local okBox, cf, size = pcall(copy.GetBoundingBox, copy)
-			if not okBox then return end
-			lo, hi = basis:PointToObjectSpace(cf.Position) - size * 0.5, basis:PointToObjectSpace(cf.Position) + size * 0.5
-		end
-		local center = basis:PointToWorldSpace((lo + hi) * 0.5)
-		local extent = hi - lo
-		local box = r.body.AbsoluteSize
-		local aspect = (box.X > 0 and box.Y > 0) and box.X / box.Y or 28 / 36
-		local tanV = math.tan(math.rad(r.bodyCam.FieldOfView * 0.5))
-		local dist = math.max((extent.Y * 0.5) / tanV, (extent.X * 0.5) / (tanV * aspect)) * 1.03 + extent.Z * 0.5
-		local front = basis.LookVector
-		r.bodyCam.CFrame = CFrame.lookAt(center + front * dist, center)
-	end
-	local cached = S.thumbs[key]
-	if cached ~= nil then
-		show(cached or nil)
-		return
-	end
-	r.icon.Image = fallback
-	S.thumbQueue = S.thumbQueue or {}
-	table.insert(S.thumbQueue, { key = key, entry = entry, done = show })
-	if S.thumbBusy then return end
-	S.thumbBusy = true
-	task.spawn(function()
-		while #S.thumbQueue > 0 do
-			local job = table.remove(S.thumbQueue, 1)
-			if S.thumbs[job.key] == nil then
-				local ok, model = pcall(function()
-					return WorldState.avatarBuild(WorldState.avatarFromSnapshot(job.entry.desc), "R15")
-				end)
-				if ok and model then
-					for _, d in ipairs(model:GetDescendants()) do
-						if d:IsA("BaseScript") then pcall(function() d.Disabled = true end) end
-					end
-				end
-				S.thumbs[job.key] = ok and model or false
-			end
-			pcall(job.done, S.thumbs[job.key] or nil)
-			task.wait()
-		end
-		S.thumbBusy = false
-	end)
 end
 
 function WorldState.savedRender()
@@ -28689,7 +28611,6 @@ function WorldState.savedRender()
 		local items = count == 1 and "1 accessory" or (count .. " accessories")
 		r.sub.Text = "@" .. tostring(entry.user or "?") .. "  |  " .. items
 		Theme.personPill(r, nil, false)
-		WorldState.savedThumb(r, entry)
 		Theme.personState(r, picked, r.hover)
 		if not picked then
 			r.ringStroke.Color = own and Theme.Hover or Theme.Border
