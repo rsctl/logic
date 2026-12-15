@@ -261,6 +261,7 @@ local Config = {
 	A3DPredBulletSpeed = 0,
 	A3DPredWindow = 0.20,
 	A3DPredShowArea = false,
+	A3DPredEdge = false,
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
 	A3DLimitHold = 0,
@@ -722,7 +723,7 @@ function Flick3DState.windowActive()
 	end
 	return true
 end
-Flick3DState.diag = { log = {}, counts = {}, holdUntil = 0, last = {}, moves = {} }
+Flick3DState.diag = { holdUntil = 0 }
 function Flick3DState.finite(...)
 	for i = 1, select("#", ...) do
 		local v = select(i, ...)
@@ -730,26 +731,9 @@ function Flick3DState.finite(...)
 	end
 	return true
 end
-function Flick3DState.anomaly(source, kind, detail, hold)
+function Flick3DState.hold(seconds)
 	local D = Flick3DState.diag
-	local now = clock()
-	local key = source .. "|" .. kind
-	D.counts[kind] = (D.counts[kind] or 0) + 1
-	if hold then D.holdUntil = math.max(D.holdUntil, now + hold) end
-	if D.last[key] and now - D.last[key] < 0.5 then return end
-	D.last[key] = now
-	table.insert(D.log, { t = now, source = source, kind = kind, detail = detail or "" })
-	if #D.log > 40 then table.remove(D.log, 1) end
-end
-function Flick3DState.diagText(limit)
-	local D = Flick3DState.diag
-	local now = clock()
-	local lines = {}
-	for i = #D.log, math.max(1, #D.log - (limit or 40) + 1), -1 do
-		local e = D.log[i]
-		lines[#lines + 1] = string.format("%.1fs ago  [%s] %s  %s", now - e.t, e.source, e.kind, e.detail)
-	end
-	return lines
+	D.holdUntil = math.max(D.holdUntil, clock() + seconds)
 end
 bind(UserInputService.WindowFocusReleased, function() Flick3DState.focused = false end)
 bind(UserInputService.WindowFocused, function() Flick3DState.focused = true end)
@@ -767,17 +751,16 @@ local function moveCursor(dx, dy, source)
 	if Perf.uiBlock or not Flick3DState.windowActive() then return false end
 	local D = Flick3DState.diag
 	if not Flick3DState.finite(dx, dy) then
-		Flick3DState.anomaly(source, "invalid move", "dx/dy is NaN or infinite", 0.25)
+		Flick3DState.hold(0.25)
 		return false
 	end
 	local camera0 = workspace.CurrentCamera
 	local view0 = camera0 and camera0.ViewportSize
 	if view0 and math.abs(dx) + math.abs(dy) > (view0.X + view0.Y) * 0.75 then
-		Flick3DState.anomaly(source, "oversized move", string.format("%d, %d px", dx, dy), 0.25)
+		Flick3DState.hold(0.25)
 		return false
 	end
 	if clock() < D.holdUntil then return false end
-	D.moves[source] = (D.moves[source] or 0) + 1
 	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
 		local camera = workspace.CurrentCamera
 		local vs = camera and camera.ViewportSize
@@ -9641,7 +9624,6 @@ function A3DGroup.netStep(S, now, label)
 	local delta = recent - before
 	if math.abs(delta) > 0.04 and math.abs(delta) > jitter * 3 and (not S.stepAt or now - S.stepAt > 6) then
 		S.step, S.stepAt = delta, now
-		Flick3DState.anomaly("network", "latency step", string.format("%s %+d ms", label, math.floor(delta * 1000 + 0.5)))
 	end
 end
 
@@ -9766,10 +9748,6 @@ function A3DGroup.leadArea()
 	local ok, offset = pcall(G.pingPredict, camera, root, clock(), 0)
 	G.pp, G.ppInfo = savePP, saveInfo
 	if not ok or typeof(offset) ~= "Vector3" then offset = Vector3.zero end
-	if G.pp.root == root and G.ppInfo.time and clock() - G.ppInfo.time < 0.2 and G.pp.offset
-		and (G.pp.offset - offset).Magnitude > 2.5 then
-		Flick3DState.anomaly("Show Hit Area", "history mismatch", string.format("aim and hit area leads differ by %.1f studs", (G.pp.offset - offset).Magnitude))
-	end
 	local count = 0
 	local seen = 0
 	local function observed(item)
@@ -10166,6 +10144,14 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	else
 		velocity, quality = Vector3.zero, 0
 	end
+	if physics and physics.X * physics.X + physics.Z * physics.Z < 1 then
+		if st.physMoving or (st.changeAt and now - st.changeAt > math.max((st.interval or st.frame) * 1.5, 0.05)) then
+			velocity = Vector3.new(0, physics.Y, 0)
+		end
+		st.physMoving = false
+	elseif physics then
+		st.physMoving = true
+	end
 	local warm = math.clamp((now - (st.start or now)) / 0.12, 0, 1)
 	if not measured then quality = math.min(quality, 0.35 + 0.35 * warm) end
 	local src = measured and (physics and "b" or "m") or "p"
@@ -10199,7 +10185,8 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		local cap = math.clamp(distance * 0.18, 0.5, 8) + planar * travel
 		t = math.min(horizon * (0.5 + 0.5 * confidence), cap / math.max(planar, 0.01))
 		if W.learned and W.weight > 0 then
-			t = math.min(t + (math.max(0, W.learned + rtt) + travel - t) * W.weight, cap / math.max(planar, 0.01))
+			local want = math.clamp(math.max(0, W.learned + rtt) + travel, horizon * 0.5, horizon * 1.6)
+			t = math.min(t + (want - t) * W.weight, cap / math.max(planar, 0.01))
 		end
 		t *= 0.35 + 0.65 * warm
 		local y = 0
@@ -10219,8 +10206,10 @@ function A3DGroup.pingPredict(camera, part, now, base)
 			goal -= move * (st.frame * 1.5)
 		end
 	end
+	local extra = Vector3.zero
 	if W.kind == "Projectile" and W.drop > 1 and travel > 0 then
-		goal += Vector3.new(0, math.min(0.5 * W.drop * travel * travel, 8, distance * 0.12), 0)
+		extra = Vector3.new(0, math.min(0.5 * W.drop * travel * travel, 8, distance * 0.12), 0)
+		goal += extra
 	end
 	if W.bn >= 3 then
 		local mean = W.bx * W.bx + W.by * W.by
@@ -10228,8 +10217,9 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		if trust > 0.05 then
 			local cf = camera.CFrame
 			local fix = (cf.RightVector * W.bx + cf.UpVector * W.by) * distance * trust
-			if fix.Magnitude > 6 then fix = fix.Unit * 6 end
+			if fix.Magnitude > math.clamp(distance * 0.06, 1, 6) then fix = fix.Unit * math.clamp(distance * 0.06, 1, 6) end
 			goal -= fix
+			extra -= fix
 		end
 	end
 	local offset = st.offset
@@ -10239,12 +10229,9 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	if goal.Magnitude > maxLead then goal = goal.Unit * maxLead end
 	offset = offset:Lerp(goal, alpha)
 	if not Flick3DState.finite(offset.X, offset.Y, offset.Z) then
-		Flick3DState.anomaly("Adaptive Lead", "invalid lead", "lead is NaN or infinite; reset", 0.1)
+		Flick3DState.hold(0.1)
 		st.offset = Vector3.zero
 		return Vector3.zero
-	end
-	if st.offset and (offset - st.offset).Magnitude > 3 + (st.dv or 0) * math.max(t, 0.05) * 2 then
-		Flick3DState.anomaly("Adaptive Lead", "lead jump", string.format("%.1f studs in one frame", (offset - st.offset).Magnitude))
 	end
 	st.offset = offset
 	local stale = now - (st.changeAt or now)
@@ -10258,7 +10245,52 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	info.samples, info.measured = n, measured ~= nil
 	info.accel = st.acc and st.acc.Magnitude or 0
 	info.weapon = W
+	info.extra = extra
 	return offset
+end
+
+function A3DGroup.edgeLead(camera, part, base, lead)
+	if lead.Magnitude < 0.05 then return lead end
+	local model = part:FindFirstAncestorOfClass("Model")
+	local origin = camera.CFrame.Position
+	local dir = base + lead - origin
+	if dir.Magnitude < 1e-3 then return lead end
+	dir = dir.Unit
+	local best, bestD
+	local function test(item)
+		local cf, half = item.CFrame, item.Size * 0.5
+		local inner = Vector3.new(math.max(half.X * 0.75, half.X - 0.35), math.max(half.Y * 0.75, half.Y - 0.35), math.max(half.Z * 0.75, half.Z - 0.35))
+		local l = cf:PointToObjectSpace(origin + dir * math.max((cf.Position - origin):Dot(dir), 0.1))
+		local q = cf:PointToWorldSpace(Vector3.new(math.clamp(l.X, -inner.X, inner.X), math.clamp(l.Y, -inner.Y, inner.Y), math.clamp(l.Z, -inner.Z, inner.Z)))
+		local v = q - origin
+		local along = v:Dot(dir)
+		if along <= 0.1 then return end
+		local d = (v - dir * along).Magnitude / along
+		if not bestD or d < bestD then best, bestD = q, d end
+	end
+	if model then
+		for _, item in ipairs(model:GetChildren()) do
+			if item:IsA("BasePart") and A3DGroup.areaLimbs[item.Name] then test(item) end
+		end
+	end
+	if not best then test(part) end
+	if not best or bestD < 1e-4 then return lead end
+	return best - base
+end
+
+function A3DGroup.leadFinal(camera, part, base, pred, rel)
+	local distance = (part.Position - camera.CFrame.Position).Magnitude
+	if Config.A3DPredEdge then
+		local extra = A3DGroup.ppInfo.extra or Vector3.zero
+		pred = A3DGroup.edgeLead(camera, part, base, pred - extra) + extra
+	end
+	local relCap = math.clamp(distance * 0.15, 1, 8)
+	if rel.Magnitude > relCap then rel = rel.Unit * relCap end
+	local total = pred + rel
+	local cap = math.clamp(distance * 0.3, 3, 14)
+	if total.Magnitude > cap then total = total.Unit * cap end
+	if not Flick3DState.finite(total.X, total.Y, total.Z) then total = Vector3.zero end
+	return base + total
 end
 
 A3DGroup.wlBank = {}
@@ -10289,28 +10321,39 @@ function A3DGroup.weaponLearnT(W, model, rtt)
 		hitsTotal += W.hits[b] or 0
 	end
 	W.info = total
-	if total < 3 or (hitsTotal < 0.5 and total >= 20) then
+	if total < 3 or hitsTotal < 1 then
 		W.learned, W.weight = nil, 0
 		return
 	end
 	local lo = math.clamp(math.floor((0.3 - (rtt or 0)) / 0.05) + 1, 1, 28)
 	local mb = math.clamp(math.floor(((model or 0) + 0.3) / 0.05) + 1, lo, 28)
 	local best, bestScore = mb, -1
+	local scores, sum = {}, 0
 	for b = lo, 28 do
 		local h = (W.hits[b] or 0) + 0.5 * ((W.hits[b - 1] or 0) + (W.hits[b + 1] or 0))
-		local m = W.miss[b] or 0
-		local score = (1 + h) / (2 + h + m) - math.abs(b - mb) * 0.004
+		local m = (W.miss[b] or 0) + 0.25 * ((W.miss[b - 1] or 0) + (W.miss[b + 1] or 0))
+		local score = (0.5 + h) / (2 + h + m) - math.abs(b - mb) * 0.004
+		scores[b] = score
+		sum += score
 		if score > bestScore then best, bestScore = b, score end
 	end
-	W.learned = (best - 0.5) * 0.05 - 0.3
-	W.weight = math.clamp(0.3 + total * 0.03, 0, 0.9)
+	local shift = 0
+	local s0, s2 = scores[best - 1], scores[best + 1]
+	if s0 and s2 then
+		local den = s0 - 2 * bestScore + s2
+		if den < -1e-6 then shift = math.clamp(0.5 * (s0 - s2) / den, -0.5, 0.5) end
+	end
+	local raw = (best - 0.5 + shift) * 0.05 - 0.3
+	local contrast = math.clamp((bestScore - sum / (29 - lo)) / 0.2, 0, 1)
+	W.learned = W.learned and (W.learned + (raw - W.learned) * 0.4) or raw
+	W.weight = math.clamp(hitsTotal / (hitsTotal + 4), 0, 0.85) * (0.35 + 0.65 * contrast)
 end
 
 function A3DGroup.weaponKind(W)
 	local kind = "Unknown"
-	if W.moving >= 3 and W.moving >= W.tracers and (W.speedSpread or 1) <= 0.35 then
+	if W.moving >= 2.7 and W.moving >= W.tracers and (W.speedSpread or 1) <= 0.35 then
 		kind = "Projectile"
-	elseif W.tracers >= 2 then
+	elseif W.tracers >= 1.8 then
 		kind = "Hitscan"
 	end
 	if kind ~= W.kind and (kind == "Projectile" or W.kind == "Projectile") then
@@ -10420,6 +10463,8 @@ end
 function A3DGroup.weaponResolve(s)
 	local W = s.W
 	W.shots += 1
+	W.moving *= 0.9
+	W.tracers *= 0.9
 	if not (s.hum and s.rel and s.part and s.moving and #s.track >= 4) then return end
 	local O, u = s.origin, s.dir
 	if s.ray then O, u = s.ray[1], s.ray[2] end
@@ -11274,7 +11319,7 @@ function Flick3DState.watchAim(camera, part, x, y)
 	if not L or L.part ~= part or FrameId - L.frame > 2 then return false end
 	local jump = math.sqrt((x - L.x) ^ 2 + (y - L.y) ^ 2)
 	if jump > (view.X + view.Y) * 0.2 and look:Dot(L.look) > 0.995 then
-		Flick3DState.anomaly("3D tracking", "aim jump", string.format("%.0f px in one frame without camera turn", jump), 0.1)
+		Flick3DState.hold(0.1)
 		return true
 	end
 	return false
@@ -11282,27 +11327,16 @@ end
 
 function Flick3DState.viewWatch(camera)
 	if not camera then return end
-	local D = Flick3DState.diag
 	local view, fov, mode = camera.ViewportSize, camera.FieldOfView, UserInputService.MouseBehavior
-	local last = D.view
-	D.view = { size = view, fov = fov, mode = mode }
-	if not last then return end
-	local what
-	if last.size ~= view then
-		what = string.format("resolution %dx%d -> %dx%d", last.size.X, last.size.Y, view.X, view.Y)
-	elseif math.abs(last.fov - fov) > 0.5 then
-		what = string.format("FOV %.0f -> %.0f", last.fov, fov)
-	elseif last.mode ~= mode then
-		what = "mouse lock " .. last.mode.Name .. " -> " .. mode.Name
-	end
-	if not what then return end
+	local last = Flick3DState.viewLast
+	Flick3DState.viewLast = { size = view, fov = fov, mode = mode }
+	if not last or (last.size == view and math.abs(last.fov - fov) <= 0.5 and last.mode == mode) then return end
 	for _, r in pairs(Rem) do
 		if type(r) == "table" then r[1], r[2] = 0, 0 end
 	end
 	Flick3DState.lockRem[1], Flick3DState.lockRem[2] = 0, 0
 	Flick3DState.freeRem[1], Flick3DState.freeRem[2] = 0, 0
 	Flick3DState.lockSent, Flick3DState.freeSent, Flick3DState.lockLook, Flick3DState.lastAim = nil, nil, nil, nil
-	Flick3DState.anomaly("view", "view changed", what)
 end
 
 function Flick3DState.lockedCounts(camera, sx, sy)
@@ -11870,7 +11904,7 @@ local function aim3DStep(dt)
 		end
 	end
 	if Config.A3DPredictionEnabled and Config.A3DPredictionPing then
-		worldPosition += A3DGroup.relLead(part)
+		worldPosition = A3DGroup.leadFinal(camera, part, Flick3DState.predBase, worldPosition - Flick3DState.predBase, A3DGroup.relLead(part))
 	else
 		worldPosition += A3DGroup.replGap(part, now)
 	end
@@ -11897,7 +11931,7 @@ local function aim3DStep(dt)
 	end
 
 	if not Flick3DState.finite(projectedX, projectedY, worldPosition.X, worldPosition.Y, worldPosition.Z) then
-		Flick3DState.anomaly("3D tracking", "invalid projection", "aim point is NaN or infinite", 0.25)
+		Flick3DState.hold(0.25)
 		setA3DMarker(false)
 		return trackingActive
 	end
@@ -13226,6 +13260,7 @@ Theme.help = {
 	A3DPredLocal = "Compensates your own movement, so walking or strafing while you aim doesn't drag the aim behind the target.",
 	A3DPredLocalScale = "How much of your own movement is compensated. 1 is the default estimate.",
 	A3DPredShowArea = "Draws on screen where the target will be by the time your shot lands, using the same Adaptive Lead and factors. Put your cursor inside the drawn area and shoot to hit. Works even with Aim Assist off: it uses your aim target, or the player nearest to your cursor.",
+	A3DPredEdge = "Leads as far as possible while the aim point stays on the target's body: it aims at the edge of the silhouette closest to the predicted position, slightly inside it, instead of in front of it. Best for games that rewind hits to where you saw the target. Bullet drop and aim bias corrections still apply.",
 	A3DPredDistance = "Adds the time a projectile needs to reach the target at its current distance. Leave off for instant (hitscan) weapons.",
 	A3DPredBulletSpeed = "Projectile speed of your weapon in studs per second. 0 means instant (hitscan) and adds no travel time.",
 	A3DSpinEnabled = "Does a full 360 turn and finishes facing your target (your aim target, or the player nearest to your cursor), also matching its height. Uses the same Tracking Method as the aim (Camera or Mouse Move).",
@@ -28955,6 +28990,7 @@ do
 		})
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
 			createToggle(p, "Show Hit Area", "A3DPredShowArea")
+			createToggle(p, "Stay Inside Silhouette", "A3DPredEdge")
 		end)
 		do
 			local info = Instance.new("TextLabel")
@@ -29021,71 +29057,6 @@ do
 				end
 			end)
 		end
-	end)
-	createSection(p, "Diagnostics")
-	Theme.explain(p, "Records anything unusual the aim and prediction saw: invalid or jumping screen positions, oversized cursor moves (with the part of Logic that asked for them), lead jumps, latency steps and resolution, FOV or mouse-lock changes. When one happens, cursor output pauses briefly instead of moving on bad data.")
-	do
-		local diag = Instance.new("TextLabel")
-		diag.Size = UDim2.new(1, 0, 0, 18)
-		diag.AutomaticSize = Enum.AutomaticSize.Y
-		diag.TextWrapped = true
-		diag.TextXAlignment = Enum.TextXAlignment.Left
-		diag.TextYAlignment = Enum.TextYAlignment.Top
-		diag.BorderSizePixel = 0
-		diag.BackgroundColor3 = Theme.Elem
-		Theme.label(diag, 13, Theme.Sub)
-		diag.LayoutOrder = nextOrder(p)
-		diag.Parent = p.frame
-		Instance.new("UICorner", diag).CornerRadius = UDim.new(0, 5)
-		Theme.border(diag, Theme.Border)
-		local pad = Instance.new("UIPadding")
-		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 6), UDim.new(0, 6)
-		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 4), UDim.new(0, 4)
-		pad.Parent = diag
-		local function refresh()
-			local D = Flick3DState.diag
-			local counts = {}
-			for kind, c in pairs(D.counts) do counts[#counts + 1] = kind .. " " .. c end
-			table.sort(counts)
-			local lines = Flick3DState.diagText(4)
-			local moves = {}
-			for source, c in pairs(D.moves) do moves[#moves + 1] = source .. " " .. c end
-			table.sort(moves)
-			local text = #counts == 0 and "No anomalies recorded" or ("Anomalies: " .. table.concat(counts, ", "))
-			if #lines > 0 then text = text .. "\n" .. table.concat(lines, "\n") end
-			if #moves > 0 then text = text .. "\nCursor moves by source: " .. table.concat(moves, ", ") end
-			if clock() < D.holdUntil then text = text .. "\nCursor output paused" end
-			if diag.Text ~= text then diag.Text = text end
-		end
-		register(refresh, p)
-		task.spawn(function()
-			while diag.Parent and Screen.Parent do
-				if p.frame.Visible and WindowShown then refresh() end
-				task.wait(0.5)
-			end
-		end)
-	end
-	Theme.actionRow(p, "Diagnostics Report", "Copy", function()
-		local now = clock()
-		local D = Flick3DState.diag
-		local out = { "Logic diagnostics", A3DGroup.netText(now) }
-		for kind, c in pairs(D.counts) do out[#out + 1] = "count " .. kind .. ": " .. c end
-		for source, c in pairs(D.moves) do out[#out + 1] = "moves " .. source .. ": " .. c end
-		for _, line in ipairs(Flick3DState.diagText(40)) do out[#out + 1] = line end
-		local clip = setclipboard or toclipboard
-		if type(clip) == "function" and pcall(clip, table.concat(out, "\n")) then
-			Theme.notify("Diagnostics", "Report copied to the clipboard.")
-		else
-			Theme.notify("Diagnostics", "Your executor cannot copy to the clipboard.")
-		end
-	end)
-	Theme.actionRow(p, "Clear Diagnostics", "Clear", function()
-		local D = Flick3DState.diag
-		table.clear(D.log)
-		table.clear(D.counts)
-		table.clear(D.last)
-		table.clear(D.moves)
-		refreshAll()
 	end)
 end
 
