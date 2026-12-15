@@ -22139,6 +22139,35 @@ function WorldState.avatarCopy(wear)
 	end)
 end
 
+function WorldState.avatarFromCharacter(char)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (hum and char:FindFirstChild("HumanoidRootPart")) then return nil end
+	local okDesc, desc = pcall(hum.GetAppliedDescription, hum)
+	if not okDesc then desc = nil end
+	local was = char.Archivable
+	pcall(function() char.Archivable = true end)
+	local ok, look = pcall(char.Clone, char)
+	pcall(function() char.Archivable = was end)
+	if not (ok and look) then return nil end
+	for _, d in ipairs(look:GetChildren()) do
+		local keep = d:IsA("BasePart") or d:IsA("Accoutrement") or d:IsA("Clothing") or d:IsA("ShirtGraphic")
+			or d:IsA("BodyColors") or d:IsA("Humanoid") or d:IsA("CharacterMesh")
+		if not keep then d:Destroy() end
+	end
+	for _, d in ipairs(look:GetDescendants()) do
+		if d:IsA("BaseScript") or d:IsA("ForceField") or d:IsA("Sound") or d:IsA("ParticleEmitter") then
+			d:Destroy()
+		elseif d:IsA("BasePart") then
+			d.Anchored = false
+			d.LocalTransparencyModifier = 0
+		end
+	end
+	look.Name = LocalPlayer.Name
+	look:SetAttribute("User", LocalPlayer.Name)
+	if desc then pcall(WorldState.avatarTag, look, desc) end
+	return look, desc
+end
+
 function WorldState.avatarCurrent()
 	local A = WorldState.avatar
 	local char = LocalPlayer.Character
@@ -22868,7 +22897,16 @@ function WorldState.avatarView()
 		A.ownLoading = true
 		V.empty.Text = "Loading your avatar..."
 		task.spawn(function()
-			local own, desc = WorldState.avatarFetch(LocalPlayer.UserId, LocalPlayer.Name)
+			local result
+			task.spawn(function()
+				local ok, look, desc = pcall(WorldState.avatarFetch, LocalPlayer.UserId, LocalPlayer.Name)
+				if not result then result = { ok and look or nil, ok and desc or nil } end
+			end)
+			local started = clock()
+			while not result and clock() - started < 10 do task.wait(0.1) end
+			if not result then result = {} end
+			local own, desc = result[1], result[2]
+			if not own then own, desc = WorldState.avatarFromCharacter(LocalPlayer.Character) end
 			A.ownLoading = false
 			if own and not A.look then
 				A.own, A.ownDesc, A.ownR6 = own, desc, nil
@@ -22876,7 +22914,8 @@ function WorldState.avatarView()
 				WorldState.avatarView()
 				WorldState.avatarExplorer()
 			elseif not own then
-				V.empty.Text = "Could not load an avatar."
+				V.empty.Text = "Could not load your avatar. Click here to try again."
+				A.ownFailed = true
 			end
 		end)
 		return
@@ -23094,6 +23133,11 @@ function WorldState.avatarPanel(page)
 	local drag
 	vp.InputBegan:Connect(function(input)
 		local point = Vector2.new(input.Position.X, input.Position.Y)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and A.ownFailed and not (A.look or A.own) then
+			A.ownFailed = false
+			WorldState.avatarView()
+			return
+		end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			drag = { x = input.Position.X, at = point, yaw = A.yaw, moved = false }
 		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
