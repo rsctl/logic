@@ -605,6 +605,7 @@ local Config = {
 	UILayout = "Frames",
 	UITheme = "LogisticOne",
 	UINotices = true,
+	UIGlow = true,
 	UIAnimNotify = true,
 }
 local Defaults = table.clone(Config)
@@ -2036,6 +2037,69 @@ function Theme.border(inst, color, thickness)
 	return st
 end
 
+Theme.glows = setmetatable({}, { __mode = "k" })
+function Theme.glow(target, layers, step, strength, z)
+	local old = target:FindFirstChild("Glow")
+	if old then old:Destroy() end
+	local holder = Instance.new("Frame")
+	holder.Name = "Glow"
+	holder.BackgroundTransparency = 1
+	holder.BorderSizePixel = 0
+	holder.Active = false
+	holder.Size = UDim2.fromScale(1, 1)
+	holder.ZIndex = z
+	holder.Visible = Config.UIGlow ~= false
+	local corner = target:FindFirstChildOfClass("UICorner")
+	local radius = corner and corner.CornerRadius.Offset or 0
+	for i = 1, layers do
+		local d = (i - 1) * step
+		local f = Instance.new("Frame")
+		f.Name = "Layer"
+		f.BackgroundTransparency = 1
+		f.BorderSizePixel = 0
+		f.Active = false
+		f.ZIndex = z
+		f.Position = UDim2.fromOffset(-d, -d)
+		f.Size = UDim2.new(1, d * 2, 1, d * 2)
+		Instance.new("UICorner", f).CornerRadius = UDim.new(0, radius + d)
+		local st = Instance.new("UIStroke")
+		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		st.LineJoinMode = Enum.LineJoinMode.Round
+		st.Color = Theme.Accent
+		st.Thickness = step
+		local k = 1 - (i - 1) / layers
+		st.Transparency = 1 - strength * k * k
+		st:SetAttribute("GlowBase", st.Transparency)
+		st.Parent = f
+		f.Parent = holder
+	end
+	holder.Parent = target
+	Theme.glows[holder] = true
+	return holder
+end
+
+function Theme.glowIn(holder, time)
+	if not (holder and holder.Parent) then return end
+	for _, f in ipairs(holder:GetChildren()) do
+		local st = f:FindFirstChildOfClass("UIStroke")
+		local base = st and st:GetAttribute("GlowBase")
+		if base then
+			if Theme.animOn() then
+				st.Transparency = 1
+				Theme.tween(st, time or 0.3, { Transparency = base }, Enum.EasingStyle.Quad)
+			else
+				st.Transparency = base
+			end
+		end
+	end
+end
+
+function Theme.glowSync()
+	for holder in pairs(Theme.glows) do
+		if holder.Parent then holder.Visible = Config.UIGlow ~= false end
+	end
+end
+
 function Theme.closeDD()
 	local d = Theme.dd
 	if not d then return end
@@ -2422,7 +2486,7 @@ do
 end
 
 Theme.globalKeys = {
-	CPUMode = true, UILayout = true, UITheme = true, UINotices = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
+	CPUMode = true, UILayout = true, UITheme = true, UINotices = true, UIGlow = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
 	UIAnimWindow = true, UIAnimMinimize = true, UIAnimMenu = true, UIAnimNotify = true,
 }
 Theme.unsavedKeys = {
@@ -2586,6 +2650,7 @@ function Theme.animShow(target, key, opts)
 	local st = { tweens = {} }
 	st.finish = function(cancelled)
 		restore()
+		if not cancelled then Theme.glowIn(target:FindFirstChild("Glow")) end
 		if not cancelled and opts.done then opts.done() end
 	end
 	Theme.animState[target] = st
@@ -2766,6 +2831,7 @@ function Theme.bootLoading(overlay, fromCard)
 	card.Parent = overlay
 	Instance.new("UICorner", card).CornerRadius = Theme.Round
 	Theme.border(card, Theme.Border)
+	Theme.glow(card, 8, 2, 0.45, 50)
 	local plot = Instance.new("Frame")
 	plot.Position = UDim2.fromOffset(12, 12)
 	plot.Size = UDim2.fromOffset(52, 52)
@@ -3492,6 +3558,7 @@ do
         Size = UDim2.fromOffset(280, 300), BackgroundColor3 = Theme.Window, BorderSizePixel = 0,
         Active = true, ZIndex = 51,
     }, overlay)
+    Theme.glow(window, 8, 2, 0.45, 50)
     local accentBorder = mk("Frame", {
         Name = "AccentBorder", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
         BackgroundColor3 = Theme.Title, BorderSizePixel = 0, ZIndex = 51,
@@ -12131,6 +12198,13 @@ Screen.DescendantAdded:Connect(function(d)
 		local corner = d:FindFirstChildOfClass("UICorner") or Instance.new("UICorner")
 		corner.CornerRadius = Theme.Round
 		corner.Parent = d
+		d.Focused:Connect(function()
+			if d.TextEditable and Config.UIGlow ~= false then Theme.glow(d, 4, 1.5, 0.55, math.max(d.ZIndex - 1, 0)) end
+		end)
+		d.FocusLost:Connect(function()
+			local g = d:FindFirstChild("Glow")
+			if g then g:Destroy() end
+		end)
 	end)
 end)
 
@@ -12160,6 +12234,7 @@ Theme.stageInner.Size = UDim2.fromScale(1, 1)
 Theme.stageInner.Parent = Theme.stage
 Window.Parent = Theme.stageInner
 Theme.windowRef = Window
+Theme.windowGlow = Theme.glow(Window, 10, 2, 0.5, 0)
 local WindowScale = Instance.new("UIScale")
 WindowScale.Parent = Window
 Window.Visible = false
@@ -13134,6 +13209,7 @@ Theme.help = {
 	UIAnimWindow = "Animate the main window when you open or close it.",
 	UIAnimMinimize = "Smoothly collapse the window to its title bar and expand it again.",
 	UILayout = "Frames groups settings side by side. List stacks them in a single scrolling column.",
+	UIGlow = "A soft glow in the theme's accent color around the window, the login and loader cards, and the text box you are typing in.",
 	UINotices = "Show the pop-up messages in the corner, like Config loaded, saves, warnings and tips. Turn it off to keep the screen clean; it is saved for every game.",
 	UITheme = "Colors of the whole menu, the loader and the default FOV color. It is saved for every game. Colors made from mixes of the theme finish updating the next time you run the script.",
 	UIAnimMenu = "Animate menus, help popups, dialogs and the color picker as they open.",
@@ -29802,6 +29878,13 @@ do
 			task.delay(Theme.animOn() and 0.5 or 0, refreshAll)
 		end
 	end)
+	createToggle(look, "Glow", "UIGlow", {
+		onChange = function()
+			Theme.prefsSave()
+			Theme.glowSync()
+		end,
+		desc = "A soft glow in the theme's accent color around the window, the login and loader cards, and the text box you are typing in. It is saved for every game.",
+	})
 	createToggle(look, "Notifications", "UINotices", {
 		onChange = Theme.prefsSave,
 		desc = "Show the pop-up messages in the corner, like Config loaded, saves, warnings and tips. Turn it off to keep the screen clean; it is saved for every game.",
@@ -31573,6 +31656,7 @@ function Theme.windowFinish(show)
 	local st = Theme.windowMotion
 	Theme.windowMotion, Theme.winAnim = nil, false
 	Window.Visible = show
+	if show and st then Theme.glowIn(Theme.windowGlow) end
 	if st then
 		for _, edge in ipairs(st.lines) do edge:Destroy() end
 	end
