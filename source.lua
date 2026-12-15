@@ -12647,61 +12647,151 @@ Theme.statusBar = Instance.new("Frame")
 Theme.statusBar.Name = "Status"
 Theme.statusBar.Position = UDim2.new(0, 0, 1, -20)
 Theme.statusBar.Size = UDim2.new(1, 0, 0, 20)
-Theme.statusBar.BackgroundColor3 = Theme.Panel
+Theme.statusBar.BackgroundColor3 = Theme.Well
 Theme.statusBar.BorderSizePixel = 0
 Theme.statusBar.ClipsDescendants = true
 Theme.statusBar.Parent = Content
-Theme.border(Theme.statusBar, Theme.Border)
+Instance.new("UICorner", Theme.statusBar).CornerRadius = Theme.Corner
+Theme.termStroke = Theme.border(Theme.statusBar, Theme.Border)
 do
+	local mono = Enum.Font.Code
 	local prompt = Instance.new("TextLabel")
 	prompt.Name = "Prompt"
-	prompt.Size = UDim2.new(0, 18, 1, 0)
+	prompt.Position = UDim2.fromOffset(6, 0)
+	prompt.Size = UDim2.new(0, 14, 1, 0)
 	prompt.BackgroundTransparency = 1
 	prompt.Text = ">"
 	Theme.label(prompt, 13, Theme.Accent)
+	prompt.Font = mono
 	prompt.Parent = Theme.statusBar
 	local box = Instance.new("TextBox")
 	box.Name = "Command"
-	box.Position = UDim2.fromOffset(18, 0)
-	box.Size = UDim2.new(1, -24, 1, 0)
+	box.Position = UDim2.fromOffset(20, 0)
+	box.Size = UDim2.new(1, -96, 1, 0)
 	box.BackgroundTransparency = 1
 	box.ClearTextOnFocus = false
 	box.Text = ""
 	box.PlaceholderText = "Type a command  (help)"
-	Theme.label(box, 12, Theme.Text)
+	Theme.label(box, 13, Theme.Text)
+	box.Font = mono
 	box.PlaceholderColor3 = Theme.Sub
 	box.TextXAlignment = Enum.TextXAlignment.Left
 	box.TextTruncate = Enum.TextTruncate.AtEnd
 	box.Parent = Theme.statusBar
 	Theme.termBox = box
+	local keys = Instance.new("TextLabel")
+	keys.Name = "Keys"
+	keys.AnchorPoint = Vector2.new(1, 0)
+	keys.Position = UDim2.new(1, -6, 0, 0)
+	keys.Size = UDim2.new(0, 74, 1, 0)
+	keys.BackgroundTransparency = 1
+	keys.Text = "Tab  complete"
+	Theme.label(keys, 11, Theme.Sub)
+	keys.Font = mono
+	keys.TextXAlignment = Enum.TextXAlignment.Right
+	keys.Visible = false
+	keys.Parent = Theme.statusBar
+	Theme.termKeysHint = keys
+
+	local panel = Instance.new("Frame")
+	panel.Name = "TermPanel"
+	panel.AnchorPoint = Vector2.new(0, 1)
+	panel.Position = UDim2.new(0, 158, 1, -24)
+	panel.Size = UDim2.new(1, -158, 0, 120)
+	panel.BackgroundColor3 = Theme.Body
+	panel.BorderSizePixel = 0
+	panel.ZIndex = 40
+	panel.Visible = false
+	panel.Parent = Content
+	Instance.new("UICorner", panel).CornerRadius = Theme.Corner
+	Theme.border(panel, Theme.Border)
+	for i, color in ipairs({ Theme.Section, Theme.SectionShade }) do
+		local line = Instance.new("Frame")
+		line.Position = UDim2.fromOffset(0, i - 1)
+		line.Size = UDim2.new(1, 0, 0, 1)
+		line.BackgroundColor3 = color
+		line.BorderSizePixel = 0
+		line.ZIndex = 42
+		line.Parent = panel
+	end
+	local title = Instance.new("TextLabel")
+	title.Position = UDim2.fromOffset(8, 3)
+	title.Size = UDim2.new(1, -80, 0, 16)
+	title.BackgroundTransparency = 1
+	title.Text = "Output"
+	Theme.label(title, 13, Theme.Sub)
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.ZIndex = 41
+	title.Parent = panel
+	local function headButton(text, x, w)
+		local b = Instance.new("TextButton")
+		b.AnchorPoint = Vector2.new(1, 0)
+		b.Position = UDim2.new(1, x, 0, 3)
+		b.Size = UDim2.fromOffset(w, 15)
+		b.Text = text
+		b.ZIndex = 41
+		b.Parent = panel
+		Theme.roundButton(b)
+		Theme.label(b, 12, Theme.Text)
+		return b
+	end
+	local close = headButton("X", -5, 18)
+	local clear = headButton("Clear", -27, 40)
+	local split = Instance.new("Frame")
+	split.Position = UDim2.fromOffset(6, 21)
+	split.Size = UDim2.new(1, -12, 0, 1)
+	split.BackgroundColor3 = Theme.FrameLine
+	split.BorderSizePixel = 0
+	split.ZIndex = 41
+	split.Parent = panel
 	local log = Instance.new("ScrollingFrame")
 	log.Name = "TermLog"
-	log.AnchorPoint = Vector2.new(0, 1)
-	log.Position = UDim2.new(0, 0, 1, -21)
-	log.Size = UDim2.new(1, 0, 0, 0)
-	log.BackgroundColor3 = Theme.Well
+	log.Position = UDim2.fromOffset(0, 23)
+	log.Size = UDim2.new(1, 0, 1, -24)
+	log.BackgroundTransparency = 1
 	log.BorderSizePixel = 0
 	log.ScrollBarThickness = 3
-	log.ScrollBarImageColor3 = Theme.Border
+	log.ScrollBarImageColor3 = Theme.Accent
 	log.CanvasSize = UDim2.new()
 	log.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	log.ZIndex = 40
-	log.Visible = false
-	log.Parent = Content
-	Theme.border(log, Theme.Border)
+	log.ZIndex = 41
+	log.Parent = panel
 	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 6), UDim.new(0, 6)
-	pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
+	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 8), UDim.new(0, 8)
+	pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 2), UDim.new(0, 4)
 	pad.Parent = log
 	local list = Instance.new("UIListLayout")
 	list.SortOrder = Enum.SortOrder.LayoutOrder
 	list.Parent = log
 	list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		if log.Visible then Theme.termShow(true, Theme.termHold) end
+		if panel.Visible then Theme.termShow(true) end
 	end)
-	Theme.termLog, Theme.termList, Theme.termLines, Theme.termHistory, Theme.termIndex = log, list, 0, {}, 0
-end
+	close.MouseButton1Click:Connect(function() Theme.termShow(false) end)
+	clear.MouseButton1Click:Connect(function() Theme.termClear() end)
 
+	local suggest = Instance.new("Frame")
+	suggest.Name = "TermSuggest"
+	suggest.AnchorPoint = Vector2.new(0, 1)
+	suggest.Position = UDim2.new(0, 0, 1, -24)
+	suggest.Size = UDim2.fromOffset(300, 0)
+	suggest.AutomaticSize = Enum.AutomaticSize.Y
+	suggest.BackgroundColor3 = Theme.Body
+	suggest.BorderSizePixel = 0
+	suggest.ZIndex = 45
+	suggest.Visible = false
+	suggest.Parent = Content
+	Instance.new("UICorner", suggest).CornerRadius = Theme.Corner
+	Theme.border(suggest, Theme.Accent)
+	local spad = Instance.new("UIPadding")
+	spad.PaddingTop, spad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
+	spad.Parent = suggest
+	local slist = Instance.new("UIListLayout")
+	slist.SortOrder = Enum.SortOrder.LayoutOrder
+	slist.Parent = suggest
+
+	Theme.termLog, Theme.termPanel, Theme.termList, Theme.termLines, Theme.termHistory, Theme.termIndex = log, panel, list, 0, {}, 0
+	Theme.termSuggest, Theme.termPick, Theme.termMatches = suggest, 1, {}
+end
 
 local GlobalRefreshers = {}
 local Categories = {}
@@ -12712,24 +12802,26 @@ local function refreshAll()
 end
 
 
-function Theme.termShow(on, hold)
-	local log = Theme.termLog
-	if not log then return end
-	if on then
+function Theme.termShow(on)
+	local panel = Theme.termPanel
+	if not panel then return end
+	if on and Theme.termLines > 0 then
 		local scale = math.max(WindowScale.Scale, 0.01)
-		local h = math.min(Theme.termList.AbsoluteContentSize.Y / scale, 8 * 14) + 6
-		if log.Size.Y.Offset ~= h then log.Size = UDim2.new(1, 0, 0, h) end
-		Theme.termHold = hold
-		log.Visible = Theme.termLines > 0
-		log.CanvasPosition = Vector2.new(0, 1e6)
-		local token = (Theme.termToken or 0) + 1
-		Theme.termToken = token
-		task.delay(hold or 8, function()
-			if Theme.termToken == token and UserInputService:GetFocusedTextBox() ~= Theme.termBox then log.Visible = false end
-		end)
+		local h = math.clamp(Theme.termList.AbsoluteContentSize.Y / scale + 30, 60, 12 * 15 + 30)
+		if panel.Size.Y.Offset ~= h then panel.Size = UDim2.new(1, -158, 0, h) end
+		panel.Visible = true
+		Theme.termLog.CanvasPosition = Vector2.new(0, 1e6)
 	else
-		log.Visible = false
+		panel.Visible = false
 	end
+end
+
+function Theme.termClear()
+	for _, k in ipairs(Theme.termLog:GetChildren()) do
+		if k:IsA("TextLabel") then k:Destroy() end
+	end
+	Theme.termLines = 0
+	Theme.termShow(false)
 end
 
 function Theme.termPrint(text, color)
@@ -12745,21 +12837,102 @@ function Theme.termPrint(text, color)
 		l.BackgroundTransparency = 1
 		l.Text = line
 		Theme.label(l, 12, color or Theme.Text)
+		l.Font = Enum.Font.Code
+		l.TextStrokeTransparency = 1
 		l.TextXAlignment = Enum.TextXAlignment.Left
 		l.TextWrapped = true
-		l.ZIndex = 41
+		l.ZIndex = 42
 		l.Parent = log
 	end
-	local kids = log:GetChildren()
 	local lines = {}
-	for _, k in ipairs(kids) do
+	for _, k in ipairs(log:GetChildren()) do
 		if k:IsA("TextLabel") then lines[#lines + 1] = k end
 	end
-	if #lines > 80 then
+	if #lines > 120 then
 		table.sort(lines, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
-		for i = 1, #lines - 80 do lines[i]:Destroy() end
+		for i = 1, #lines - 120 do lines[i]:Destroy() end
 	end
 	Theme.termShow(true)
+end
+
+function Theme.termSuggestShow(text)
+	local frame = Theme.termSuggest
+	if not frame then return end
+	for _, k in ipairs(frame:GetChildren()) do
+		if k:IsA("GuiButton") then k:Destroy() end
+	end
+	local matches = {}
+	local word = text:match("^%s*(%S*)") or ""
+	local typing = text ~= "" and not text:match("^%s*%S+%s")
+	if typing then
+		local lower = word:lower()
+		for _, c in ipairs(Theme.termCommands) do
+			local name = c[1]:match("^(%S+)")
+			if name:sub(1, #lower) == lower then matches[#matches + 1] = c end
+		end
+	elseif text:match("^%s*%S+%s") then
+		local lower = word:lower()
+		for _, c in ipairs(Theme.termCommands) do
+			if c[1]:match("^(%S+)") == lower and c[1]:find(" ", 1, true) then matches[1] = c end
+		end
+	end
+	Theme.termMatches = matches
+	Theme.termPick = math.clamp(Theme.termPick or 1, 1, math.max(#matches, 1))
+	frame.Visible = #matches > 0 and UserInputService:GetFocusedTextBox() == Theme.termBox
+	if Theme.termKeysHint then Theme.termKeysHint.Visible = frame.Visible and typing end
+	for i, c in ipairs(matches) do
+		if i > 9 then break end
+		local picked = typing and i == Theme.termPick
+		local row = Instance.new("TextButton")
+		row.Size = UDim2.new(1, 0, 0, 17)
+		row.BackgroundColor3 = Theme.PickRow or Theme.Hover
+		row.BackgroundTransparency = picked and 0.35 or 1
+		row.BorderSizePixel = 0
+		row.AutoButtonColor = false
+		row.Text = ""
+		row.LayoutOrder = i
+		row.ZIndex = 46
+		row.Parent = frame
+		local cmd = Instance.new("TextLabel")
+		cmd.Position = UDim2.fromOffset(8, 0)
+		cmd.Size = UDim2.new(0, 150, 1, 0)
+		cmd.BackgroundTransparency = 1
+		cmd.Text = c[1]
+		Theme.label(cmd, 12, picked and Theme.Text or Theme.Accent)
+		cmd.Font = Enum.Font.Code
+		cmd.TextStrokeTransparency = 1
+		cmd.TextXAlignment = Enum.TextXAlignment.Left
+		cmd.TextTruncate = Enum.TextTruncate.AtEnd
+		cmd.ZIndex = 47
+		cmd.Parent = row
+		local desc = Instance.new("TextLabel")
+		desc.Position = UDim2.fromOffset(160, 0)
+		desc.Size = UDim2.new(1, -166, 1, 0)
+		desc.BackgroundTransparency = 1
+		desc.Text = c[2]
+		Theme.label(desc, 12, Theme.Sub)
+		desc.TextStrokeTransparency = 1
+		desc.TextXAlignment = Enum.TextXAlignment.Left
+		desc.TextTruncate = Enum.TextTruncate.AtEnd
+		desc.ZIndex = 47
+		desc.Parent = row
+		row.MouseButton1Click:Connect(function()
+			Theme.termComplete(c)
+		end)
+	end
+end
+
+function Theme.termComplete(c)
+	local box = Theme.termBox
+	c = c or Theme.termMatches[Theme.termPick or 1]
+	if not (box and c) then return end
+	local name = c[1]:match("^(%S+)")
+	box.Text = name .. (c[1]:find(" ", 1, true) and " " or "")
+	box.CursorPosition = #box.Text + 1
+	task.defer(function()
+		box:CaptureFocus()
+		box.CursorPosition = #box.Text + 1
+	end)
 end
 
 function Theme.termKey(name)
@@ -12840,15 +13013,12 @@ function Theme.termRun(line)
 	for w in line:gmatch("%S+") do args[#args + 1] = w end
 	local cmd = string.lower(args[1] or "")
 	local rest = line:match("^%s*%S+%s+(.-)%s*$") or ""
-	P("> " .. line, S)
+	P("> " .. line, Theme.Accent)
 	if cmd == "help" or cmd == "?" then
-		for _, c in ipairs(Theme.termCommands) do P(c[1] .. "  —  " .. c[2], Theme.Text) end
+		P("Commands  (Tab completes, Up/Down history, Esc closes this panel)", S)
+		for _, c in ipairs(Theme.termCommands) do P(string.format("  %-26s %s", c[1], c[2]), Theme.Text) end
 	elseif cmd == "clear" or cmd == "cls" then
-		for _, k in ipairs(Theme.termLog:GetChildren()) do
-			if k:IsA("TextLabel") then k:Destroy() end
-		end
-		Theme.termLines = 0
-		Theme.termShow(false)
+		Theme.termClear()
 	elseif cmd == "find" then
 		local q = string.lower(rest)
 		if q == "" then return P("Usage: find <text>", E) end
@@ -12983,10 +13153,24 @@ end
 
 do
 	local box = Theme.termBox
+	local stroke = Theme.termStroke
 	box.Focused:Connect(function()
-		if Theme.termLines > 0 then Theme.termShow(true, 30) end
+		if stroke then stroke.Color = Theme.Accent end
+		Theme.termPick = 1
+		Theme.termSuggestShow(box.Text)
+	end)
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		local text = box.Text
+		if text:find("\t", 1, true) then
+			box.Text = text:gsub("\t", "")
+			Theme.termComplete()
+			return
+		end
+		Theme.termPick = 1
+		Theme.termSuggestShow(text)
 	end)
 	box.FocusLost:Connect(function(enter)
+		if stroke then stroke.Color = Theme.Border end
 		local text = box.Text
 		if enter and text:match("%S") then
 			local h = Theme.termHistory
@@ -12998,15 +13182,33 @@ do
 			if not ok then Theme.termPrint("Error: " .. tostring(err), Theme.DangerText) end
 			task.defer(function() box:CaptureFocus() end)
 		else
-			Theme.termShow(true, 4)
+			task.defer(function()
+				if UserInputService:GetFocusedTextBox() ~= box then Theme.termSuggest.Visible = false end
+			end)
 		end
 	end)
 	bind(UserInputService.InputBegan, function(input)
+		local key = input.KeyCode
+		if key == Enum.KeyCode.Escape and Theme.termPanel and Theme.termPanel.Visible then
+			Theme.termShow(false)
+		end
 		if UserInputService:GetFocusedTextBox() ~= box then return end
+		local matches = Theme.termMatches or {}
+		local listing = Theme.termSuggest.Visible and #matches > 1 and not box.Text:match("^%s*%S+%s")
+		if key == Enum.KeyCode.Tab then
+			Theme.termComplete()
+			return
+		end
+		if listing and (key == Enum.KeyCode.Up or key == Enum.KeyCode.Down) then
+			local n = math.min(#matches, 9)
+			Theme.termPick = ((Theme.termPick or 1) - 1 + (key == Enum.KeyCode.Down and 1 or -1)) % n + 1
+			Theme.termSuggestShow(box.Text)
+			return
+		end
 		local h = Theme.termHistory
-		if input.KeyCode == Enum.KeyCode.Up then
+		if key == Enum.KeyCode.Up then
 			Theme.termIndex = math.max(1, Theme.termIndex - 1)
-		elseif input.KeyCode == Enum.KeyCode.Down then
+		elseif key == Enum.KeyCode.Down then
 			Theme.termIndex = math.min(#h + 1, Theme.termIndex + 1)
 		else
 			return
@@ -23100,13 +23302,15 @@ function WorldState.avatarPanel(page)
 	cam.Parent = vp
 	vp.CurrentCamera = cam
 	local empty = Instance.new("TextLabel")
-	empty.Size = UDim2.fromScale(1, 1)
+	empty.Position = vp.Position
+	empty.Size = vp.Size
 	empty.BackgroundTransparency = 1
 	empty.TextWrapped = true
 	empty.Text = ""
 	empty.Visible = false
+	empty.Active = false
 	Theme.label(empty, 14, Theme.Sub)
-	empty.Parent = vp
+	empty.Parent = body
 	local hint = Instance.new("TextLabel")
 	hint.AnchorPoint = Vector2.new(0, 1)
 	hint.Position = UDim2.new(0, 6, 1, -3)
