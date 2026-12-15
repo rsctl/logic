@@ -21456,10 +21456,16 @@ end
 
 function WorldState.avatarRedress(char, look)
 	local A = WorldState.avatar
-	local rec = A.applied[char]
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not (rec and hum and rec.look == look and hum.Health > 0) then return end
-	WorldState.avatarApply(char, hum, look, rec.owner)
+	A.redressToken = A.redressToken or setmetatable({}, { __mode = "k" })
+	local token = (A.redressToken[char] or 0) + 1
+	A.redressToken[char] = token
+	task.delay(0.3, function()
+		if A.redressToken[char] ~= token then return end
+		local rec = A.applied[char]
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not (rec and hum and rec.look == look and hum.Health > 0) then return end
+		WorldState.avatarApply(char, hum, look, rec.owner)
+	end)
 end
 
 WorldState.avatarMoveSlots = { idle = true, walk = true, run = true, jump = true, fall = true, climb = true, swim = true, swimidle = true }
@@ -28576,18 +28582,42 @@ function WorldState.savedThumb(r, entry)
 			r.icon.Image = fallback
 			return
 		end
-		r.icon.Image = ""
-		local copy = WorldState.avatarKeep(model)
-		if not copy then return end
-		for _, d in ipairs(copy:GetDescendants()) do
-			if d:IsA("BasePart") then d.Anchored = true end
+		local okRig, copy = pcall(WorldState.avatarRig, model, "R15")
+		if not (okRig and copy) then
+			r.icon.Image = fallback
+			return
 		end
+		r.icon.Image = ""
 		local root = copy:FindFirstChild("HumanoidRootPart")
-		local okBox, cf, size = pcall(copy.GetBoundingBox, copy)
-		if not okBox then return end
-		local look = root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
-		local dist = (size.Y * 0.5) / math.tan(math.rad(15)) * 1.08
-		r.bodyCam.CFrame = CFrame.lookAt(cf.Position + look * dist, cf.Position)
+		local basis = root and (root.CFrame - root.CFrame.Position) or CFrame.new()
+		local lo, hi
+		for _, part in ipairs(copy:GetChildren()) do
+			if part:IsA("BasePart") and WorldState.avatarLimbs[part.Name] and part.Transparency < 1 then
+				local half = part.Size * 0.5
+				for _, sx in ipairs({ -1, 1 }) do
+					for _, sy in ipairs({ -1, 1 }) do
+						for _, sz in ipairs({ -1, 1 }) do
+							local p = basis:PointToObjectSpace((part.CFrame * CFrame.new(half.X * sx, half.Y * sy, half.Z * sz)).Position)
+							lo = lo and Vector3.new(math.min(lo.X, p.X), math.min(lo.Y, p.Y), math.min(lo.Z, p.Z)) or p
+							hi = hi and Vector3.new(math.max(hi.X, p.X), math.max(hi.Y, p.Y), math.max(hi.Z, p.Z)) or p
+						end
+					end
+				end
+			end
+		end
+		if not lo then
+			local okBox, cf, size = pcall(copy.GetBoundingBox, copy)
+			if not okBox then return end
+			lo, hi = basis:PointToObjectSpace(cf.Position) - size * 0.5, basis:PointToObjectSpace(cf.Position) + size * 0.5
+		end
+		local center = basis:PointToWorldSpace((lo + hi) * 0.5)
+		local extent = hi - lo
+		local box = r.body.AbsoluteSize
+		local aspect = (box.X > 0 and box.Y > 0) and box.X / box.Y or 28 / 36
+		local tanV = math.tan(math.rad(r.bodyCam.FieldOfView * 0.5))
+		local dist = math.max((extent.Y * 0.5) / tanV, (extent.X * 0.5) / (tanV * aspect)) * 1.03 + extent.Z * 0.5
+		local front = basis.LookVector
+		r.bodyCam.CFrame = CFrame.lookAt(center + front * dist, center)
 		copy.Parent = r.body
 	end
 	local cached = S.thumbs[key]
