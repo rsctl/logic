@@ -2158,9 +2158,23 @@ function Theme.border(inst, color, thickness)
 end
 
 Theme.glows = setmetatable({}, { __mode = "k" })
+Theme.glowOf = setmetatable({}, { __mode = "k" })
+function Theme.glowFlow(inst)
+	if not inst:IsA("GuiObject") then return false end
+	return inst.AutomaticSize ~= Enum.AutomaticSize.None or inst:FindFirstChildWhichIsA("UIGridStyleLayout") ~= nil
+end
+
+function Theme.glowOff(target)
+	local old = Theme.glowOf[target]
+	Theme.glowOf[target] = nil
+	if old then
+		Theme.glows[old] = nil
+		old:Destroy()
+	end
+end
+
 function Theme.glow(target, layers, step, strength, z)
-	local old = target:FindFirstChild("Glow")
-	if old then old:Destroy() end
+	Theme.glowOff(target)
 	local holder = Instance.new("Frame")
 	holder.Name = "Glow"
 	holder.BackgroundTransparency = 1
@@ -2195,8 +2209,55 @@ function Theme.glow(target, layers, step, strength, z)
 		st.Parent = f
 		f.Parent = holder
 	end
-	holder.Parent = target
-	Theme.glows[holder] = true
+	Theme.glowOf[target] = holder
+	if not Theme.glowFlow(target) then
+		holder.Parent = target
+		Theme.glows[holder] = true
+		local watch
+		watch = target.ChildAdded:Connect(function(child)
+			if not child:IsA("UIGridStyleLayout") then return end
+			watch:Disconnect()
+			if Theme.glowOf[target] == holder then Theme.glow(target, layers, step, strength, z) end
+		end)
+		holder.Destroying:Connect(function() watch:Disconnect() end)
+		return holder
+	end
+	local host = target.Parent
+	while host and host:IsA("GuiObject") and Theme.glowFlow(host) do host = host.Parent end
+	if not (host and host:IsA("GuiBase2d")) then
+		holder:Destroy()
+		Theme.glowOf[target] = nil
+		return nil
+	end
+	local function sync()
+		if not holder.Parent then return end
+		if not target:IsDescendantOf(host) then
+			Theme.glowOff(target)
+			return
+		end
+		local shown = Config.UIGlow ~= false
+		local node = target
+		while shown and node and node ~= host do
+			if node:IsA("GuiObject") and not node.Visible then shown = false end
+			node = node.Parent
+		end
+		local p, size, base = target.AbsolutePosition, target.AbsoluteSize, host.AbsolutePosition
+		holder.Position = UDim2.fromOffset(p.X - base.X, p.Y - base.Y)
+		holder.Size = UDim2.fromOffset(size.X, size.Y)
+		holder.Visible = shown
+	end
+	holder.Parent = host
+	Theme.glows[holder] = sync
+	local conns = {
+		target:GetPropertyChangedSignal("AbsolutePosition"):Connect(sync),
+		target:GetPropertyChangedSignal("AbsoluteSize"):Connect(sync),
+		target:GetPropertyChangedSignal("Visible"):Connect(sync),
+		target.AncestryChanged:Connect(sync),
+	}
+	holder.Destroying:Connect(function()
+		for _, c in ipairs(conns) do c:Disconnect() end
+	end)
+	sync()
 	return holder
 end
 
@@ -2217,8 +2278,10 @@ function Theme.glowIn(holder, time)
 end
 
 function Theme.glowSync()
-	for holder in pairs(Theme.glows) do
-		if holder.Parent then holder.Visible = Config.UIGlow ~= false end
+	for holder, sync in pairs(Theme.glows) do
+		if holder.Parent then
+			if type(sync) == "function" then sync() else holder.Visible = Config.UIGlow ~= false end
+		end
 	end
 end
 
@@ -2782,7 +2845,7 @@ function Theme.animShow(target, key, opts)
 	local st = { tweens = {} }
 	st.finish = function(cancelled)
 		restore()
-		if not cancelled then Theme.glowIn(target:FindFirstChild("Glow")) end
+		if not cancelled then Theme.glowIn(Theme.glowOf[target]) end
 		if not cancelled and opts.done then opts.done() end
 	end
 	Theme.animState[target] = st
@@ -12346,10 +12409,7 @@ Screen.DescendantAdded:Connect(function(d)
 		d.Focused:Connect(function()
 			if d.TextEditable and Config.UIGlow ~= false then Theme.glow(d, 4, 1.5, 0.55, math.max(d.ZIndex - 1, 0)) end
 		end)
-		d.FocusLost:Connect(function()
-			local g = d:FindFirstChild("Glow")
-			if g then g:Destroy() end
-		end)
+		d.FocusLost:Connect(function() Theme.glowOff(d) end)
 	end)
 end)
 
