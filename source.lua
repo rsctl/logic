@@ -12575,7 +12575,7 @@ end
 local PagesHolder = Instance.new("Frame")
 PagesHolder.Name = "Pages"
 PagesHolder.Position = UDim2.fromOffset(158, 0)
-PagesHolder.Size = UDim2.new(1, -158, 1, 0)
+PagesHolder.Size = UDim2.new(1, -158, 1, -24)
 PagesHolder.BackgroundColor3 = Theme.Panel
 PagesHolder.BorderSizePixel = 0
 PagesHolder.ClipsDescendants = true
@@ -12589,7 +12589,7 @@ function Theme.navEnter(category)
 		veils = {}
 		for i, spec in ipairs({
 			{ PagesHolder, UDim2.fromScale(0, 0), UDim2.fromScale(1, 1) },
-			{ Content, UDim2.fromOffset(0, 0), UDim2.new(0, 150, 1, 0) },
+			{ Content, UDim2.fromOffset(0, 0), UDim2.new(0, 150, 1, -24) },
 		}) do
 			local box = Instance.new("Frame")
 			box.Name = "Sweep"
@@ -12643,6 +12643,66 @@ function Theme.navEnter(category)
 	end
 end
 
+Theme.statusBar = Instance.new("Frame")
+Theme.statusBar.Name = "Status"
+Theme.statusBar.Position = UDim2.new(0, 0, 1, -20)
+Theme.statusBar.Size = UDim2.new(1, 0, 0, 20)
+Theme.statusBar.BackgroundColor3 = Theme.Panel
+Theme.statusBar.BorderSizePixel = 0
+Theme.statusBar.ClipsDescendants = true
+Theme.statusBar.Parent = Content
+Theme.border(Theme.statusBar, Theme.Border)
+do
+	local prompt = Instance.new("TextLabel")
+	prompt.Name = "Prompt"
+	prompt.Size = UDim2.new(0, 18, 1, 0)
+	prompt.BackgroundTransparency = 1
+	prompt.Text = ">"
+	Theme.label(prompt, 13, Theme.Accent)
+	prompt.Parent = Theme.statusBar
+	local box = Instance.new("TextBox")
+	box.Name = "Command"
+	box.Position = UDim2.fromOffset(18, 0)
+	box.Size = UDim2.new(1, -24, 1, 0)
+	box.BackgroundTransparency = 1
+	box.ClearTextOnFocus = false
+	box.Text = ""
+	box.PlaceholderText = "Type a command  (help)"
+	Theme.label(box, 12, Theme.Text)
+	box.PlaceholderColor3 = Theme.Sub
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.TextTruncate = Enum.TextTruncate.AtEnd
+	box.Parent = Theme.statusBar
+	Theme.termBox = box
+	local log = Instance.new("ScrollingFrame")
+	log.Name = "TermLog"
+	log.AnchorPoint = Vector2.new(0, 1)
+	log.Position = UDim2.new(0, 0, 1, -21)
+	log.Size = UDim2.new(1, 0, 0, 0)
+	log.BackgroundColor3 = Theme.Well
+	log.BorderSizePixel = 0
+	log.ScrollBarThickness = 3
+	log.ScrollBarImageColor3 = Theme.Border
+	log.CanvasSize = UDim2.new()
+	log.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	log.ZIndex = 40
+	log.Visible = false
+	log.Parent = Content
+	Theme.border(log, Theme.Border)
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 6), UDim.new(0, 6)
+	pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
+	pad.Parent = log
+	local list = Instance.new("UIListLayout")
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Parent = log
+	list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		if log.Visible then Theme.termShow(true, Theme.termHold) end
+	end)
+	Theme.termLog, Theme.termList, Theme.termLines, Theme.termHistory, Theme.termIndex = log, list, 0, {}, 0
+end
+
+
 local GlobalRefreshers = {}
 local Categories = {}
 local ActiveCategory = nil
@@ -12651,6 +12711,310 @@ local function refreshAll()
 	UIDirty = true
 end
 
+
+function Theme.termShow(on, hold)
+	local log = Theme.termLog
+	if not log then return end
+	if on then
+		local scale = math.max(WindowScale.Scale, 0.01)
+		local h = math.min(Theme.termList.AbsoluteContentSize.Y / scale, 8 * 14) + 6
+		if log.Size.Y.Offset ~= h then log.Size = UDim2.new(1, 0, 0, h) end
+		Theme.termHold = hold
+		log.Visible = Theme.termLines > 0
+		log.CanvasPosition = Vector2.new(0, 1e6)
+		local token = (Theme.termToken or 0) + 1
+		Theme.termToken = token
+		task.delay(hold or 8, function()
+			if Theme.termToken == token and UserInputService:GetFocusedTextBox() ~= Theme.termBox then log.Visible = false end
+		end)
+	else
+		log.Visible = false
+	end
+end
+
+function Theme.termPrint(text, color)
+	local log = Theme.termLog
+	if not log then return end
+	for line in (tostring(text) .. "\n"):gmatch("(.-)\n") do
+		Theme.termLines += 1
+		local l = Instance.new("TextLabel")
+		l.Name = "Line"
+		l.LayoutOrder = Theme.termLines
+		l.Size = UDim2.new(1, -4, 0, 0)
+		l.AutomaticSize = Enum.AutomaticSize.Y
+		l.BackgroundTransparency = 1
+		l.Text = line
+		Theme.label(l, 12, color or Theme.Text)
+		l.TextXAlignment = Enum.TextXAlignment.Left
+		l.TextWrapped = true
+		l.ZIndex = 41
+		l.Parent = log
+	end
+	local kids = log:GetChildren()
+	local lines = {}
+	for _, k in ipairs(kids) do
+		if k:IsA("TextLabel") then lines[#lines + 1] = k end
+	end
+	if #lines > 80 then
+		table.sort(lines, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+		for i = 1, #lines - 80 do lines[i]:Destroy() end
+	end
+	Theme.termShow(true)
+end
+
+function Theme.termKey(name)
+	if not Theme.termKeys then
+		local map = {}
+		for k in pairs(Defaults) do map[string.lower(k)] = k end
+		Theme.termKeys = map
+	end
+	return Theme.termKeys[string.lower(name or "")]
+end
+
+function Theme.termValue(v)
+	local t = typeof(v)
+	if t == "Color3" then
+		return string.format("%d, %d, %d", math.floor(v.R * 255 + 0.5), math.floor(v.G * 255 + 0.5), math.floor(v.B * 255 + 0.5))
+	elseif t == "EnumItem" then
+		return v.Name
+	elseif t == "boolean" then
+		return v and "on" or "off"
+	elseif t == "number" then
+		return (math.floor(v) == v) and tostring(v) or string.format("%.3f", v)
+	end
+	return tostring(v)
+end
+
+function Theme.termParse(key, raw)
+	local cur = Defaults[key]
+	local t = typeof(cur)
+	if t == "boolean" then
+		local l = string.lower(raw)
+		if l == "true" or l == "on" or l == "1" or l == "yes" then return true end
+		if l == "false" or l == "off" or l == "0" or l == "no" then return false end
+		return nil, "expected on or off"
+	elseif t == "number" then
+		local n = tonumber(raw)
+		if not n then return nil, "expected a number" end
+		return n
+	elseif t == "Color3" then
+		local r, g, b = raw:match("^(%d+)[,%s]+(%d+)[,%s]+(%d+)$")
+		if r then return Color3.fromRGB(math.clamp(tonumber(r), 0, 255), math.clamp(tonumber(g), 0, 255), math.clamp(tonumber(b), 0, 255)) end
+		local hex = raw:match("^#?(%x%x%x%x%x%x)$")
+		if hex then return Color3.fromRGB(tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16)) end
+		return nil, "expected r, g, b or #hex"
+	elseif t == "string" then
+		return raw
+	elseif t == "EnumItem" then
+		local ok, item = pcall(function() return cur.EnumType[raw] end)
+		if ok and item then return item end
+		return nil, "unknown " .. tostring(cur.EnumType) .. " name"
+	end
+	return nil, "this setting can't be changed from the command bar"
+end
+
+Theme.termCommands = {
+	{ "help", "List commands" },
+	{ "clear", "Clear the output" },
+	{ "find <text>", "Search settings by name" },
+	{ "get <setting>", "Show a setting" },
+	{ "set <setting> <value>", "Change a setting (on/off, number, text, r,g,b)" },
+	{ "toggle <setting>", "Flip an on/off setting" },
+	{ "reset <setting>", "Restore a setting's default" },
+	{ "status", "Aim, targets and movement state" },
+	{ "target", "Current 3D target, lead and weapon learning" },
+	{ "weapon [reset]", "What Adaptive Lead learned about your tool" },
+	{ "ping", "Round trip, network ping and jitter" },
+	{ "fps", "Frame rate and frame time" },
+	{ "game", "Place, server and player count" },
+	{ "players", "Everyone in the server with distance and health" },
+	{ "me", "Your position, speed and health" },
+	{ "theme [name]", "List or apply a theme" },
+	{ "copy <jobid|pos|placeid>", "Copy to the clipboard" },
+	{ "rejoin", "Rejoin this same server" },
+}
+
+function Theme.termRun(line)
+	local P, E, S = Theme.termPrint, Theme.DangerText, Theme.Sub
+	local args = {}
+	for w in line:gmatch("%S+") do args[#args + 1] = w end
+	local cmd = string.lower(args[1] or "")
+	local rest = line:match("^%s*%S+%s+(.-)%s*$") or ""
+	P("> " .. line, S)
+	if cmd == "help" or cmd == "?" then
+		for _, c in ipairs(Theme.termCommands) do P(c[1] .. "  —  " .. c[2], Theme.Text) end
+	elseif cmd == "clear" or cmd == "cls" then
+		for _, k in ipairs(Theme.termLog:GetChildren()) do
+			if k:IsA("TextLabel") then k:Destroy() end
+		end
+		Theme.termLines = 0
+		Theme.termShow(false)
+	elseif cmd == "find" then
+		local q = string.lower(rest)
+		if q == "" then return P("Usage: find <text>", E) end
+		local hits = {}
+		for k in pairs(Defaults) do
+			if string.find(string.lower(k), q, 1, true) then hits[#hits + 1] = k end
+		end
+		table.sort(hits)
+		for i = 1, math.min(#hits, 14) do P(hits[i] .. " = " .. Theme.termValue(Config[hits[i]])) end
+		if #hits == 0 then P("No setting matches \"" .. rest .. "\"", E) elseif #hits > 14 then P((#hits - 14) .. " more, refine the search", S) end
+	elseif cmd == "get" or cmd == "toggle" or cmd == "reset" or cmd == "set" then
+		local key = Theme.termKey(args[2])
+		if not key then return P("Unknown setting. Use find <text>.", E) end
+		if cmd == "get" then
+			P(key .. " = " .. Theme.termValue(Config[key]) .. "   (default " .. Theme.termValue(Defaults[key]) .. ")")
+			return
+		end
+		local value, err
+		if cmd == "toggle" then
+			if typeof(Config[key]) ~= "boolean" then return P(key .. " is not an on/off setting", E) end
+			value = not Config[key]
+		elseif cmd == "reset" then
+			value = Defaults[key]
+		else
+			local raw = line:match("^%s*%S+%s+%S+%s+(.-)%s*$") or ""
+			if raw == "" then return P("Usage: set <setting> <value>", E) end
+			value, err = Theme.termParse(key, raw)
+			if value == nil then return P(err, E) end
+		end
+		Config[key] = value
+		refreshAll()
+		P(key .. " = " .. Theme.termValue(value), Theme.Accent)
+	elseif cmd == "status" then
+		P(Theme.termStatus or "Open the menu once to read the status", Theme.Text)
+	elseif cmd == "target" then
+		local part = Target3D and Target3D.part
+		if not part or not part.Parent then return P("No 3D target", S) end
+		local model = part:FindFirstAncestorOfClass("Model")
+		local hum = model and model:FindFirstChildOfClass("Humanoid")
+		local cam = workspace.CurrentCamera
+		P(string.format("%s  (%s)  %.0f studs  health %s", model and model.Name or "?", part.Name,
+			cam and (part.Position - cam.CFrame.Position).Magnitude or 0, hum and string.format("%.0f/%.0f", hum.Health, hum.MaxHealth) or "-"))
+		local d = A3DGroup.ppInfo
+		if d and d.time and clock() - d.time < 1 then
+			P(string.format("Lead %d ms  |  speed %.1f st/s  |  confidence %d%%  |  round trip %d ms", math.floor((d.lead or 0) * 1000 + 0.5),
+				d.speed or 0, math.floor((d.confidence or 0) * 100 + 0.5), math.floor((d.rtt or 0) * 1000 + 0.5)))
+		else
+			P("Prediction is idle", S)
+		end
+	elseif cmd == "weapon" then
+		local W = A3DGroup.weapon()
+		if string.lower(args[2] or "") == "reset" then
+			A3DGroup.wlBank[W.key] = nil
+			return P("Forgot everything learned for " .. W.key, Theme.Accent)
+		end
+		P(string.format("%s: %s, %d shots, %d useful", W.key, W.kind, W.shots, math.floor(W.info or 0)))
+		if W.kind == "Projectile" then P(string.format("Bullet %.0f st/s, drop %.0f st/s2", W.speed, W.drop)) end
+		if W.bn >= 3 then P(string.format("Aim offset %.2f, %.2f degrees", math.deg(W.bx), math.deg(W.by))) end
+		P(W.learned and string.format("Learned timing %+d ms over round trip (%d%% weight)", math.floor(W.learned * 1000 + 0.5), math.floor(W.weight * 100 + 0.5)) or "No timing learned yet", S)
+	elseif cmd == "ping" then
+		local rtt = A3DGroup.rtt(clock())
+		P(string.format("Round trip %d ms  |  network ping %d ms  |  jitter %d ms", math.floor(rtt * 1000 + 0.5),
+			math.floor((A3DGroup.pingValue or 0) * 1000 + 0.5), math.floor((A3DGroup.pingJitter or 0) * 1000 + 0.5)))
+	elseif cmd == "fps" then
+		local dt = Flick3DState.frameDt or 1 / 60
+		P(string.format("%.0f fps  |  %.1f ms per frame  |  physics %.0f fps", 1 / math.max(dt, 1e-3), dt * 1000, workspace:GetRealPhysicsFPS()))
+	elseif cmd == "game" then
+		P(string.format("Place %d  (version %d)  |  %d/%d players  |  server up %d min", game.PlaceId, game.PlaceVersion,
+			#Players:GetPlayers(), Players.MaxPlayers, math.floor(workspace.DistributedGameTime / 60)))
+		P("Job " .. (game.JobId ~= "" and game.JobId or "(studio)"), S)
+		task.spawn(function()
+			local ok, info = pcall(function() return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId) end)
+			if ok and info and info.Name then P("Name: " .. info.Name .. (info.Creator and info.Creator.Name and ("  by " .. info.Creator.Name) or "")) end
+		end)
+	elseif cmd == "players" then
+		local mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		local rows = {}
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local char = plr.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local dist = (root and mine) and (root.Position - mine.Position).Magnitude or math.huge
+			rows[#rows + 1] = { dist, string.format("%s (@%s)  %s  %s  %s", plr.DisplayName, plr.Name, plr.Team and plr.Team.Name or "no team",
+				hum and string.format("%.0f hp", hum.Health) or "-", dist < math.huge and string.format("%.0f st", dist) or "") }
+		end
+		table.sort(rows, function(a, b) return a[1] < b[1] end)
+		for _, r in ipairs(rows) do P(r[2]) end
+	elseif cmd == "me" then
+		local char = LocalPlayer.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not root then return P("No character", E) end
+		local p, v = root.Position, root.AssemblyLinearVelocity
+		P(string.format("Position %.1f, %.1f, %.1f  |  speed %.1f st/s", p.X, p.Y, p.Z, v.Magnitude))
+		if hum then P(string.format("Health %.0f/%.0f  |  WalkSpeed %.0f  |  JumpPower %.0f  |  %s", hum.Health, hum.MaxHealth, hum.WalkSpeed, hum.JumpPower, hum:GetState().Name)) end
+	elseif cmd == "theme" then
+		if rest == "" then return P("Themes: " .. table.concat(Theme.paletteNames(), ", ")) end
+		for _, name in ipairs(Theme.paletteNames()) do
+			if string.lower(name) == string.lower(rest) then
+				Config.UITheme = name
+				refreshAll()
+				return P("Theme: " .. name, Theme.Accent)
+			end
+		end
+		P("Unknown theme", E)
+	elseif cmd == "copy" then
+		local what = string.lower(args[2] or "")
+		local text
+		if what == "jobid" then
+			text = game.JobId
+		elseif what == "placeid" then
+			text = tostring(game.PlaceId)
+		elseif what == "pos" then
+			local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			text = root and string.format("%.2f, %.2f, %.2f", root.Position.X, root.Position.Y, root.Position.Z)
+		end
+		if not text then return P("Usage: copy <jobid|pos|placeid>", E) end
+		local clip = setclipboard or toclipboard
+		if type(clip) ~= "function" then return P("Your executor can't copy to the clipboard", E) end
+		pcall(clip, text)
+		P("Copied " .. text, Theme.Accent)
+	elseif cmd == "rejoin" then
+		P("Rejoining this server...", Theme.Accent)
+		task.spawn(function()
+			local ok = pcall(function() game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
+			if not ok then P("Rejoin failed", E) end
+		end)
+	elseif cmd ~= "" then
+		P("Unknown command. Type help.", E)
+	end
+end
+
+do
+	local box = Theme.termBox
+	box.Focused:Connect(function()
+		if Theme.termLines > 0 then Theme.termShow(true, 30) end
+	end)
+	box.FocusLost:Connect(function(enter)
+		local text = box.Text
+		if enter and text:match("%S") then
+			local h = Theme.termHistory
+			if h[#h] ~= text then h[#h + 1] = text end
+			if #h > 40 then table.remove(h, 1) end
+			Theme.termIndex = #h + 1
+			box.Text = ""
+			local ok, err = pcall(Theme.termRun, text)
+			if not ok then Theme.termPrint("Error: " .. tostring(err), Theme.DangerText) end
+			task.defer(function() box:CaptureFocus() end)
+		else
+			Theme.termShow(true, 4)
+		end
+	end)
+	bind(UserInputService.InputBegan, function(input)
+		if UserInputService:GetFocusedTextBox() ~= box then return end
+		local h = Theme.termHistory
+		if input.KeyCode == Enum.KeyCode.Up then
+			Theme.termIndex = math.max(1, Theme.termIndex - 1)
+		elseif input.KeyCode == Enum.KeyCode.Down then
+			Theme.termIndex = math.min(#h + 1, Theme.termIndex + 1)
+		else
+			return
+		end
+		box.Text = h[Theme.termIndex] or ""
+		box.CursorPosition = #box.Text + 1
+	end)
+end
 
 local function register(fn, page)
 	if page then
@@ -12718,7 +13082,7 @@ end
 local function newCategory(name, width)
 	local sidebar = Instance.new("ScrollingFrame")
 	sidebar.Position = UDim2.fromOffset(0, 0)
-	sidebar.Size = UDim2.new(0, 150, 1, 0)
+	sidebar.Size = UDim2.new(0, 150, 1, -24)
 	sidebar.BackgroundColor3 = Theme.Panel
 	sidebar.BorderSizePixel = 0
 	sidebar.ScrollBarThickness = 3
@@ -20194,9 +20558,17 @@ function WorldState.avatarChainRig(copy, char, hum, copyHum, copyRoot, root)
 	for _, m in ipairs(char:GetDescendants()) do
 		if m:IsA("Motor6D") and m.Part1 and m.Part1.Parent == char and WorldState.avatarWeldAt[m.Part1.Name] then real[m.Part1.Name] = m end
 	end
+	local posed = {}
 	for name in pairs(WorldState.avatarWeldAt) do
 		local v, r = vis[name], real[name]
-		if not (v and r and v.Part0 and r.Part0 and v.Part0.Name == r.Part0.Name) then return nil end
+		if not (v and v.Part0) then return nil end
+		if not (r and r.Part0 and v.Part0.Name == r.Part0.Name) then
+			local p0, p1 = char:FindFirstChild(v.Part0.Name), char:FindFirstChild(name)
+			local a0 = p0 and p0:FindFirstChild(v.Name .. "RigAttachment")
+			local a1 = p1 and p1:FindFirstChild(v.Name .. "RigAttachment")
+			if not (a0 and a1 and a0:IsA("Attachment") and a1:IsA("Attachment") and p0:IsA("BasePart") and p1:IsA("BasePart")) then return nil end
+			posed[name] = { p0 = p0, p1 = p1, a0 = a0, a1 = a1 }
+		end
 	end
 	local keep = {}
 	for _, m in pairs(vis) do keep[m] = true end
@@ -20229,8 +20601,14 @@ function WorldState.avatarChainRig(copy, char, hum, copyHum, copyRoot, root)
 		weld.Enabled = false
 		weld.Parent = part
 		local r, v = real[name], vis[name]
-		pcall(function() v.Transform = r.Transform end)
-		local entry = { real = r, vis = v, c0 = r.C0, c1 = r.C1 }
+		local entry
+		if posed[name] then
+			entry = posed[name]
+			entry.pose, entry.vis = true, v
+		else
+			pcall(function() v.Transform = r.Transform end)
+			entry = { real = r, vis = v, c0 = r.C0, c1 = r.C1 }
+		end
 		if name == "RightHand" or name == "LeftHand" then
 			local side = name == "RightHand" and "Right" or "Left"
 			local ga = target:FindFirstChild(side .. "GripAttachment")
@@ -20257,8 +20635,12 @@ function WorldState.avatarChainLoose(rig)
 	local h = rig.hum
 	if not h.Parent or h.Health <= 0 or not rig.root.Parent then return true end
 	for _, j in ipairs(rig.chain) do
-		local r = j.real
-		if not r.Parent or not r.Enabled or not r.Part0 or not r.Part1 then return true end
+		if j.pose then
+			if not (j.p0.Parent and j.p1.Parent and j.a0.Parent and j.a1.Parent) then return true end
+		else
+			local r = j.real
+			if not r.Parent or not r.Enabled or not r.Part0 or not r.Part1 then return true end
+		end
 	end
 	return false
 end
@@ -20289,12 +20671,16 @@ function WorldState.avatarSync()
 					end
 				end
 				for _, j in ipairs(rig.chain) do
-					local r = j.real
-					local t = r.Transform
-					local c0, c1 = r.C0, r.C1
-					if c0 ~= j.c0 then t = (j.c0:Inverse() * c0).Rotation * t end
-					if c1 ~= j.c1 then t = t * (j.c1:Inverse() * c1).Rotation:Inverse() end
-					j.vis.Transform = t
+					if j.pose then
+						j.vis.Transform = ((j.p0.CFrame * j.a0.CFrame):Inverse() * (j.p1.CFrame * j.a1.CFrame)).Rotation
+					else
+						local r = j.real
+						local t = r.Transform
+						local c0, c1 = r.C0, r.C1
+						if c0 ~= j.c0 then t = (j.c0:Inverse() * c0).Rotation * t end
+						if c1 ~= j.c1 then t = t * (j.c1:Inverse() * c1).Rotation:Inverse() end
+						j.vis.Transform = t
+					end
 				end
 			end
 		end
@@ -20385,6 +20771,10 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	copyHum.BreakJointsOnDeath = false
 	copyHum.AutomaticScalingEnabled = false
 	if donor then WorldState.avatarAdopt(copy, donor) end
+	local okScale, charScale = pcall(function() return char:GetScale() end)
+	if okScale and type(charScale) == "number" and math.abs(charScale - 1) > 0.01 then
+		pcall(function() copy:ScaleTo(charScale) end)
+	end
 	local built = WorldState.avatarChainRig(copy, char, hum, copyHum, copyRoot, root)
 	local links = built and built.links or WorldState.avatarWeldRig(copy, char)
 	if not links then
@@ -21649,6 +22039,71 @@ function WorldState.avatarCopy(wear)
 			WorldState.avatarRestore(LocalPlayer.Character)
 			WorldState.avatarStatus("Previewing " .. name .. ". Press Load Avatar to wear it.")
 		end
+		WorldState.avatarView()
+		WorldState.avatarExplorer()
+	end)
+end
+
+function WorldState.avatarCurrent()
+	local A = WorldState.avatar
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		WorldState.avatarStatus("You have no character right now.")
+		return
+	end
+	WorldState.avatarStatus("Copying the avatar you are wearing...")
+	task.spawn(function()
+		local okDesc, desc = pcall(hum.GetAppliedDescription, hum)
+		if not (okDesc and desc) then desc = WorldState.avatarDesc(LocalPlayer.UserId) end
+		local look = desc and WorldState.avatarBuild(desc, "R15")
+		if not look then
+			WorldState.avatarStatus("Could not copy your current avatar.")
+			return
+		end
+		for _, d in ipairs(look:GetDescendants()) do
+			if d:IsA("BaseScript") then pcall(function() d.Disabled = true end) end
+		end
+		pcall(WorldState.avatarTag, look, desc)
+		local have = {}
+		for _, item in ipairs(look:GetChildren()) do
+			if item:IsA("Accoutrement") then have[item.Name] = true end
+		end
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Accoutrement") and not have[item.Name] then
+				local copy = WorldState.avatarKeep(item)
+				if copy then
+					for _, j in ipairs(copy:GetDescendants()) do
+						if j:IsA("JointInstance") or j:IsA("WeldConstraint") then j:Destroy() end
+					end
+					copy.Parent = look
+					pcall(WorldState.avatarAttach, look, copy)
+				end
+			elseif item:IsA("Clothing") or item:IsA("ShirtGraphic") or item:IsA("BodyColors") then
+				local copy = WorldState.avatarKeep(item)
+				if copy then
+					local old = look:FindFirstChildOfClass(item.ClassName)
+					if old then old:Destroy() end
+					copy.Parent = look
+				end
+			end
+		end
+		look.Name = LocalPlayer.Name
+		look:SetAttribute("User", LocalPlayer.Name)
+		A.descOf = A.descOf or setmetatable({}, { __mode = "k" })
+		A.descOf[look] = desc
+		local log = {}
+		WorldState.avatarSet(log, A, "look", look)
+		WorldState.avatarSet(log, A, "desc", desc)
+		WorldState.avatarSet(log, A, "r6", nil)
+		WorldState.avatarSet(log, A, "worn", false)
+		A.selected = nil
+		A.open[look] = true
+		WorldState.avatarCommit("Current avatar", log)
+		WorldState.avatarRestore(LocalPlayer.Character)
+		Config.AvatarUsername = LocalPlayer.Name
+		refreshAll()
+		WorldState.avatarStatus("Showing the avatar you are wearing now. Edit it and press Load Avatar to wear it.")
 		WorldState.avatarView()
 		WorldState.avatarExplorer()
 	end)
@@ -28703,6 +29158,7 @@ do
 	createTextBox(p, "Username", "AvatarUsername")
 	createButton(p, "Preview", Theme.Elem, function() WorldState.avatarCopy(false) end)
 	createButton(p, "Load Avatar", Theme.Elem, function() WorldState.avatarCopy(true) end)
+	createButton(p, "Current Avatar", Theme.Elem, function() WorldState.avatarCurrent() end)
 	createToggle(p, "Load Emotes", "AvatarEmotes")
 	createToggle(p, "Load Animations", "AvatarAnimations", { onChange = WorldState.avatarRefreshOptions })
 	createToggle(p, "Keep My Proportions", "AvatarKeepProportions", { onChange = WorldState.avatarRefreshOptions })
@@ -32410,6 +32866,11 @@ local function updateStatus()
 	) or "—"
 	local mov = Config.MoveEnabled and "ON" or "OFF"
 	Theme.termStatus = string.format("2D: %s | %s | Targets: %s | Target: %s | 3D: %s | Move: %s", state, mode, count, cur, t3, mov)
+	local box = Theme.termBox
+	if box then
+		local hold = hintActive and H2D.hint or "Type a command  (help)"
+		if box.PlaceholderText ~= hold then box.PlaceholderText = hold end
+	end
 end
 
 bind(UserInputService.InputChanged, function(input)
