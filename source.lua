@@ -24844,38 +24844,6 @@ do
 		if old then pcall(function() old:Destroy() end) end
 	end
 
-	function Alias.dropProbe()
-		local root = Gui:FindFirstChild("PlayerList")
-		if not root then return false end
-		local okV, vim = pcall(function() return game:GetService("VirtualInputManager") end)
-		if not (okV and vim) then return false end
-		for _, p in ipairs(Alias.fakeOrder()) do
-			local row = root:FindFirstChild("PlayerEntry_" .. tostring(p.UserId), true)
-			local shown = row and row:IsA("GuiObject") and row.AbsoluteSize.X > 0
-			local node = row
-			while shown and node and node ~= Gui do
-				if (node:IsA("GuiObject") and not node.Visible) or (node:IsA("LayerCollector") and not node.Enabled) then shown = false end
-				node = node.Parent
-			end
-			if shown then
-				local at = row.AbsolutePosition + row.AbsoluteSize / 2 + GuiService:GetGuiInset()
-				local function click()
-					pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, true, game, 0)
-					task.wait(0.03)
-					pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, false, game, 0)
-				end
-				click()
-				for _ = 1, 30 do
-					if Alias.dropTemplate then break end
-					task.wait(0.05)
-				end
-				if root:FindFirstChild("PlayerDropDown", true) then click() end
-				return Alias.dropTemplate ~= nil
-			end
-		end
-		return false
-	end
-
 	function Alias.fakeDropReal(fake, anchor)
 		local template = Alias.dropTemplate
 		if not template then return false end
@@ -24942,20 +24910,7 @@ do
 			return
 		end
 		if Alias.fakeDropReal(fake, anchor) then return end
-		if anchor and anchor.Parent and not Alias.dropProbing then
-			Alias.dropProbing = true
-			task.spawn(function()
-				local ok, got = pcall(Alias.dropProbe)
-				Alias.dropProbing = false
-				if ok and got then
-					pcall(Alias.fakeDropReal, fake, anchor)
-				else
-					pcall(Alias.fakeDropCopy, fake, anchor)
-				end
-			end)
-		elseif not Alias.dropProbing then
-			pcall(Alias.fakeDropCopy, fake, anchor)
-		end
+		pcall(Alias.fakeDropCopy, fake, anchor)
 	end
 
 	function Alias.fakeDropCopy(fake, anchor)
@@ -25228,25 +25183,114 @@ do
 		return true
 	end
 
+	function Alias.rowPlayer(row)
+		if row.Name:sub(1, 11) == "PlayerLabel" then
+			local p = Players:FindFirstChild(row.Name:sub(12))
+			if p and p:IsA("Player") then return p end
+		end
+		local id = row.Name:match("^PlayerEntry_(%d+)$")
+		if id then return Players:GetPlayerByUserId(tonumber(id)) end
+		for _, d in ipairs(row:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Text:sub(1, 1) == "@" then
+				local p = Players:FindFirstChild(d.Text:sub(2))
+				if p and p:IsA("Player") then return p end
+			end
+		end
+		return nil
+	end
+
 	function Alias.fakeSlot(row, clone, fake)
 		local parent = row.Parent
-		local index = table.find(Alias.fakes, fake) or 1
-		if parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
-			pcall(function() clone.LayoutOrder = 100000 + index end)
+		if not parent then return end
+		local layout = parent:FindFirstChildWhichIsA("UIGridStyleLayout")
+		local byOrder = layout and layout.SortOrder == Enum.SortOrder.LayoutOrder
+		if layout and (not byOrder or clone.Name == "LocalFakePlayer") then
+			pcall(function() clone.LayoutOrder = 100000 + (table.find(Alias.fakes, fake) or 1) end)
 			return
 		end
-		local ys = {}
-		for _, sib in ipairs(parent:GetChildren()) do
-			if sib:IsA("GuiObject") and sib.Name:sub(1, 11) == "PlayerLabel" then table.insert(ys, sib.Position.Y.Offset) end
+		local field = byOrder and "LayoutOrder" or "Y"
+		local function read(inst)
+			if byOrder then return inst.LayoutOrder end
+			return inst.Position.Y.Offset
 		end
-		table.sort(ys)
+		local rows = {}
+		for _, sib in ipairs(parent:GetChildren()) do
+			if sib:IsA("GuiObject") and sib.Name ~= "LocalFakeLabel" and sib.Name ~= "LocalFakePlayer" and sib.ClassName == row.ClassName then
+				local p = Alias.rowPlayer(sib)
+				if p then
+					local now = read(sib)
+					if sib:GetAttribute("Logic" .. field) ~= now then sib:SetAttribute("LogicNat" .. field, now) end
+					rows[#rows + 1] = { inst = sib, player = p, nat = sib:GetAttribute("LogicNat" .. field) or now,
+						name = p.Name:lower(), display = p.DisplayName:lower(), me = p == LocalPlayer }
+				end
+			end
+		end
+		if #rows == 0 then return end
+		table.sort(rows, function(a, b) return a.nat < b.nat end)
+		local mode
+		for _, m in ipairs({ { "name", false }, { "display", false }, { "name", true }, { "display", true } }) do
+			local ok = true
+			for i = 2, #rows do
+				local a, b = rows[i - 1], rows[i]
+				if m[2] and (a.me or b.me) then
+					if b.me then ok = false end
+				elseif a[m[1]] > b[m[1]] then
+					ok = false
+				end
+				if not ok then break end
+			end
+			if ok then mode = m break end
+		end
+		local entries = {}
+		for i, r in ipairs(rows) do
+			r.rank = i
+			entries[#entries + 1] = r
+		end
+		for _, f in ipairs(Alias.fakes) do
+			local c = f.menuRow == clone and clone or (f.row == clone and clone) or f.menuRow or f.row
+			if c and c.Parent == parent then
+				entries[#entries + 1] = { inst = c, fake = true, name = f.name:lower(), display = Alias.fakeShown(f):lower() }
+			end
+		end
+		if mode then
+			local key = mode[1]
+			table.sort(entries, function(a, b)
+				if mode[2] and (a.me or b.me) then return a.me == true and not b.me end
+				if a[key] ~= b[key] then return a[key] < b[key] end
+				return a.name < b.name
+			end)
+		else
+			table.sort(entries, function(a, b)
+				if a.fake ~= b.fake then return not a.fake end
+				if a.fake then return a.name < b.name end
+				return a.rank < b.rank
+			end)
+		end
+		if byOrder then
+			local base = rows[1].nat
+			for i, e in ipairs(entries) do
+				local v = base + (i - 1)
+				if e.inst.LayoutOrder ~= v then pcall(function() e.inst.LayoutOrder = v end) end
+				if not e.fake then e.inst:SetAttribute("LogicLayoutOrder", v) end
+			end
+			return
+		end
 		local step = row.Size.Y.Offset + 4
-		if #ys >= 2 and ys[2] - ys[1] > 0 then step = ys[2] - ys[1] end
-		local y = (ys[#ys] or row.Position.Y.Offset) + step * index
-		clone.Position = UDim2.new(row.Position.X.Scale, row.Position.X.Offset, 0, y)
+		if #rows >= 2 and rows[2].nat - rows[1].nat > 0 then step = rows[2].nat - rows[1].nat end
+		local y0 = rows[1].nat
+		local last = y0
+		for i, e in ipairs(entries) do
+			local y = y0 + step * (i - 1)
+			local pos = e.inst.Position
+			local x = e.fake and row.Position.X or pos.X
+			if pos.Y.Offset ~= y or pos.X ~= x then e.inst.Position = UDim2.new(x.Scale, x.Offset, pos.Y.Scale, y) end
+			if not e.fake then e.inst:SetAttribute("LogicY", y) end
+			last = y
+		end
 		local size = parent.Size
-		if parent:IsA("GuiObject") and size.Y.Scale == 0 and size.Y.Offset < y + row.Size.Y.Offset + 5 then
-			parent.Size = UDim2.new(size.X.Scale, size.X.Offset, 0, y + row.Size.Y.Offset + 5)
+		local need = last + row.Size.Y.Offset + 5
+		if parent:IsA("GuiObject") and size.Y.Scale == 0 and size.Y.Offset < need then
+			parent.Size = UDim2.new(size.X.Scale, size.X.Offset, 0, need)
 		end
 	end
 
@@ -25386,41 +25430,60 @@ do
 	end
 
 	function Alias.fakeTag(fake)
-		local head = fake.model and fake.model:FindFirstChild("Head")
-		local tag = fake.tag
-		if not head then
-			if tag then tag.Enabled = false end
-			return
+		local hum, model = fake.hum, fake.model
+		if not (hum and model) then return end
+		local refHum, refPlayer
+		for _, p in ipairs(Players:GetPlayers()) do
+			local h = p ~= LocalPlayer and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+			if h then
+				refHum, refPlayer = h, p
+				break
+			end
 		end
-		if not tag or not tag.Parent then
-			tag = Instance.new("BillboardGui")
-			tag.Name = Theme.randomName()
-			tag.Size = UDim2.fromOffset(220, 24)
-			tag.StudsOffset = Vector3.new(0, 2, 0)
-			tag.MaxDistance = 100
-			tag.LightInfluence = 0
-			tag.ResetOnSpawn = false
-			local text = Instance.new("TextLabel")
-			text.Name = "Label"
-			text.Size = UDim2.fromScale(1, 1)
-			text.BackgroundTransparency = 1
-			text.TextColor3 = Color3.new(1, 1, 1)
-			text.TextStrokeTransparency = 0.55
-			text.TextSize = 18
-			local ok, face = pcall(Font.new, "rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Bold)
-			if ok and face then text.FontFace = face else text.Font = Enum.Font.GothamBold end
-			text.Parent = tag
-			tag.Parent = Visuals2D.adornHost()
-			fake.tag = tag
+		if not refHum then
+			refHum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+			refPlayer = LocalPlayer
 		end
-		if tag.Adornee ~= head then tag.Adornee = head end
 		local shown = Alias.fakeShown(fake)
-		if tag.Label.Text ~= shown then tag.Label.Text = shown end
-		local live = fake.model.Parent ~= nil
-		if tag.Enabled ~= live then tag.Enabled = live end
+		pcall(function()
+			if hum.DisplayName ~= shown then hum.DisplayName = shown end
+			hum.DisplayDistanceType = refHum and refHum.DisplayDistanceType or Enum.HumanoidDisplayDistanceType.Viewer
+			hum.NameDisplayDistance = refHum and refHum.NameDisplayDistance or 100
+			hum.NameOcclusion = refHum and refHum.NameOcclusion or Enum.NameOcclusion.OccludeAll
+			hum.HealthDisplayType = refHum and refHum.HealthDisplayType or Enum.HumanoidHealthDisplayType.DisplayWhenDamaged
+			hum.HealthDisplayDistance = refHum and refHum.HealthDisplayDistance or 100
+		end)
+		if fake.tag and fake.tag.Parent and fake.tagFor == shown then return end
+		if fake.tag then pcall(function() fake.tag:Destroy() end) end
+		fake.tag, fake.tagFor = nil, shown
+		local char = refPlayer and refPlayer.Character
+		if not char then return end
+		for _, gui in ipairs(char:GetDescendants()) do
+			if gui:IsA("BillboardGui") then
+				local named = false
+				for _, d in ipairs(gui:GetDescendants()) do
+					if (d:IsA("TextLabel") or d:IsA("TextButton")) and (d.Text:find(refPlayer.DisplayName, 1, true) or d.Text:find(refPlayer.Name, 1, true)) then
+						named = true
+						break
+					end
+				end
+				local holder = named and gui.Parent and model:FindFirstChild(gui.Parent.Name)
+				if holder then
+					local copy = WorldState.avatarKeep(gui)
+					if copy then
+						pcall(Alias.fakeTexts, copy, fake, refPlayer, "tag")
+						pcall(function() copy.Adornee = nil end)
+						copy.Parent = holder
+						fake.tag = copy
+					end
+					return
+				end
+			end
+		end
 	end
 
 	function Alias.fakeRefresh(fake)
+		fake.tagFor = nil
 		pcall(function()
 			fake.hum.DisplayName = Alias.fakeShown(fake)
 			fake.model.Name = fake.name
@@ -25442,6 +25505,7 @@ do
 		if fake.track then pcall(function() fake.track:Stop(0) end) end
 		if fake.model then pcall(function() fake.model:Destroy() end) end
 		if fake.tag then pcall(function() fake.tag:Destroy() end) end
+		fake.tag = nil
 		if fake.row then pcall(function() fake.row:Destroy() end) end
 		if fake.menuRow then pcall(function() fake.menuRow:Destroy() end) end
 		Alias.fakeRender()
@@ -25510,8 +25574,6 @@ do
 		pcall(function()
 			hum.DisplayName = Alias.fakeShown(fake)
 			hum.EvaluateStateMachine = false
-			hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-			hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
 			hum.BreakJointsOnDeath = false
 		end)
 		local old, oldTrack = fake.model, fake.track
@@ -25548,6 +25610,61 @@ do
 		end
 	end
 
+	function Alias.placeRig()
+		local function rigOf(char)
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			return hum and hum.RigType
+		end
+		local rig = rigOf(LocalPlayer.Character)
+		if not rig then
+			for _, p in ipairs(Players:GetPlayers()) do
+				rig = rigOf(p.Character)
+				if rig then break end
+			end
+		end
+		return rig == Enum.HumanoidRigType.R6 and "R6" or "R15"
+	end
+
+	function Alias.placeScales()
+		if Alias.scaleRule then return Alias.scaleRule end
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if not (hum and hum.RigType == Enum.HumanoidRigType.R15) then return {} end
+		local okApplied, applied = pcall(hum.GetAppliedDescription, hum)
+		local web = WorldState.avatarDesc(LocalPlayer.UserId)
+		if not (okApplied and applied and web) then return {} end
+		local rule = {}
+		for _, k in ipairs({ "HeightScale", "WidthScale", "DepthScale", "HeadScale", "BodyTypeScale", "ProportionScale" }) do
+			local okA, a = pcall(function() return applied[k] end)
+			local okW, w = pcall(function() return web[k] end)
+			if okA and okW and type(a) == "number" and type(w) == "number" and math.abs(a - w) > 0.005 then rule[k] = a end
+		end
+		Alias.scaleRule = rule
+		return rule
+	end
+
+	function Alias.placeLook(username, id)
+		local rig = Alias.placeRig()
+		local key = username:lower() .. "|" .. rig
+		Alias.placeLooks = Alias.placeLooks or {}
+		if Alias.placeLooks[key] and Alias.placeLooks[key].Parent == nil then return Alias.placeLooks[key] end
+		local desc = id and WorldState.avatarDesc(id)
+		if not desc then return Alias.lookFor(username) end
+		for k, v in pairs(rig == "R15" and Alias.placeScales() or {}) do pcall(function() desc[k] = v end) end
+		local look = WorldState.avatarBuild(desc, rig)
+		if not look then return Alias.lookFor(username) end
+		look.Name = username
+		look:SetAttribute("User", username)
+		for _, d in ipairs(look:GetDescendants()) do
+			if d:IsA("BaseScript") then pcall(function() d.Disabled = true end) end
+		end
+		pcall(WorldState.avatarTag, look, desc)
+		local A = WorldState.avatar
+		A.descOf = A.descOf or setmetatable({}, { __mode = "k" })
+		A.descOf[look] = desc
+		Alias.placeLooks[key] = look
+		return look
+	end
+
 	function Alias.fakeAdd(text)
 		local value = tostring(text or ""):gsub("[%c]", ""):match("^%s*@?(.-)%s*$")
 		if not value:match("^[%w_]+$") then
@@ -25574,7 +25691,7 @@ do
 			Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
 			return
 		end
-		local look = Alias.lookFor(exact)
+		local look = Alias.placeLook(exact, id)
 		if not look then
 			Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
 			return
@@ -25605,7 +25722,7 @@ do
 					Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
 					return
 				end
-				local look = Alias.lookFor(exact)
+				local look = Alias.placeLook(exact, id)
 				if not look then
 					Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
 					return
