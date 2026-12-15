@@ -3164,6 +3164,7 @@ function Theme.noticeCard(parent, width, title, tag, z)
 	card.ZIndex = z
 	card.Parent = parent
 	Theme.border(card, Theme.Border)
+	Theme.glow(card, 6, 2, 0.35, z - 1)
 	local accent = Instance.new("Frame")
 	accent.Size = UDim2.new(1, 0, 0, 2)
 	accent.BackgroundColor3 = Theme.Accent
@@ -13209,7 +13210,7 @@ Theme.help = {
 	UIAnimWindow = "Animate the main window when you open or close it.",
 	UIAnimMinimize = "Smoothly collapse the window to its title bar and expand it again.",
 	UILayout = "Frames groups settings side by side. List stacks them in a single scrolling column.",
-	UIGlow = "A soft glow in the theme's accent color around the window, the login and loader cards, and the text box you are typing in.",
+	UIGlow = "A soft glow in the theme's accent color around every Logic window: the menu, login and loader, color picker, ESP and avatar previews, menus, dialogs, tooltips and notifications, plus the text box you are typing in.",
 	UINotices = "Show the pop-up messages in the corner, like Config loaded, saves, warnings and tips. Turn it off to keep the screen clean; it is saved for every game.",
 	UITheme = "Colors of the whole menu, the loader and the default FOV color. It is saved for every game. Colors made from mixes of the theme finish updating the next time you run the script.",
 	UIAnimMenu = "Animate menus, help popups, dialogs and the color picker as they open.",
@@ -13496,6 +13497,7 @@ function Theme.descHost()
 	stroke.Color = Theme.Accent
 	stroke.Thickness = 1
 	stroke.Parent = pop
+	Theme.glow(pop, 5, 2, 0.35, 599)
 	local pad = Instance.new("UIPadding")
 	pad.PaddingTop = UDim.new(0, 6)
 	pad.PaddingBottom = UDim.new(0, 7)
@@ -18179,6 +18181,7 @@ function Visuals2D.createPreview(parent)
 	panel.Visible = false
 	panel.Parent = parent
 	Instance.new("UICorner", panel).CornerRadius = Theme.Corner
+	Theme.glow(panel, 8, 2, 0.45, -1)
 	P.panel = panel
 	for _, spec in ipairs({
 		{ "AccentBorder", 1, Theme.Title },
@@ -22200,6 +22203,7 @@ function WorldState.avatarPanel(page)
 	panel.Visible = false
 	panel.Parent = Screen
 	Theme.uiRoots[panel] = true
+	Theme.glow(panel, 8, 2, 0.45, 0)
 	local scale = Instance.new("UIScale")
 	scale.Parent = panel
 	local accent = Instance.new("Frame")
@@ -26382,6 +26386,7 @@ function Theme.inputDialog(title, placeholder, onOk, initial)
 	box.ZIndex = 171
 	box.Parent = shade
 	Theme.border(box, Theme.Window)
+	Theme.glow(box, 8, 2, 0.45, 170)
 	Theme.popIn(box, 0.96)
 	local head = Instance.new("TextLabel")
 	head.Position = UDim2.fromOffset(10, 6)
@@ -27540,6 +27545,7 @@ function Visuals2D.createColorButton(page, text, key)
 		Visuals2D.placePicker()
 		Instance.new("UICorner", picker).CornerRadius = Theme.Corner
 		Theme.border(picker, Theme.Window)
+		Theme.glow(picker, 8, 2, 0.45, 99)
 		for i, color in ipairs({ Theme.Section, Theme.SectionShade }) do
 			local line = Instance.new("Frame")
 			line.Name = i == 1 and "Top" or "TopShade"
@@ -29708,6 +29714,7 @@ function Theme.contextMenu(at, title, specs)
 	Theme.popIn(box)
 	Instance.new("UICorner", box).CornerRadius = Theme.Corner
 	Theme.border(box, Theme.Window)
+	Theme.glow(box, 6, 2, 0.4, box.ZIndex - 1)
 	for n, color in ipairs({ Theme.Section, Theme.SectionShade }) do
 		local line = Instance.new("Frame")
 		line.Position = UDim2.fromOffset(0, n - 1); line.Size = UDim2.new(1, 0, 0, 1)
@@ -29883,14 +29890,23 @@ do
 			Theme.prefsSave()
 			Theme.glowSync()
 		end,
-		desc = "A soft glow in the theme's accent color around the window, the login and loader cards, and the text box you are typing in. It is saved for every game.",
+		desc = "A soft glow in the theme's accent color around every Logic window: the menu, login and loader, color picker, ESP and avatar previews, menus, dialogs, tooltips and notifications, plus the text box you are typing in. It is saved for every game.",
 	})
 	createToggle(look, "Notifications", "UINotices", {
 		onChange = Theme.prefsSave,
 		desc = "Show the pop-up messages in the corner, like Config loaded, saves, warnings and tips. Turn it off to keep the screen clean; it is saved for every game.",
 	})
 	local help = Theme.groupBox(root, right, "Quick Help")
-	Theme.explain(help, "Right-click an option's name to see what it does and to reset it. Right-click a tab or category to reset all of it. Right-click the config list to create, load or edit configs. A dot next to a tab means you changed something in it.")
+	for _, line in ipairs({
+		"Menu Key (Right Control by default) shows or hides this window.",
+		"Right-click an option's name to see what it does and to reset it.",
+		"Right-click a tab or category to reset everything in it.",
+		"Right-click the config list to create, load or edit configs.",
+		"A dot next to a tab means you changed something in it.",
+		"Drag the title bar to move the window and its edges to resize it.",
+	}) do
+		Theme.note(help, line, Theme.Sub)
+	end
 end
 
 do
@@ -30578,6 +30594,7 @@ do
 			Theme.popIn(box)
 			Instance.new("UICorner", box).CornerRadius = Theme.Corner
 			Theme.border(box, Theme.Window)
+			Theme.glow(box, 6, 2, 0.4, box.ZIndex - 1)
 			for n, color in ipairs({ Theme.Section, Theme.SectionShade }) do
 				local line = Instance.new("Frame")
 				line.Position = UDim2.fromOffset(0, n - 1); line.Size = UDim2.new(1, 0, 0, 1)
@@ -30645,6 +30662,7 @@ do
 			end
 			Instance.new("UICorner", box).CornerRadius = Theme.Corner
 			Theme.border(box, Theme.Window)
+			Theme.glow(box, 6, 2, 0.4, box.ZIndex - 1)
 			for n, color in ipairs({ Theme.Section, Theme.SectionShade }) do
 				local line = Instance.new("Frame")
 				line.Position = UDim2.fromOffset(0, n - 1); line.Size = UDim2.new(1, 0, 0, 1)
