@@ -20713,10 +20713,12 @@ function WorldState.avatarScalesOf(hum)
 	return found and out or nil
 end
 
-function WorldState.avatarDonor(look, hum)
+WorldState.avatarClassicScales = { HeightScale = 1, WidthScale = 1, DepthScale = 1, HeadScale = 1, BodyTypeScale = 0, ProportionScale = 0 }
+
+function WorldState.avatarDonor(look, hum, forced)
 	local A = WorldState.avatar
 	local desc = (look == A.look and A.desc) or (A.descOf and A.descOf[look])
-	local scales = desc and hum and WorldState.avatarScalesOf(hum)
+	local scales = desc and (forced or (hum and WorldState.avatarScalesOf(hum)))
 	if not scales then return nil end
 	local key, bodies = {}, {}
 	for _, pair in ipairs(WorldState.avatarScaleFields) do key[#key + 1] = string.format("%.3f", scales[pair[1]] or -1) end
@@ -21077,9 +21079,10 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	end
 	local keep
 	if rec.owner then keep = Config.PlayerAliasKeepProportions ~= false else keep = Config.AvatarKeepProportions ~= false end
+	local classic = not rec.owner and Config.AvatarViewRig ~= "R15"
 	local donor
-	if keep then
-		local okDonor, built = pcall(WorldState.avatarDonor, look, hum)
+	if keep or classic then
+		local okDonor, built = pcall(WorldState.avatarDonor, look, hum, classic and WorldState.avatarClassicScales or nil)
 		if okDonor then donor = built end
 		if WorldState.avatar.applied[char] ~= rec or not char.Parent then
 			copy:Destroy()
@@ -23434,6 +23437,7 @@ function WorldState.avatarPanel(page)
 	rig.MouseButton1Click:Connect(function()
 		Config.AvatarViewRig = Config.AvatarViewRig == "R15" and "R6" or "R15"
 		WorldState.avatarView()
+		if A.worn and A.look then WorldState.avatarWear(LocalPlayer.Character, A.look) end
 	end)
 	local function sinkWheel(on)
 		if on then
