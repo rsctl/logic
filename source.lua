@@ -26,6 +26,126 @@ local clock = os.clock
 local sqrt = math.sqrt
 local abs = math.abs
 
+do
+	local okData, saved = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(readfile("Logic/Interface.json")).splash
+	end)
+	saved = okData and type(saved) == "table" and saved or {}
+	local function color(key, fallback)
+		local ok, c = pcall(Color3.fromHex, type(saved[key]) == "string" and saved[key] or fallback)
+		return ok and c or Color3.fromHex(fallback)
+	end
+	local body, well, line, accent = color("Body", "080808"), color("Well", "030303"), color("FrameLine", "161616"), color("Accent", "6A8DD8")
+	local text, title, sub, border = color("Text", "FAFAFA"), color("TitleText", "FAFAFA"), color("Sub", "A1A1A1"), color("Border", "282828")
+	local gui = Instance.new("ScreenGui")
+	gui.Name = tostring(math.random(100000000, 999999999))
+	gui.IgnoreGuiInset = true
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 900
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
+	local card = Instance.new("Frame")
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.fromScale(0.5, 0.5)
+	card.Size = UDim2.fromOffset(264, 76)
+	card.BackgroundColor3 = body
+	card.BorderSizePixel = 0
+	card.ZIndex = 2
+	card.Parent = gui
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 6)
+	local edge = Instance.new("UIStroke")
+	edge.Color = border
+	edge.Parent = card
+	for i = 1, 8 do
+		local f = Instance.new("Frame")
+		f.BackgroundTransparency = 1
+		f.Size = UDim2.fromScale(1, 1)
+		f.ZIndex = 1
+		f.Parent = card
+		Instance.new("UICorner", f).CornerRadius = UDim.new(0, 6)
+		local st = Instance.new("UIStroke")
+		st.LineJoinMode = Enum.LineJoinMode.Round
+		st.Color = accent
+		st.Thickness = i * 2
+		local a, b = 0.45 * (1 - (i - 1) / 8) ^ 2, i < 8 and 0.45 * (1 - i / 8) ^ 2 or 0
+		st.Transparency = math.clamp((1 - a) / (1 - b), 0, 1)
+		st.Parent = f
+	end
+	local plot = Instance.new("Frame")
+	plot.Position = UDim2.fromOffset(12, 12)
+	plot.Size = UDim2.fromOffset(52, 52)
+	plot.BackgroundColor3 = well
+	plot.BorderSizePixel = 0
+	plot.ZIndex = 3
+	plot.Parent = card
+	Instance.new("UICorner", plot).CornerRadius = UDim.new(0, 6)
+	local plotEdge = Instance.new("UIStroke")
+	plotEdge.Color = line
+	plotEdge.Parent = plot
+	local dots = {}
+	for i = 1, 40 do
+		local dot = Instance.new("Frame")
+		dot.AnchorPoint = Vector2.new(0.5, 0.5)
+		dot.Position = UDim2.fromScale(0.5, 0.5)
+		dot.Size = UDim2.fromOffset(i == 1 and 5 or 3, i == 1 and 5 or 3)
+		dot.BackgroundColor3 = i == 1 and text or accent
+		dot.BackgroundTransparency = i == 1 and 0 or math.min(0.94, 0.08 + ((i - 1) / 40) ^ 0.8 * 0.88)
+		dot.BorderSizePixel = 0
+		dot.ZIndex = 4
+		dot.Parent = plot
+		Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+		dots[i] = dot
+	end
+	for _, spec in ipairs({ { "Logic", 13, 15, title }, { "Starting...", 31, 13, sub } }) do
+		local l = Instance.new("TextLabel")
+		l.Position = UDim2.fromOffset(76, spec[2])
+		l.Size = UDim2.new(1, -90, 0, 16)
+		l.BackgroundTransparency = 1
+		l.Text = spec[1]
+		l.Font = Enum.Font.SourceSans
+		l.TextSize = spec[3]
+		l.TextColor3 = spec[4]
+		l.TextStrokeTransparency = 0.3
+		l.TextXAlignment = Enum.TextXAlignment.Left
+		l.ZIndex = 3
+		l.Parent = card
+	end
+	local track = Instance.new("Frame")
+	track.Position = UDim2.fromOffset(76, 55)
+	track.Size = UDim2.new(1, -90, 0, 3)
+	track.BackgroundColor3 = border
+	track.BorderSizePixel = 0
+	track.ClipsDescendants = true
+	track.ZIndex = 3
+	track.Parent = card
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+	local sweep = Instance.new("Frame")
+	sweep.Size = UDim2.fromScale(0.3, 1)
+	sweep.BackgroundColor3 = accent
+	sweep.BorderSizePixel = 0
+	sweep.ZIndex = 4
+	sweep.Parent = track
+	Instance.new("UICorner", sweep).CornerRadius = UDim.new(1, 0)
+	local phase = 0
+	local conn = RunService.Heartbeat:Connect(function(dt)
+		phase += math.min(dt, 0.1) * 2.4
+		for i, dot in ipairs(dots) do
+			local t = phase - (i - 1) * 0.1
+			dot.Position = UDim2.new(0.5, math.sin(3 * t + 0.35) * 18, 0.5, math.sin(2 * t) * 18)
+		end
+		sweep.Position = UDim2.fromScale((os.clock() * 0.8) % 1.3 - 0.3, 0)
+	end)
+	pcall(function() gui.Parent = Gui end)
+	Auth.splash = { gui = gui, conn = conn }
+	task.delay(60, function()
+		if Auth.splash and Auth.splash.gui == gui then
+			Auth.splash = nil
+			conn:Disconnect()
+			gui:Destroy()
+		end
+	end)
+	task.wait()
+end
+
 local Config = {
 
 	AimMaster = false,
@@ -2051,24 +2171,26 @@ function Theme.glow(target, layers, step, strength, z)
 	holder.Visible = Config.UIGlow ~= false
 	local corner = target:FindFirstChildOfClass("UICorner")
 	local radius = corner and corner.CornerRadius.Offset or 0
+	local function ring(i)
+		local k = 1 - (i - 1) / layers
+		return math.min(strength * k * k, 0.95)
+	end
 	for i = 1, layers do
-		local d = (i - 1) * step
 		local f = Instance.new("Frame")
 		f.Name = "Layer"
 		f.BackgroundTransparency = 1
 		f.BorderSizePixel = 0
 		f.Active = false
 		f.ZIndex = z
-		f.Position = UDim2.fromOffset(-d, -d)
-		f.Size = UDim2.new(1, d * 2, 1, d * 2)
-		Instance.new("UICorner", f).CornerRadius = UDim.new(0, radius + d)
+		f.Size = UDim2.fromScale(1, 1)
+		Instance.new("UICorner", f).CornerRadius = UDim.new(0, radius)
 		local st = Instance.new("UIStroke")
 		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 		st.LineJoinMode = Enum.LineJoinMode.Round
 		st.Color = Theme.Accent
-		st.Thickness = step
-		local k = 1 - (i - 1) / layers
-		st.Transparency = 1 - strength * k * k
+		st.Thickness = i * step
+		local outer = i < layers and ring(i + 1) or 0
+		st.Transparency = math.clamp((1 - ring(i)) / (1 - outer), 0, 1)
 		st:SetAttribute("GlowBase", st.Transparency)
 		st.Parent = f
 		f.Parent = holder
@@ -2444,7 +2566,14 @@ function Theme.singleInstance()
 	return true
 end
 
-if not Theme.singleInstance() then return end
+if not Theme.singleInstance() then
+	if Auth.splash then
+		Auth.splash.conn:Disconnect()
+		Auth.splash.gui:Destroy()
+		Auth.splash = nil
+	end
+	return
+end
 
 local Screen = Instance.new("ScreenGui")
 Screen.Name = Theme.randomName()
@@ -2540,8 +2669,12 @@ function Theme.prefsSave()
 	if type(writefile) ~= "function" or Auth.wipe then return end
 	local values = {}
 	for k in pairs(Theme.globalKeys) do values[k] = Config[k] end
+	local splash = {}
+	for _, k in ipairs({ "Body", "Well", "FrameLine", "Accent", "Text", "TitleText", "Sub", "Border" }) do
+		if typeof(Theme[k]) == "Color3" then splash[k] = Theme[k]:ToHex() end
+	end
 	local ok, raw = pcall(function()
-		return game:GetService("HttpService"):JSONEncode({ values = values })
+		return game:GetService("HttpService"):JSONEncode({ values = values, splash = splash })
 	end)
 	if not ok or raw == Theme.prefsLast then return end
 	Theme.prefsLast = raw
@@ -2765,7 +2898,16 @@ function Theme.bootText(value, size, color, align)
 	return t
 end
 
+function Theme.splashDone()
+	local s = Auth.splash
+	Auth.splash = nil
+	if not s then return end
+	if s.conn then s.conn:Disconnect() end
+	if s.gui then s.gui:Destroy() end
+end
+
 function Theme.bootBackdrop(overlay, key)
+	Theme.splashDone()
 	if overlay.Visible then return end
 	overlay.Visible = true
 	if Theme.animOn(key) then
@@ -2777,6 +2919,7 @@ function Theme.bootBackdrop(overlay, key)
 end
 
 function Theme.bootReveal(overlay, card)
+	Theme.splashDone()
 	if not Theme.animOn("UIAnimLogin") then return end
 	overlay.BackgroundTransparency = 1
 	Theme.tween(overlay, 0.4, { BackgroundTransparency = 0.35 }, Enum.EasingStyle.Quad)
@@ -2805,6 +2948,7 @@ end
 
 function Theme.bootLoading(overlay, fromCard)
 	local B = Theme.boot
+	if not Theme.animOn("UIAnimLoading") then Theme.splashDone() end
 	if not Theme.animOn("UIAnimLoading") then
 		B.loading = nil
 		B.pending = false
@@ -3122,6 +3266,7 @@ end
 
 Theme.prefsLoad()
 Theme.setTheme(Config.UITheme)
+Theme.prefsSave()
 
 function Theme.notifyHost()
 	local host = Theme.notifyGui
