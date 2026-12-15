@@ -12399,9 +12399,20 @@ local function buildUI()
 Theme.loadStep(0.24, "Building the window...")
 
 local FULL_SIZE = UDim2.fromOffset(440, 440)
+function Theme.scaleBox(d)
+	if not d:IsA("TextBox") or d.MultiLine or d:FindFirstChildOfClass("UITextSizeConstraint") then return end
+	local limit = Instance.new("UITextSizeConstraint")
+	limit.MaxTextSize = math.max(8, d.TextSize)
+	limit.MinTextSize = 7
+	limit.Parent = d
+	d.TextScaled = true
+end
+
+for _, d in ipairs(Screen:GetDescendants()) do pcall(Theme.scaleBox, d) end
 Screen.DescendantAdded:Connect(function(d)
 	if not d:IsA("TextBox") then return end
 	task.defer(function()
+		if d.Parent then pcall(Theme.scaleBox, d) end
 		if not d.Parent or d.BackgroundTransparency >= 1 then return end
 		local corner = d:FindFirstChildOfClass("UICorner") or Instance.new("UICorner")
 		corner.CornerRadius = Theme.Round
@@ -20204,8 +20215,19 @@ end
 
 function WorldState.avatarBuild(desc, rig)
 	local rigType = rig == "R6" and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15
-	local ok, model = pcall(function() return Players:CreateHumanoidModelFromDescriptionAsync(desc, rigType) end)
-	if not (ok and model) then ok, model = pcall(Players.CreateHumanoidModelFromDescription, Players, desc, rigType) end
+	local state = { done = false }
+	task.spawn(function()
+		local ok, model = pcall(function() return Players:CreateHumanoidModelFromDescriptionAsync(desc, rigType) end)
+		if ok and typeof(model) == "Instance" then
+			if state.late then model:Destroy() else state.model = model end
+		end
+		state.done = true
+	end)
+	local started = os.clock()
+	while not state.done and os.clock() - started < 6 do task.wait(0.05) end
+	if state.model then return state.model end
+	state.late = true
+	local ok, model = pcall(Players.CreateHumanoidModelFromDescription, Players, desc, rigType)
 	if ok and typeof(model) == "Instance" then return model end
 	return nil
 end
@@ -22375,8 +22397,7 @@ function WorldState.avatarCopy(wear)
 				WorldState.avatarStatus("Saved. It will be applied when you spawn.")
 			end
 		else
-			WorldState.avatarRestore(LocalPlayer.Character)
-			WorldState.avatarStatus("Previewing " .. name .. ". Press Load Avatar to wear it.")
+			WorldState.avatarStatus("Previewing " .. name .. ". Press Load to wear it.")
 		end
 		WorldState.avatarView()
 		WorldState.avatarExplorer()
@@ -22413,78 +22434,102 @@ function WorldState.avatarFromCharacter(char)
 	return look, desc
 end
 
-function WorldState.avatarCurrent()
+WorldState.avatarMirrorKinds = { Accessory = true, Hat = true, Shirt = true, Pants = true, ShirtGraphic = true, BodyColors = true, CharacterMesh = true }
+
+function WorldState.avatarMirrorChar()
 	local A = WorldState.avatar
 	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum then
-		WorldState.avatarStatus("You have no character right now.")
-		return
-	end
-	WorldState.avatarStatus("Copying the avatar you are wearing...")
-	task.spawn(function()
-		local okDesc, desc = pcall(hum.GetAppliedDescription, hum)
-		if not (okDesc and desc) then desc = WorldState.avatarDesc(LocalPlayer.UserId) end
-		local look = desc and WorldState.avatarBuild(desc, "R15")
-		if not look then
-			WorldState.avatarStatus("Could not copy your current avatar.")
+	if A.closed or not char or not char.Parent then return end
+	local mine = not A.look or A.look:GetAttribute("Source") == "Character"
+	if A.worn and A.look and not mine then
+		local look = A.look
+		if A.mirrorFor ~= look then
+			A.mirrorFor, A.mirrorBase, A.mirrorAdded = look, {}, {}
+			for _, item in ipairs(char:GetChildren()) do A.mirrorBase[item] = true end
 			return
 		end
-		for _, d in ipairs(look:GetDescendants()) do
-			if d:IsA("BaseScript") then pcall(function() d.Disabled = true end) end
-		end
-		pcall(WorldState.avatarTag, look, desc)
-		local have = {}
-		for _, item in ipairs(look:GetChildren()) do
-			if item:IsA("Accoutrement") then have[item.Name] = true end
-		end
-		local realIds = {}
-		local realDesc = hum:FindFirstChildOfClass("HumanoidDescription")
-		for _, d in ipairs(realDesc and realDesc:GetChildren() or {}) do
-			if d:IsA("AccessoryDescription") or d:IsA("BodyPartDescription") then
-				local okApplied, inst = pcall(function() return d:GetAppliedInstance() end)
-				if okApplied and typeof(inst) == "Instance" and d.AssetId ~= 0 then realIds[inst] = d.AssetId end
+		local changed = false
+		for item, copy in pairs(A.mirrorAdded) do
+			if item.Parent ~= char then
+				if copy.Parent then copy:Destroy() end
+				A.mirrorAdded[item] = nil
+				changed = true
 			end
 		end
 		for _, item in ipairs(char:GetChildren()) do
-			if item:IsA("Accoutrement") and not have[item.Name] then
+			if not A.mirrorBase[item] and not A.mirrorAdded[item] and WorldState.avatarMirrorKinds[item.ClassName] then
 				local copy = WorldState.avatarKeep(item)
 				if copy then
-					if realIds[item] and copy:GetAttribute("AssetId") == nil then copy:SetAttribute("AssetId", realIds[item]) end
 					for _, j in ipairs(copy:GetDescendants()) do
 						if j:IsA("JointInstance") or j:IsA("WeldConstraint") then j:Destroy() end
 					end
+					if not copy:IsA("Accoutrement") then
+						local old = look:FindFirstChildOfClass(copy.ClassName)
+						if old then old:Destroy() end
+					end
 					copy.Parent = look
-					pcall(WorldState.avatarAttach, look, copy)
-				end
-			elseif item:IsA("Clothing") or item:IsA("ShirtGraphic") or item:IsA("BodyColors") then
-				local copy = WorldState.avatarKeep(item)
-				if copy then
-					local old = look:FindFirstChildOfClass(item.ClassName)
-					if old then old:Destroy() end
-					copy.Parent = look
+					if copy:IsA("Accoutrement") then pcall(WorldState.avatarAttach, look, copy) end
+					A.mirrorAdded[item] = copy
+					changed = true
 				end
 			end
 		end
-		look.Name = LocalPlayer.Name
-		look:SetAttribute("User", LocalPlayer.Name)
-		look:SetAttribute("Source", "Character")
-		A.descOf = A.descOf or setmetatable({}, { __mode = "k" })
-		A.descOf[look] = desc
-		local log = {}
-		WorldState.avatarSet(log, A, "look", look)
-		WorldState.avatarSet(log, A, "desc", desc)
-		WorldState.avatarSet(log, A, "r6", nil)
-		WorldState.avatarSet(log, A, "worn", false)
-		A.selected = nil
-		A.open[look] = true
-		WorldState.avatarCommit("Current avatar", log)
-		WorldState.avatarRestore(LocalPlayer.Character)
-		Config.AvatarUsername = LocalPlayer.Name
-		refreshAll()
-		WorldState.avatarStatus("Showing the avatar you are wearing now. Edit it and press Load Avatar to wear it.")
+		if not changed then return end
+		WorldState.avatarWear(char, look)
 		WorldState.avatarView()
 		WorldState.avatarExplorer()
+		return
+	end
+	if A.worn or not mine then return end
+	local look, desc = WorldState.avatarFromCharacter(char)
+	if not look then return end
+	A.look, A.desc, A.r6, A.selected = look, desc, nil, nil
+	A.open[look] = true
+	if desc then
+		A.descOf = A.descOf or setmetatable({}, { __mode = "k" })
+		A.descOf[look] = desc
+	end
+	WorldState.avatarView()
+	WorldState.avatarExplorer()
+end
+
+function WorldState.avatarMirrorWatch()
+	local A = WorldState.avatar
+	if A.mirrorWatching then return end
+	A.mirrorWatching = true
+	local function queue()
+		local token = (A.mirrorToken or 0) + 1
+		A.mirrorToken = token
+		task.delay(0.6, function()
+			if A.mirrorToken == token then pcall(WorldState.avatarMirrorChar) end
+		end)
+	end
+	local function hook(char)
+		for _, c in ipairs(A.mirrorConns or {}) do c:Disconnect() end
+		A.mirrorConns = {}
+		if not char then return end
+		local function watchItem(item)
+			if item:IsA("BodyColors") or item:IsA("Clothing") or item:IsA("ShirtGraphic") then
+				table.insert(A.mirrorConns, item.Changed:Connect(queue))
+			end
+		end
+		for _, item in ipairs(char:GetChildren()) do watchItem(item) end
+		table.insert(A.mirrorConns, char.ChildAdded:Connect(function(item)
+			if WorldState.avatarMirrorKinds[item.ClassName] then
+				watchItem(item)
+				queue()
+			end
+		end))
+		table.insert(A.mirrorConns, char.ChildRemoved:Connect(function(item)
+			if WorldState.avatarMirrorKinds[item.ClassName] then queue() end
+		end))
+		A.mirrorFor = nil
+		queue()
+	end
+	hook(LocalPlayer.Character)
+	bind(LocalPlayer.CharacterAdded, function(char)
+		task.wait(1)
+		if LocalPlayer.Character == char then hook(char) end
 	end)
 end
 
@@ -28305,8 +28350,7 @@ function WorldState.savedApply(entry, wear, quiet)
 				WorldState.avatarStatus("Saved. It will be applied when you spawn.")
 			end
 		else
-			WorldState.avatarRestore(LocalPlayer.Character)
-			WorldState.avatarStatus("Previewing " .. entry.name .. ". Press Load Avatar to wear it.")
+			WorldState.avatarStatus("Previewing " .. entry.name .. ". Double-click it to wear it.")
 		end
 		WorldState.avatarView()
 		WorldState.avatarExplorer()
@@ -29764,8 +29808,7 @@ do
 	createSection(p, "Load Avatar")
 	createTextBox(p, "Username", "AvatarUsername", { scaled = true })
 	createButton(p, "Preview", Theme.Elem, function() WorldState.avatarCopy(false) end)
-	createButton(p, "Load Avatar", Theme.Elem, function() WorldState.avatarCopy(true) end)
-	createButton(p, "Current Avatar", Theme.Elem, function() WorldState.avatarCurrent() end)
+	createButton(p, "Load", Theme.Elem, function() WorldState.avatarCopy(true) end)
 	createToggle(p, "Load Emotes", "AvatarEmotes")
 	createToggle(p, "Load Animations", "AvatarAnimations", { onChange = WorldState.avatarRefreshOptions })
 	createToggle(p, "Keep My Proportions", "AvatarKeepProportions", { onChange = WorldState.avatarRefreshOptions })
@@ -29774,7 +29817,7 @@ do
 
 	createSection(p, "Saved Avatars")
 	WorldState.savedPanel(p)
-	Theme.actionRow(p, "Current Avatar", "Save", function() WorldState.savedAdd() end)
+	createButton(p, "Save Current", Theme.Elem, function() WorldState.savedAdd() end)
 	table.insert(p.keys, "AvatarWorn")
 	table.insert(p.keys, "AvatarSaved")
 	register(function()
@@ -29842,17 +29885,17 @@ do
 		end
 	end)
 	WorldState.avatarExplorer()
-	createButton(p, "Undo Action", Theme.Elem, function() WorldState.avatarUndo() end)
+	createButton(p, "Undo", Theme.Elem, function() WorldState.avatarUndo() end)
 
 	createSection(p, "Add Items")
 	Theme.actionRow(p, "Asset ID", "Add", WorldState.avatarAdd, { key = "AvatarAssetId", placeholder = "Catalog ID" })
-	Theme.actionRow(p, "Headless Head", "Add", function() WorldState.avatarPreset("Headless") end)
-	Theme.actionRow(p, "Korblox Right Leg", "Add", function() WorldState.avatarPreset("KorbloxRight") end)
-	Theme.actionRow(p, "Korblox Left Leg", "Add", function() WorldState.avatarPreset("KorbloxLeft") end)
+	createButton(p, "Headless", Theme.Elem, function() WorldState.avatarPreset("Headless") end)
+	createButton(p, "Korblox Right", Theme.Elem, function() WorldState.avatarPreset("KorbloxRight") end)
+	createButton(p, "Korblox Left", Theme.Elem, function() WorldState.avatarPreset("KorbloxLeft") end)
 
 	createSection(p, "Options")
 	createToggle(p, "Keep On Respawn", "AvatarKeep")
-	Theme.actionRow(p, "My Own Avatar", "Reset", WorldState.avatarReset, { danger = true })
+	createButton(p, "Reset To My Avatar", Theme.Off, WorldState.avatarReset)
 	local status = Instance.new("TextLabel")
 	status.Size = UDim2.new(1, 0, 0, 0)
 	status.AutomaticSize = Enum.AutomaticSize.Y
@@ -29865,6 +29908,7 @@ do
 	status.Parent = p.frame
 	A.label = status
 	WorldState.avatarPanel(p)
+	WorldState.avatarMirrorWatch()
 end
 
 do
