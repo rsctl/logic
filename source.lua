@@ -14403,14 +14403,22 @@ function Theme.shrinkText(label, minSize)
 end
 
 function Theme.fitButton(btn, row)
-	local last
-	local function relayout()
+	local last, busy, pending
+	local relayout
+	relayout = function()
+		if busy then
+			pending = true
+			return
+		end
 		local scale = math.max(WindowScale.Scale, 0.01)
 		local width = row.AbsoluteSize.X / scale
 		if width < 20 then return end
-		local wide = Theme.textSize(btn).X + 20 > width
+		local need = Theme.textSize(btn).X + 20
+		local wide = need > width
+		if last == true then wide = need + 8 > width end
 		if wide == last then return end
 		last = wide
+		busy = true
 		if wide then
 			btn.AutomaticSize = Enum.AutomaticSize.Y
 			btn.Size = UDim2.new(1, 0, 0, 18)
@@ -14420,6 +14428,11 @@ function Theme.fitButton(btn, row)
 			btn.AutomaticSize = Enum.AutomaticSize.X
 			btn.Size = UDim2.fromOffset(0, 18)
 		end
+		busy = false
+		if pending then
+			pending = false
+			task.defer(relayout)
+		end
 	end
 	row:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
 	btn:GetPropertyChangedSignal("Text"):Connect(relayout)
@@ -14427,11 +14440,6 @@ function Theme.fitButton(btn, row)
 end
 
 function Theme.textSize(label, maxWidth)
-	if Theme.statusBar then
-		local bar = Theme.statusBar
-		Theme.statusBar = nil
-		task.defer(Theme.shrinkText, bar, 9)
-	end
 	local ts = Theme.textService
 	if not ts then
 		ts = game:GetService("TextService")
@@ -14456,8 +14464,13 @@ function Theme.textSize(label, maxWidth)
 end
 
 function Theme.fitRow(row, label, indent, ctrlWidth, layout, watch)
-	local last
-	local function relayout()
+	local last, busy, pending
+	local relayout
+	relayout = function()
+		if busy then
+			pending = true
+			return
+		end
 		local scale = math.max(WindowScale.Scale, 0.01)
 		local width = math.floor(row.AbsoluteSize.X / scale + 0.5)
 		if width < 20 then return end
@@ -14468,7 +14481,13 @@ function Theme.fitRow(row, label, indent, ctrlWidth, layout, watch)
 		local stamp = (inline and "i" or "s") .. width .. ":" .. cw .. ":" .. h
 		if stamp == last then return end
 		last = stamp
-		layout(inline, h, cw, width)
+		busy = true
+		pcall(layout, inline, h, cw, width)
+		busy = false
+		if pending then
+			pending = false
+			task.defer(relayout)
+		end
 	end
 	label.TextTruncate = Enum.TextTruncate.None
 	label.TextWrapped = true
@@ -15092,7 +15111,9 @@ local function createSlider(page, text, key, min, max, step, opts)
 	Theme.fitRow(holder, label, 0, nil, function(_, h, _, width)
 		label.Size = UDim2.new(1, 0, 0, h)
 		track.Position = UDim2.fromOffset(0, h + 3)
-		if width - 54 < 70 then
+		local narrow = width - 54 < (holder:GetAttribute("Narrow") and 80 or 70)
+		holder:SetAttribute("Narrow", narrow)
+		if narrow then
 			track.Size = UDim2.new(1, 0, 0, 14)
 			field.Position = UDim2.new(1, 0, 0, h + 21)
 			Theme.fitSize(holder, h + 39)
@@ -19986,7 +20007,7 @@ function WorldState.avatarTag(look, desc)
 	applied = applied and applied:FindFirstChildOfClass("HumanoidDescription")
 	for _, d in ipairs(applied and applied:GetChildren() or {}) do
 		local okId, id = pcall(function() return d.AssetId end)
-		local ok, inst = pcall(d.GetAppliedInstance, d)
+		local ok, inst = pcall(function() return d:GetAppliedInstance() end)
 		if not (ok and typeof(inst) == "Instance") then ok, inst = pcall(function() return d.Instance end) end
 		if ok and okId and typeof(inst) == "Instance" and inst:IsDescendantOf(look) then tag(inst, id) end
 	end
@@ -20060,7 +20081,7 @@ function WorldState.avatarAssetOf(inst, done)
 	local applied = hum and hum:FindFirstChildOfClass("HumanoidDescription")
 	for _, d in ipairs(applied and applied:GetChildren() or {}) do
 		if d:IsA("AccessoryDescription") then
-			local ok, got = pcall(d.GetAppliedInstance, d)
+			local ok, got = pcall(function() return d:GetAppliedInstance() end)
 			if ok and got == acc and d.AssetId ~= 0 then
 				acc:SetAttribute("AssetId", d.AssetId)
 				return done(d.AssetId)
@@ -22197,7 +22218,7 @@ function WorldState.avatarCurrent()
 		local realDesc = hum:FindFirstChildOfClass("HumanoidDescription")
 		for _, d in ipairs(realDesc and realDesc:GetChildren() or {}) do
 			if d:IsA("AccessoryDescription") or d:IsA("BodyPartDescription") then
-				local okApplied, inst = pcall(d.GetAppliedInstance, d)
+				local okApplied, inst = pcall(function() return d:GetAppliedInstance() end)
 				if okApplied and typeof(inst) == "Instance" and d.AssetId ~= 0 then realIds[inst] = d.AssetId end
 			end
 		end
