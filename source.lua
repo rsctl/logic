@@ -22480,10 +22480,12 @@ function WorldState.avatarMirrorChar()
 	if A.closed or not char or not char.Parent then return end
 	local key = WorldState.avatarLookKey(char)
 	if A.mirrorKey == nil or A.mirrorChar ~= char then
-		A.mirrorKey, A.mirrorChar = key, char
+		local before = A.mirrorPrev
+		A.mirrorKey, A.mirrorChar, A.mirrorPrev = key, char, nil
+		if not before or before == key then return end
+	elseif key == A.mirrorKey then
 		return
 	end
-	if key == A.mirrorKey then return end
 	A.mirrorKey = key
 	if A.worn then
 		A.worn = false
@@ -22517,6 +22519,7 @@ function WorldState.avatarMirrorWatch()
 	local function hook(char)
 		for _, c in ipairs(A.mirrorConns or {}) do c:Disconnect() end
 		A.mirrorConns = {}
+		A.mirrorPrev = A.mirrorKey
 		A.mirrorKey, A.mirrorChar = nil, nil
 		if not char then return end
 		local function watchItem(item)
