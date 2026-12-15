@@ -9748,6 +9748,8 @@ function A3DGroup.leadArea()
 	local ok, offset = pcall(G.pingPredict, camera, root, clock(), 0)
 	G.pp, G.ppInfo = savePP, saveInfo
 	if not ok or typeof(offset) ~= "Vector3" then offset = Vector3.zero end
+	local shown = G.leadShown
+	if shown and shown.model == model and clock() - shown.at < 0.2 then offset = shown.offset end
 	local count = 0
 	local seen = 0
 	local function observed(item)
@@ -10249,38 +10251,6 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	return offset
 end
 
-function A3DGroup.edgeLead(camera, part, base, lead, names)
-	if lead.Magnitude < 0.05 then return lead end
-	local model = part:FindFirstAncestorOfClass("Model")
-	local origin = camera.CFrame.Position
-	local dir = base + lead - origin
-	if dir.Magnitude < 1e-3 then return lead end
-	dir = dir.Unit
-	local best, bestD
-	local function test(item)
-		local cf, half = item.CFrame, item.Size * 0.5
-		local inner = Vector3.new(math.max(half.X * 0.75, half.X - 0.35), math.max(half.Y * 0.75, half.Y - 0.35), math.max(half.Z * 0.75, half.Z - 0.35))
-		local l = cf:PointToObjectSpace(origin + dir * math.max((cf.Position - origin):Dot(dir), 0.1))
-		local q = cf:PointToWorldSpace(Vector3.new(math.clamp(l.X, -inner.X, inner.X), math.clamp(l.Y, -inner.Y, inner.Y), math.clamp(l.Z, -inner.Z, inner.Z)))
-		local v = q - origin
-		local along = v:Dot(dir)
-		if along <= 0.1 then return end
-		local d = (v - dir * along).Magnitude / along
-		if not bestD or d < bestD then best, bestD = q, d end
-	end
-	if model then
-		for _, item in ipairs(model:GetChildren()) do
-			if item:IsA("BasePart") and (names or A3DGroup.areaLimbs)[item.Name] then test(item) end
-		end
-	end
-	if not best then
-		if names then return nil end
-		test(part)
-	end
-	if not best or bestD < 1e-4 then return lead end
-	return best - base
-end
-
 A3DGroup.armSides = {
 	{ ["Left Arm"] = true, LeftUpperArm = true, LeftLowerArm = true, LeftHand = true },
 	{ ["Right Arm"] = true, RightUpperArm = true, RightLowerArm = true, RightHand = true },
@@ -10298,34 +10268,34 @@ function A3DGroup.leadArm(camera, part, base, lead)
 	push = push.Unit
 	local best, bestScore
 	for _, side in ipairs(A3DGroup.armSides) do
-		local score
+		local sum, count = Vector3.zero, 0
 		for _, item in ipairs(model:GetChildren()) do
-			if side[item.Name] and item:IsA("BasePart") then
-				local v = item.Position - base
-				local d = (v - dir * v:Dot(dir)):Dot(push)
-				if not score or d > score then score = d end
+			if side[item.Name] and item:IsA("BasePart") and not string.find(item.Name, "Hand") then
+				sum += item.Position
+				count += 1
 			end
 		end
-		if score and (not bestScore or score > bestScore) then best, bestScore = side, score end
+		if count > 0 then
+			local center = sum / count
+			local v = center - base
+			local score = (v - dir * v:Dot(dir)):Dot(push)
+			if not bestScore or score > bestScore then best, bestScore = center, score end
+		end
 	end
 	return best
 end
 
 function A3DGroup.leadFinal(camera, part, base, pred, rel)
 	local distance = (part.Position - camera.CFrame.Position).Magnitude
-	do
-		local extra = A3DGroup.ppInfo.extra or Vector3.zero
-		local lead = pred - extra
-		local arm = Config.A3DPredArm and A3DGroup.leadArm(camera, part, base, lead)
-		pred = (arm and A3DGroup.edgeLead(camera, part, base, lead, arm) or A3DGroup.edgeLead(camera, part, base, lead)) + extra
-	end
+	local cap = math.clamp(distance * 0.3, 3, 14)
+	if pred.Magnitude > cap then pred = pred.Unit * cap end
 	local relCap = math.clamp(distance * 0.15, 1, 8)
 	if rel.Magnitude > relCap then rel = rel.Unit * relCap end
-	local total = pred + rel
-	local cap = math.clamp(distance * 0.3, 3, 14)
-	if total.Magnitude > cap then total = total.Unit * cap end
-	if not Flick3DState.finite(total.X, total.Y, total.Z) then total = Vector3.zero end
-	return base + total
+	if not Flick3DState.finite(pred.X, pred.Y, pred.Z, rel.X, rel.Y, rel.Z) then pred, rel = Vector3.zero, Vector3.zero end
+	A3DGroup.leadShown = { model = part:FindFirstAncestorOfClass("Model"), offset = pred, at = clock() }
+	local arm = Config.A3DPredArm and A3DGroup.leadArm(camera, part, base, pred - (A3DGroup.ppInfo.extra or Vector3.zero))
+	if arm then pred += arm - base end
+	return base + pred + rel
 end
 
 A3DGroup.wlBank = {}
@@ -13286,7 +13256,7 @@ Theme.help = {
 	A3DPredictionTime = "Set manual lead in seconds. Increase it if tracking falls behind or decrease it if it runs ahead.",
 	A3DPredictionX = "Divide the manual sideways prediction by this value. Raise it to reduce horizontal overshoot.",
 	A3DPredictionY = "Divide the manual vertical prediction by this value. Raise it to reduce overshoot on jumps.",
-	A3DPredictionPing = "Estimates the lead on its own using every factor: your ping, server delay and replication rate, the target's speed and acceleration, your own movement and frame time. It also studies your weapon: on every click it looks for the shot in the world (tracer, beam, bullet or impact), measures the bullet speed, drop and how far the shot lands from your aim, and checks whether the target lost health. It keeps the lead timing that lands hits for each weapon, so it improves the more you shoot. The aim always stays on the target's body, at the edge of the silhouette closest to the prediction.",
+	A3DPredictionPing = "Estimates the lead on its own using every factor: your ping, server delay and replication rate, the target's speed and acceleration, your own movement and frame time. It also studies your weapon: on every click it looks for the shot in the world (tracer, beam, bullet or impact), measures the bullet speed, drop and how far the shot lands from your aim, and checks whether the target lost health. It keeps the lead timing that lands hits for each weapon, so it improves the more you shoot. The aim goes to the same predicted position that Show Hit Area draws.",
 	A3DPredictionScale = "Multiplies the automatic lead. Lower it if you aim ahead of targets in this game, raise it if you stay behind them. 1 is the default estimate.",
 	A3DPredMyPing = "Adds your own network delay to the lead, so the aim covers the time your input needs to reach the server.",
 	A3DPredServer = "Adds the server processing time and how often the target's position is replicated to you, so it leads by how old the target's position really is.",
@@ -13295,7 +13265,7 @@ Theme.help = {
 	A3DPredLocal = "Compensates your own movement, so walking or strafing while you aim doesn't drag the aim behind the target.",
 	A3DPredLocalScale = "How much of your own movement is compensated. 1 is the default estimate.",
 	A3DPredShowArea = "Draws on screen where the target will be by the time your shot lands, using the same Adaptive Lead and factors. Put your cursor inside the drawn area and shoot to hit. Works even with Aim Assist off: it uses your aim target, or the player nearest to your cursor.",
-	A3DPredArm = "While the target moves, aims at its left or right arm, whichever is farther ahead in the direction it is moving, as far toward the prediction as the arm allows. When the target stands still or has no arms it aims normally.",
+	A3DPredArm = "While the target moves, aims at the left or right arm of the predicted silhouette, whichever is farther ahead in the direction it is moving. When the target stands still or has no arms it aims normally.",
 	A3DPredDistance = "Adds the time a projectile needs to reach the target at its current distance. Leave off for instant (hitscan) weapons.",
 	A3DPredBulletSpeed = "Projectile speed of your weapon in studs per second. 0 means instant (hitscan) and adds no travel time.",
 	A3DSpinEnabled = "Does a full 360 turn and finishes facing your target (your aim target, or the player nearest to your cursor), also matching its height. Uses the same Tracking Method as the aim (Camera or Mouse Move).",
@@ -29021,7 +28991,7 @@ do
 			desc = "Reduces how far ahead it aims vertically. Raise it if you overshoot jumping or falling targets.",
 		})
 		createToggle(p, "Adaptive Lead", "A3DPredictionPing", {
-			desc = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It also learns your weapon: after each click it finds the shot in the world (tracer, beam, bullet or impact), measures bullet speed, drop and how far the shot lands from your aim, checks if the target lost health, and keeps the lead timing that lands hits. It improves the more you shoot, separately for each tool. The aim always stays on the target's body: when the lead would leave it, it aims at the edge of the silhouette closest to the prediction.",
+			desc = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It also learns your weapon: after each click it finds the shot in the world (tracer, beam, bullet or impact), measures bullet speed, drop and how far the shot lands from your aim, checks if the target lost health, and keeps the lead timing that lands hits. It improves the more you shoot, separately for each tool. The aim goes to the same predicted position that Show Hit Area draws.",
 		})
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
 			createToggle(p, "Show Hit Area", "A3DPredShowArea")
