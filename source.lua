@@ -19985,8 +19985,9 @@ function WorldState.avatarTag(look, desc)
 	local applied = look:FindFirstChildOfClass("Humanoid")
 	applied = applied and applied:FindFirstChildOfClass("HumanoidDescription")
 	for _, d in ipairs(applied and applied:GetChildren() or {}) do
-		local ok, inst = pcall(function() return d.Instance end)
 		local okId, id = pcall(function() return d.AssetId end)
+		local ok, inst = pcall(d.GetAppliedInstance, d)
+		if not (ok and typeof(inst) == "Instance") then ok, inst = pcall(function() return d.Instance end) end
 		if ok and okId and typeof(inst) == "Instance" and inst:IsDescendantOf(look) then tag(inst, id) end
 	end
 	local ok, list = pcall(desc.GetAccessories, desc, true)
@@ -20011,6 +20012,100 @@ function WorldState.avatarTag(look, desc)
 				end
 			end
 		end
+	end)
+end
+
+WorldState.avatarMeshCache = {}
+function WorldState.avatarMeshKey(acc)
+	local handle = acc and acc:FindFirstChild("Handle")
+	if not handle then return nil end
+	local mesh
+	if handle:IsA("MeshPart") then
+		mesh = handle.MeshId
+	else
+		local m = handle:FindFirstChildWhichIsA("SpecialMesh")
+		mesh = m and m.MeshId
+	end
+	return mesh and tostring(mesh):match("(%d+)%D*$")
+end
+
+function WorldState.avatarAssetMesh(id)
+	local cache = WorldState.avatarMeshCache
+	if cache[id] ~= nil then return cache[id] or nil end
+	cache[id] = false
+	local ok, objects = pcall(function() return game:GetObjects("rbxassetid://" .. tostring(id)) end)
+	if ok and type(objects) == "table" then
+		for _, obj in ipairs(objects) do
+			local acc = obj:IsA("Accoutrement") and obj or obj:FindFirstChildWhichIsA("Accoutrement", true)
+			local key = acc and WorldState.avatarMeshKey(acc)
+			pcall(function() obj:Destroy() end)
+			if key then
+				cache[id] = key
+				return key
+			end
+		end
+	end
+	return nil
+end
+
+function WorldState.avatarAssetOf(inst, done)
+	local A = WorldState.avatar
+	local acc = inst:IsA("Accoutrement") and inst or inst:FindFirstAncestorWhichIsA("Accoutrement")
+	local id = inst:GetAttribute("AssetId") or (acc and acc:GetAttribute("AssetId"))
+	if id or not acc then return done(id) end
+	local model = acc:FindFirstAncestorWhichIsA("Model")
+	while model and not model:FindFirstChildOfClass("Humanoid") and model.Parent do model = model.Parent:FindFirstAncestorWhichIsA("Model") end
+	if not model then return done(nil) end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local applied = hum and hum:FindFirstChildOfClass("HumanoidDescription")
+	for _, d in ipairs(applied and applied:GetChildren() or {}) do
+		if d:IsA("AccessoryDescription") then
+			local ok, got = pcall(d.GetAppliedInstance, d)
+			if ok and got == acc and d.AssetId ~= 0 then
+				acc:SetAttribute("AssetId", d.AssetId)
+				return done(d.AssetId)
+			end
+		end
+	end
+	local desc = (model == A.look and A.desc) or (model == A.own and A.ownDesc) or (A.descOf and model and A.descOf[model]) or applied
+	local ok, list = pcall(function() return desc:GetAccessories(true) end)
+	if not (ok and type(list) == "table") then return done(nil) end
+	local used = {}
+	for _, other in ipairs(model:GetDescendants()) do
+		if other:IsA("Accoutrement") and other ~= acc and other:GetAttribute("AssetId") then used[other:GetAttribute("AssetId")] = true end
+	end
+	local open = {}
+	for _, entry in ipairs(list) do
+		if entry.AssetId and entry.AssetId ~= 0 and not used[entry.AssetId] then open[#open + 1] = entry end
+	end
+	local untagged = 0
+	for _, other in ipairs(model:GetChildren()) do
+		if other:IsA("Accoutrement") and not other:GetAttribute("AssetId") then untagged += 1 end
+	end
+	if #open == 1 and untagged == 1 then
+		acc:SetAttribute("AssetId", open[1].AssetId)
+		return done(open[1].AssetId)
+	end
+	task.spawn(function()
+		local key = WorldState.avatarMeshKey(acc)
+		if key then
+			for _, entry in ipairs(open) do
+				if WorldState.avatarAssetMesh(entry.AssetId) == key then
+					acc:SetAttribute("AssetId", entry.AssetId)
+					return done(entry.AssetId)
+				end
+			end
+		end
+		local market = game:GetService("MarketplaceService")
+		local name = acc.Name:lower()
+		for _, entry in ipairs(open) do
+			local okInfo, info = pcall(market.GetProductInfo, market, entry.AssetId)
+			if okInfo and type(info) == "table" and type(info.Name) == "string" and info.Name:lower() == name then
+				acc:SetAttribute("AssetId", entry.AssetId)
+				return done(entry.AssetId)
+			end
+		end
+		done(nil)
 	end)
 end
 
@@ -22069,10 +22164,19 @@ function WorldState.avatarCurrent()
 		for _, item in ipairs(look:GetChildren()) do
 			if item:IsA("Accoutrement") then have[item.Name] = true end
 		end
+		local realIds = {}
+		local realDesc = hum:FindFirstChildOfClass("HumanoidDescription")
+		for _, d in ipairs(realDesc and realDesc:GetChildren() or {}) do
+			if d:IsA("AccessoryDescription") or d:IsA("BodyPartDescription") then
+				local okApplied, inst = pcall(d.GetAppliedInstance, d)
+				if okApplied and typeof(inst) == "Instance" and d.AssetId ~= 0 then realIds[inst] = d.AssetId end
+			end
+		end
 		for _, item in ipairs(char:GetChildren()) do
 			if item:IsA("Accoutrement") and not have[item.Name] then
 				local copy = WorldState.avatarKeep(item)
 				if copy then
+					if realIds[item] and copy:GetAttribute("AssetId") == nil then copy:SetAttribute("AssetId", realIds[item]) end
 					for _, j in ipairs(copy:GetDescendants()) do
 						if j:IsA("JointInstance") or j:IsA("WeldConstraint") then j:Destroy() end
 					end
@@ -22380,15 +22484,17 @@ function WorldState.avatarMenu(inst)
 		end
 		table.insert(specs, { "Copy Asset ID", function()
 			Theme.closeContextMenu()
-			local id = inst:GetAttribute("AssetId")
-			local clip = setclipboard or toclipboard
-			if not id then
-				WorldState.avatarStatus(inst.Name .. " has no asset ID.")
-			elseif clip and pcall(clip, tostring(id)) then
-				WorldState.avatarStatus("Copied asset ID " .. tostring(id) .. ".")
-			else
-				WorldState.avatarStatus("Asset ID: " .. tostring(id))
-			end
+			WorldState.avatarStatus("Looking up the asset ID of " .. inst.Name .. "...")
+			WorldState.avatarAssetOf(inst, function(id)
+				local clip = setclipboard or toclipboard
+				if not id then
+					WorldState.avatarStatus(inst.Name .. " has no catalog asset ID: it is not a Marketplace item of this avatar.")
+				elseif clip and pcall(clip, tostring(id)) then
+					WorldState.avatarStatus("Copied asset ID " .. tostring(id) .. ".")
+				else
+					WorldState.avatarStatus("Asset ID: " .. tostring(id))
+				end
+			end)
 		end })
 	else
 		table.insert(specs, { "Add Item By Asset ID", function()
