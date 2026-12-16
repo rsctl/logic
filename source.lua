@@ -341,8 +341,8 @@ local Config = {
 	A3DSameScene = false,
 	A3DSkipBackdrops = false,
 	A3DAncestorDepth = 10,
-	A3DAimPoint = "HitPoint",
-	A3DSelectAt = "HitPoint",
+	A3DAimPoint = "PartCenter",
+	A3DSelectAt = "PartCenter",
 	A3DRandomPrecision = 60,
 	A3DRandomSpread = 100,
 	A3DOffsetStudsY = 0,
@@ -12348,7 +12348,7 @@ local function aim3DStep(dt)
 
 	if body then part = body.bodyPart end
 	local familyAimOffset = nil
-	if not body and Config.A3DAimPoint == "Random Point" and not memoryMode then
+	if not body and Config.A3DAimPoint == "Random Point" then
 		familyAimOffset = A3DGroup.randomOffset(camera, Target3D)
 	else
 		Target3D.randomPoint = nil
@@ -14930,7 +14930,7 @@ Theme.help = {
 	A3DTargetSource = "Memory finds players automatically. Select With Cursor uses a sample to find similar parts, bots or screen elements.",
 	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 	A3DCursorPart = "Named parts use their centers regardless of Select At. Selected Hitpoint uses your exact pick. Numbered choices run in order. Dynamic Closest Part picks the nearest enabled choice.",
-	A3DAimPoint = "For objects in Select With Cursor. HitPoint follows your click, Random Point holds one spot per target and PartCenter follows the center. Memory and NPCs use Body Parts.",
+	A3DAimPoint = "PartCenter uses the center of the chosen part. Random Point holds one spot per target. HitPoint is available only with Select With Cursor. NPCs use Body Parts.",
 	A3DSelectAt = "Place the selection marker at the original click or the center. In General, Aim At controls object tracking and Body Parts controls character tracking.",
 	A3DRandomPrecision = "Set how much of the object Random Point can use. At 0% it uses the center. At 100% it can use the full outline.",
 	A3DRandomSpread = "Set how points are distributed within Precision Area. Low values favor the center. At 100% all available positions are equally likely.",
@@ -31789,13 +31789,21 @@ do
 		desc = "Mouse Move: moves your cursor, works like your own hand. Camera: turns the camera smoothly, ideal for first person.",
 	})
 	createSection(p, "Targeting")
+	-- The dropdown and console share this table, including after a source change.
+	local aimChoices = { "PartCenter", "Random Point" }
+	function Theme.syncAimPoint()
+		aimChoices[3] = Config.A3DTargetSource == "Select With Cursor" and "HitPoint" or nil
+		if not table.find(aimChoices, Config.A3DAimPoint) then
+			Config.A3DAimPoint = Defaults.A3DAimPoint
+		end
+	end
+	register(Theme.syncAimPoint, p)
 	createCycle(p, "Target Source", "A3DTargetSource", { "Memory", "Select With Cursor" }, {
 		lock = a3dLocked,
-		onChange = function() Theme.keyClash() end,
+		onChange = function() Theme.syncAimPoint() Theme.keyClash() end,
 		desc = "Memory: follows other players automatically. Select With Cursor: point at a bot or NPC and press the select key to train on it and every target like it. In this mode the Aim Assist key and the Select key can't be the same.",
 	})
-	-- Object preferences stay configurable before selection and across source changes.
-	createCycle(p, "Aim At", "A3DAimPoint", { "HitPoint", "Random Point", "PartCenter" }, {
+	createCycle(p, "Aim At", "A3DAimPoint", aimChoices, {
 		desc = Theme.help.A3DAimPoint,
 	})
 	Theme.conditional(p, function() return Config.A3DAimPoint == "Random Point" end, function()
@@ -31940,12 +31948,11 @@ do
 		lock = a3dLocked,
 		desc = "Point at a 3D part or a 2D screen element and press it to select it: the script detects which kind it is, and every similar target is found automatically. Press it again to clear the selection (with Multi-Select on, pressing it on a selected target releases only that kind). With Wall Check on, only 3D targets in the same area as your selection count.",
 	})
-	createCycle(p, "Select At", "A3DSelectAt", { "HitPoint", "PartCenter" }, {
+	createCycle(p, "Select At", "A3DSelectAt", { "PartCenter", "HitPoint" }, {
 		desc = Theme.help.A3DSelectAt,
 	})
 	register(function()
 		local changed = false
-		if Config.A3DAimPoint ~= "HitPoint" and Config.A3DAimPoint ~= "PartCenter" and Config.A3DAimPoint ~= "Random Point" then Config.A3DAimPoint = "HitPoint"; changed = true end
 		if Config.A3DOnlySelected then Config.A3DOnlySelected = false; changed = true end
 		if Config.A3DSelMarkerMode ~= "All Targets" then Config.A3DSelMarkerMode = "All Targets"; changed = true end
 		if changed then refreshAll() end
@@ -33630,7 +33637,7 @@ do
 			elseif compatible(k, v) then pending[k] = v else table.insert(skipped, tostring(k)) end
 		end
 		if pending.A3DSelectAt == nil and pending.A3DAimPoint ~= nil and (tonumber(profile.version) or 0) < 6 then
-			pending.A3DSelectAt = pending.A3DAimPoint == "PartCenter" and "PartCenter" or "HitPoint"
+			pending.A3DSelectAt = Defaults.A3DSelectAt
 		end
 		if pending.A3DPriority ~= nil and pending.A3DTargetAge == nil then
 			pending.A3DTargetAge = Defaults.A3DTargetAge
@@ -33641,6 +33648,7 @@ do
 		Flick3DState.cancelGunPick()
 		releaseTarget3D(); H2D.clearAll(); Flick3DState.resetTrigger(); KeyHeld = false
 		local count = 0; for k, v in pairs(pending) do Config[k] = v; count += 1 end
+		Theme.syncAimPoint()
 		Theme.keyClash()
 		if Config.A3DMaster then
 			A3DAutoAcquireSuppressed = false; start3DSeed()
@@ -33672,6 +33680,7 @@ do
 				touched[key] = true
 			end
 		end
+		if touched.A3DTargetSource or touched.A3DAimPoint then Theme.syncAimPoint() end
 		if touched.A3DMaster or touched.A3DEnabled or touched.A3DKey or touched.A3DTrackKey or touched.A3DMode
 			or touched.A3DTargetSource or touched.A3DShotEnabled or touched.A3DShotKey then
 			Flick3DState.finishFlick3D()
