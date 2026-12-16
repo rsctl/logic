@@ -204,7 +204,7 @@ local Config = {
 	FlickEnabled = false,
 	FlickOnSwitch = true,
 	FlickMinDistance = 0,
-	FlickFinishRadius = 6,
+	FlickFinishRadius = 1,
 	FlickMaxTime = 0.6,
 	FlickBlendTime = 0.25,
 	FlickSmoothMode = "Exponential",
@@ -412,7 +412,7 @@ local Config = {
 	A3DFlickEnabled = false,
 	A3DFlickOnSwitch = true,
 	A3DFlickMinDistance = 0,
-	A3DFlickFinishRadius = 6,
+	A3DFlickFinishRadius = 1,
 	A3DFlickMaxTime = 0.6,
 	A3DFlickBlendTime = 0.25,
 	A3DFlickSmoothMode = "Exponential",
@@ -1398,6 +1398,39 @@ function Flick.stop(st, now)
 		st.blendStart = now
 		st.blend = Flick.autoBlend(st.prefix, st.dist or 0)
 	end
+end
+
+-- Keep the identity so leaving the silhouette cannot rearm the initial flick.
+function Flick.contact(st)
+	st.active = false
+	st.blendStart, st.blend = nil, nil
+	local r = Rem[st.prefix]
+	r[1], r[2] = 0, 0
+end
+
+-- Shorten a large step that would land deep inside the target. Only the
+-- observed cursor position can commit the handoff on the next update.
+function Flick.edgeScale(span, touches)
+	if span <= 1 then return 1 end
+	local lo, hi = 0, 1
+	if not touches(hi) then
+		if span < 8 or not touches(0.5) then return 1 end
+		hi = 0.5
+	end
+	for _ = 1, 12 do
+		if (hi - lo) * span <= 0.5 then break end
+		local mid = (lo + hi) * 0.5
+		if touches(mid) then hi = mid else lo = mid end
+	end
+	return hi
+end
+
+function Flick.cursorStep(sx, sy, touches)
+	local span = math.max(abs(sx), abs(sy))
+	if span <= 1 then return sx, sy end
+	-- A subpixel edge step can otherwise round to zero on every frame.
+	local k = math.max(1 / span, Flick.edgeScale(span, touches))
+	return sx * k, sy * k
 end
 
 function Flick.trackWeight(st, prefix, now)
@@ -5529,6 +5562,11 @@ function H2D.areaHit(left, top, w, h, rot, sx, sy, circle, hw, hh)
 	if abs(x * c + y * s) > hw + rx * ac + ry * as then return false end
 	if abs(-x * s + y * c) > hh + rx * as + ry * ac then return false end
 	return true
+end
+
+function Flick.inside2D(target, x, y)
+	return H2D.areaHit(target.left, target.top, target.width, target.height,
+		target.obj.AbsoluteRotation, x, y, true, 0, 0)
 end
 
 function H2D.selectionHit(obj, sg, guiInset, sx, sy, circle, hw, hh)
@@ -11405,16 +11443,41 @@ H2D.lim.ghost = { vp = nil, cam = nil, parts = {}, clones = {} }
 H2D.lim.ghostA = { vp = nil, cam = nil, parts = {}, clones = {} }
 
 function H2D.lim.hitAt(camera, x, y)
-	local lim = H2D.lim
 	local ok, ray = pcall(camera.ViewportPointToRay, camera, x, y)
 	if not ok or not ray then return false end
-	if workspace:Raycast(ray.Origin, ray.Direction * A3DGroup.rayDistance(), lim.silParams) ~= nil then return true end
+	return H2D.lim.hitRay(ray.Origin, ray.Direction)
+end
+
+function H2D.lim.hitRay(origin, direction)
+	local lim = H2D.lim
+	if workspace:Raycast(origin, direction * A3DGroup.rayDistance(), lim.silParams) ~= nil then return true end
 	local noQuery = lim.sil.noQuery
 	for i = 1, #noQuery do
 		local p = noQuery[i]
-		if p.Parent and lim.rayBox(ray.Origin, ray.Direction, p.CFrame, p.Size) then return true end
+		if p.Parent and lim.rayBox(origin, direction, p.CFrame, p.Size) then return true end
 	end
 	return false
+end
+
+function Flick.initial3D(camera, part, x, y, distance, now)
+	local st, lim = Flick.s3D, H2D.lim
+	local active = Flick.update(st, "A3DFlick", part, distance, now)
+	if not active and not st.blendStart then return false, nil end
+	lim.silhouette(part, now)
+	local inside = lim.hitAt(camera, x, y)
+	if inside then Flick.contact(st) end
+	return st.active, inside
+end
+
+function Flick.cameraStep(camera, frame, x, y, pitch, yaw, roll, span)
+	local ok, ray = pcall(camera.ViewportPointToRay, camera, x, y)
+	if not ok or not ray then return frame * CFrame.fromOrientation(pitch, yaw, roll) end
+	local localDir = frame:VectorToObjectSpace(ray.Direction)
+	local k = Flick.edgeScale(span, function(t)
+		local nextFrame = frame * CFrame.fromOrientation(pitch * t, yaw * t, roll * t)
+		return H2D.lim.hitRay(frame.Position, nextFrame:VectorToWorldSpace(localDir))
+	end)
+	return frame * CFrame.fromOrientation(pitch * k, yaw * k, roll * k)
 end
 
 function H2D.lim.ghostSync(g, list, camera)
@@ -11546,12 +11609,12 @@ function H2D.lim.showGhost(camera, list, inside)
 	lim.drawn.ghost3D = FrameId
 end
 
-function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY)
+function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
 	local noTrack, adjustOn = Config.A3DLimitNoTrack, Config.A3DAdjustFlick
 	if not (noTrack or adjustOn) then return "track" end
 	local lim = H2D.lim
 	local list, unit = lim.silhouette(part, clock())
-	local inside = lim.hitAt(camera, ax, ay)
+	if inside == nil then inside = lim.hitAt(camera, ax, ay) end
 	local strict = noTrack and Config.A3DStartOnTarget
 	local st = lim.s3D
 	if st.gate then
@@ -12462,7 +12525,7 @@ local function aim3DStep(dt)
 		end
 	end
 
-	local flicking = false
+	local flicking, insideTarget = false, nil
 	local startStrict = not worldFallback and Config.A3DLimitNoTrack and Config.A3DStartOnTarget
 	local forceOneShotFlick = shotPending and not startStrict
 	if (Config.A3DFlickEnabled or forceOneShotFlick) and not startStrict then
@@ -12477,13 +12540,17 @@ local function aim3DStep(dt)
 			end
 		end
 		if insideFOV then
-			flicking = Flick.update(Flick.s3D, flickProfile, part, trackDistance, now)
+			if shotPending then
+				flicking = Flick.update(Flick.s3D, flickProfile, part, trackDistance, now)
+			else
+				flicking, insideTarget = Flick.initial3D(camera, part, trackAnchorX, trackAnchorY, trackDistance, now)
+			end
 		end
 		if forceOneShotFlick then flicking = true end
 	end
 
 	if not worldFallback and (Config.A3DLimitNoTrack or Config.A3DAdjustFlick) then
-		local limitMode, limitX, limitY = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, flicking or forceOneShotFlick, aimX, aimY)
+		local limitMode, limitX, limitY = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, flicking or forceOneShotFlick, aimX, aimY, insideTarget)
 		if limitMode == "pause" then
 			Rem.A3D[1], Rem.A3D[2] = 0, 0
 			return true
@@ -12555,7 +12622,13 @@ local function aim3DStep(dt)
 					local pitch, yaw, roll = relative:ToOrientation()
 					local alphaX, alphaY = alpha, alpha
 					if not instant then alphaX, alphaY = Flick.axisAlpha(flicking and flickProfile or "A3D", alpha) end
-					local newCFrame = currentCFrame * CFrame.fromOrientation(pitch * alphaY, yaw * alphaX, roll * alpha)
+					local newCFrame
+					if flicking and not shotPending and onScreen and not behindCamera then
+						newCFrame = Flick.cameraStep(camera, currentCFrame, trackAnchorX, trackAnchorY,
+							pitch * alphaY, yaw * alphaX, roll * alpha, trackDistance)
+					else
+						newCFrame = currentCFrame * CFrame.fromOrientation(pitch * alphaY, yaw * alphaX, roll * alpha)
+					end
 
 					if newCFrame.X == newCFrame.X and newCFrame.LookVector.X == newCFrame.LookVector.X then
 						camera.CFrame = newCFrame
@@ -12568,7 +12641,13 @@ local function aim3DStep(dt)
 		local sx, sy
 		if flicking then
 			sx, sy = computeStep(trackDX, trackDY, dt, flickProfile, false, forceOneShotFlick)
-			if not sx then Flick.stop(Flick.s3D, now) end
+			if not sx then
+				Flick.stop(Flick.s3D, now)
+			elseif not shotPending then
+				sx, sy = Flick.cursorStep(sx, sy, function(t)
+					return H2D.lim.hitAt(camera, trackAnchorX + sx * t, trackAnchorY + sy * t)
+				end)
+			end
 		else
 			local w = Flick.trackWeight(Flick.s3D, flickProfile, now)
 			if w < 1 then
@@ -15009,8 +15088,8 @@ Theme.help = {
 	A3DEaseRange = "Set the interval in pixels over which the curve changes strength. Beyond it the pull reaches full strength.",
 	A3DEaseFloor = "Keep a minimum pull near the target to prevent tracking from stalling just short.",
 	A3DJitter = "Add random cursor movement in Mouse Move mode. Set 0 for the most consistent path.",
-	A3DFlickEnabled = "Use a separate first movement when acquiring a target, then return to your normal tracking settings.",
-	A3DFlickFinishRadius = "Set how close the first flick must get before normal tracking takes over. A larger radius hands off earlier.",
+	A3DFlickEnabled = "Move quickly to a new target. Normal tracking takes over as soon as the cursor touches its silhouette.",
+	A3DFlickFinishRadius = "End the flick within this many pixels of the aim point, even if it lies outside the silhouette. Contact with the silhouette always starts tracking immediately.",
 	A3DFlickSmoothMode = "Choose how the first movement closes the gap. Instant jumps directly and Exponential slows as it approaches.",
 	A3DFlickSpeed = "Increase the first flick's exponential speed to close a large gap sooner.",
 	A3DFlickFactor = "Set the fraction of the remaining gap covered each step of the first flick.",
@@ -32412,13 +32491,13 @@ do
 	local function offConst() return not flickProfileAvailable() or Config.A3DFlickSmoothMode ~= "Constant" end
 	createSection(p, "Initial Flick")
 	createToggle(p, "Enabled", "A3DFlickEnabled", {
-		desc = "Makes the first move to a new target a quick snap, then switches to your normal smooth tracking. The Flick activation has its own settings in Flick Shot.",
+		desc = Theme.help.A3DFlickEnabled,
 	})
 	Theme.conditional(p, flickProfileAvailable, function()
 	createSection(p, "Flick Finish")
 	createSlider(p, "Finish Radius (px)", "A3DFlickFinishRadius", 1, 100, 1, {
 		lock = off, lockText = NA,
-		desc = "How close to the target the snap has to get before smooth tracking takes over. Bigger = shorter snaps.",
+		desc = Theme.help.A3DFlickFinishRadius,
 	})
 	createSection(p, "Flick Smoothing")
 	createCycle(p, "Flick Type", "A3DFlickSmoothMode", { "Exponential", "Factor", "Constant", "Instant" }, {
@@ -35701,6 +35780,10 @@ bind(RunService.RenderStepped, function(dt)
 	local flicking = false
 	if Config.FlickEnabled and target.inFOV then
 		flicking = Flick.update(Flick.s2D, "Flick", target.obj, sqrt(dx * dx + dy * dy), clock())
+		if (flicking or Flick.s2D.blendStart) and Flick.inside2D(target, cx, cy) then
+			Flick.contact(Flick.s2D)
+			flicking = false
+		end
 	end
 	if Config.LimitNoTrack or Config.AdjustFlick then
 		local limitMode, limitX, limitY = H2D.lim.step2D(target, cx, cy, flicking)
@@ -35718,7 +35801,13 @@ bind(RunService.RenderStepped, function(dt)
 	local sx, sy
 	if flicking then
 		sx, sy = computeStep(dx, dy, dt, "Flick")
-		if not sx then Flick.stop(Flick.s2D, clock()) end
+		if not sx then
+			Flick.stop(Flick.s2D, clock())
+		else
+			sx, sy = Flick.cursorStep(sx, sy, function(t)
+				return Flick.inside2D(target, cx + sx * t, cy + sy * t)
+			end)
+		end
 	else
 		local w = Flick.trackWeight(Flick.s2D, "Flick", clock())
 		if w < 1 then
