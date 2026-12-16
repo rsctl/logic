@@ -661,6 +661,7 @@ local Config = {
 	AvatarAnimations = true,
 	AvatarKeepProportions = true,
 	PlayerAliasKeepProportions = true,
+	PlayerAliasAnimations = true,
 	PlayerAliasFakeName = "",
 	AvatarKorbloxSide = "Right",
 	AvatarViewRig = "R6",
@@ -14556,7 +14557,8 @@ Theme.help = {
 	AvatarKorbloxSide = "Pick the leg that the Korblox preset replaces.",
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
-	AvatarAnimations = "Uses the loaded avatar's movement pack (idle, walk, run, jump, fall, climb, swim). On your character it is set in your own Animate script, the way Roblox applies animation packs, so other players see it too. If the game does not allow animation packs, the loaded animations are played over your movement. Tool and emote animations are never replaced. Shared with Larp Tool.",
+	AvatarAnimations = "Uses the loaded avatar's movement pack (idle, walk, run, jump, fall, climb, swim). On your character it is set in your own Animate script, the way Roblox applies animation packs, so other players see it too. If the game does not allow animation packs, the loaded animations are played over your movement. Tool and emote animations are never replaced.",
+	PlayerAliasAnimations = "Players replaced with Larp Tool and fake players move with the animation pack of the avatar they wear. Off: they keep the game's animations. Separate from Load Animations of your own avatar.",
 	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Each part keeps its own shape and joints and follows your real joints every frame; while you hold a tool the loaded hand is placed on your real grip so the tool stays in its hand, and tools are never modified. Turn off to use the loaded user's own scales.",
 	PlayerAliasKeepProportions = "On: the loaded avatar is rebuilt with the body scales of the player you replace, the way Roblox scales avatars, with no stretching. Off: it keeps the scales of the user you loaded.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
@@ -20722,8 +20724,26 @@ WorldState.avatarCover = {
 
 
 function WorldState.avatarStatus(text)
-	local label = WorldState.avatar.label
+	local A = WorldState.avatar
+	local label = A.label
 	if label and label.Parent then label.Text = text end
+	local progress = tostring(text):find("%.%.%.$") ~= nil
+	local V = A.viewer
+	if V and V.loadingNote and not progress then
+		V.loadingNote = nil
+		if A.preview then V.empty.Visible = false end
+	end
+	if not progress and not (label and Theme.shownOnScreen(label)) and WindowShown then
+		Theme.notify("Avatar", text)
+	end
+end
+
+function WorldState.avatarLoadingNote(name)
+	local V = WorldState.avatar.viewer
+	if not V then return end
+	V.loadingNote = true
+	V.empty.Text = "Loading " .. name .. "..."
+	V.empty.Visible = true
 end
 
 function WorldState.loadAsset(id)
@@ -22349,13 +22369,18 @@ function WorldState.avatarStateMix(hum, root)
 	return {}
 end
 
+function WorldState.avatarAnimsOn(rec)
+	if rec and rec.owner then return Config.PlayerAliasAnimations ~= false end
+	return Config.AvatarAnimations ~= false
+end
+
 function WorldState.avatarAnimate(char, look, rec)
 	local A = WorldState.avatar
-	if not rec.rig or Config.AvatarAnimations == false then return end
+	if not rec.rig or not WorldState.avatarAnimsOn(rec) then return end
 	local model = rec.model
 	local desc = (look == A.look and A.desc) or (A.descOf and A.descOf[look])
 	local set = WorldState.avatarAnimSet(look, desc)
-	if A.applied[char] ~= rec or rec.model ~= model or not char.Parent or Config.AvatarAnimations == false then return end
+	if A.applied[char] ~= rec or rec.model ~= model or not char.Parent or not WorldState.avatarAnimsOn(rec) then return end
 	if not rec.owner and A.animMissing and next(A.animMissing) then
 		local names = {}
 		for field in pairs(A.animMissing) do names[#names + 1] = field:gsub("Animation$", "") end
@@ -22508,7 +22533,7 @@ function WorldState.avatarShadow(char, rec, set)
 	end
 	local map, index, mapAt = nil, nil, 0
 	function shadow.step(physical)
-		if physical or Config.AvatarAnimations == false or rec.model ~= model or not animator.Parent then return pause() end
+		if physical or not WorldState.avatarAnimsOn(rec) or rec.model ~= model or not animator.Parent then return pause() end
 		local now = clock()
 		if not map or now >= mapAt then
 			map, index = WorldState.avatarLiveSlots(char)
@@ -22890,7 +22915,7 @@ function WorldState.avatarApply(char, hum, look, owner)
 		WorldState.avatarRestore(char)
 		return false
 	end
-	if rec.rig and Config.AvatarAnimations ~= false then
+	if rec.rig and WorldState.avatarAnimsOn(rec) then
 		task.spawn(function()
 			pcall(WorldState.avatarAnimate, char, look, rec)
 		end)
@@ -22928,8 +22953,9 @@ function WorldState.avatarRefreshOptions()
 	local nextFit = Config.AvatarKeepProportions ~= false
 	local nextAnimations = Config.AvatarAnimations ~= false
 	local nextLarp = Config.PlayerAliasKeepProportions ~= false
-	if A.lastFit == nextFit and A.lastAnimations == nextAnimations and A.lastLarpFit == nextLarp then return end
-	A.lastFit, A.lastAnimations, A.lastLarpFit = nextFit, nextAnimations, nextLarp
+	local nextLarpAnim = Config.PlayerAliasAnimations ~= false
+	if A.lastFit == nextFit and A.lastAnimations == nextAnimations and A.lastLarpFit == nextLarp and A.lastLarpAnim == nextLarpAnim then return end
+	A.lastFit, A.lastAnimations, A.lastLarpFit, A.lastLarpAnim = nextFit, nextAnimations, nextLarp, nextLarpAnim
 	for char, rec in pairs(A.applied) do
 		if char.Parent and rec.model then WorldState.avatarRedress(char, rec.look) end
 	end
@@ -22954,8 +22980,11 @@ function WorldState.avatarTabPaint()
 	local active = WorldState.avatar.viewTab == "current" and "current" or "preview"
 	for id, b in pairs(V.tabs) do
 		local on = id == active
-		b.BackgroundColor3 = on and Theme.Accent or Theme.Elem
-		b.TextColor3 = on and Theme.Window or Theme.Sub
+		b:SetAttribute("Selected", on)
+		b.BackgroundColor3 = on and Theme.TabOn or Theme.Elem
+		b.TextColor3 = on and Theme.TabOnText or Theme.Sub
+		local edge = b:FindFirstChildOfClass("UIStroke")
+		if edge then edge.Color = on and Theme.Accent or Theme.Border end
 	end
 end
 
@@ -23204,6 +23233,10 @@ function WorldState.avatarMirrorChar()
 		A.descOf[look] = desc
 	end
 	WorldState.avatarStatus("Your avatar was changed in the game. The Avatar View now shows it; edit it here and press Load to wear your edits.")
+	if A.viewTab == "current" then
+		WorldState.avatarTab("current")
+		return
+	end
 	WorldState.avatarView()
 	WorldState.avatarExplorer()
 end
@@ -23630,7 +23663,6 @@ function WorldState.avatarLoadShown()
 	WorldState.avatarCommit("Wear " .. A.look.Name, log)
 	WorldState.avatarView()
 	WorldState.avatarExplorer()
-	Theme.notify("Avatar", "Loading " .. A.look.Name .. "'s avatar.")
 end
 
 function WorldState.avatarMenu(inst)
@@ -24256,8 +24288,15 @@ function WorldState.avatarPanel(page)
 		b.Parent = tabBar
 		Instance.new("UICorner", b).CornerRadius = Theme.Round
 		local edge = Theme.border(b, Theme.Border)
-		b.MouseEnter:Connect(function() edge.Color = Theme.Hover end)
-		b.MouseLeave:Connect(function() edge.Color = Theme.Border end)
+		b.MouseEnter:Connect(function()
+			edge.Color = Theme.Hover
+			if not b:GetAttribute("Selected") then b.TextColor3 = Theme.Text end
+		end)
+		b.MouseLeave:Connect(function()
+			local on = b:GetAttribute("Selected") == true
+			edge.Color = on and Theme.Accent or Theme.Border
+			b.TextColor3 = on and Theme.TabOnText or Theme.Sub
+		end)
 		b.MouseButton1Click:Connect(function() WorldState.avatarTab(spec[1]) end)
 		tabs[spec[1]] = b
 	end
@@ -26267,9 +26306,12 @@ do
 		Alias.fakeRender()
 	end
 
+	Alias.lastSay = {}
+
 	function Alias.playerSay(player, text)
 		text = tostring(text or ""):gsub("[%c]", " "):match("^%s*(.-)%s*$")
 		if text == "" or not player then return end
+		Alias.lastSay[player.UserId] = text
 		local entry = Alias.entries[player.UserId]
 		local active = entry and Config.PlayerAliasEnabled
 		local name = active and entry.username or player.Name
@@ -27766,6 +27808,49 @@ do
 		end)
 	end
 
+	function Alias.copyText(text, what, from)
+		local copy = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
+			or (type(syn) == "table" and type(syn.write_clipboard) == "function" and syn.write_clipboard) or nil
+		if copy and pcall(copy, text) then
+			Theme.notify(from or "Players", "Copied " .. what .. ".")
+		else
+			Theme.notify(from or "Players", "Copying is not available in this executor.")
+		end
+	end
+
+	function Alias.previewAvatar(username, shown, wear)
+		Config.AvatarUsername = username
+		if wear then
+			Theme.notify("Avatar", "Loading " .. shown .. "'s avatar.")
+		else
+			WorldState.avatar.peekOpen = true
+			WorldState.avatarLoadingNote(shown)
+		end
+		WorldState.avatarCopy(wear)
+		refreshAll()
+	end
+
+	function Alias.badgeSpecs(specs, icons, setIcons)
+		table.insert(specs, "-")
+		table.insert(specs, { header = "Badges" })
+		table.insert(specs, { "Verified Badge", function()
+			Theme.closeContextMenu()
+			setIcons(function(t) t.verified = not t.verified or nil end)
+		end, check = icons.verified == true })
+		table.insert(specs, "-")
+		table.insert(specs, { header = "Player List Icon" })
+		table.insert(specs, { "None", function()
+			Theme.closeContextMenu()
+			setIcons(function(t) t.list = nil end)
+		end, check = icons.list == nil })
+		for _, kind in ipairs(Alias.badgeKinds) do
+			table.insert(specs, { kind[2], function()
+				Theme.closeContextMenu()
+				setIcons(function(t) t.list = kind[1] end)
+			end, check = icons.list == kind[1] })
+		end
+	end
+
 	function Alias.fakeMenu(fake)
 		local function close() Theme.closeContextMenu() end
 		local icons = fake.icons
@@ -27773,8 +27858,38 @@ do
 			change(icons)
 			Alias.fakeRefresh(fake)
 		end
+		local lookUser = fake.lookUser or fake.name
 		local specs = {
-			{ header = "Replace" },
+			{ header = "Avatar" },
+			{ "Preview Avatar", function()
+				close()
+				Alias.previewAvatar(lookUser, Alias.fakeShown(fake), false)
+			end },
+			{ "Change Character...", function()
+				close()
+				Theme.inputDialog("Wear the avatar of (username)", "Roblox username", function(text) Alias.fakeCharacter(fake, text) end)
+			end },
+			"-",
+			{ header = "Chat" },
+			{ "Say In Chat...", function()
+				close()
+				Theme.inputDialog("Say as " .. Alias.fakeShown(fake), "Message", function(text) Alias.fakeSay(fake, text) end)
+			end },
+		}
+		if fake.lastSay then
+			local short = #fake.lastSay > 24 and (fake.lastSay:sub(1, 24) .. "...") or fake.lastSay
+			table.insert(specs, { "Say Again: " .. short, function()
+				close()
+				Alias.fakeSay(fake, fake.lastSay)
+			end })
+		end
+		for _, spec in ipairs({
+			"-",
+			{ header = "Copy" },
+			{ "Copy Username", function() close(); Alias.copyText(fake.name, "@" .. fake.name, "Larp Tool") end },
+			{ "Copy User ID", function() close(); Alias.copyText(tostring(fake.userId), "the user ID of @" .. fake.name, "Larp Tool") end },
+			"-",
+			{ header = "Identity" },
 			{ "Set Display Name...", function()
 				close()
 				Theme.inputDialog("Display name of the fake player", fake.display, function(text)
@@ -27797,27 +27912,12 @@ do
 					end
 				end, fake.name)
 			end },
-			{ "Change Character...", function()
-				close()
-				Theme.inputDialog("Wear the avatar of (username)", "Roblox username", function(text) Alias.fakeCharacter(fake, text) end)
-			end },
-			"-",
-			{ "Copy Username", function()
-				close()
-				local copy = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
-					or (type(syn) == "table" and type(syn.write_clipboard) == "function" and syn.write_clipboard) or nil
-				if copy and pcall(copy, fake.name) then
-					Theme.notify("Larp Tool", "Copied @" .. fake.name .. ".")
-				else
-					Theme.notify("Larp Tool", "Copying is not available in this executor.")
-				end
-			end },
 			{ "View Profile", function()
 				close()
 				Alias.fakeProfile(fake)
 			end },
 			"-",
-			{ header = "Character" },
+			{ header = "Position" },
 			{ "Bring to Me", function()
 				close()
 				Alias.fakePlace(fake)
@@ -27835,38 +27935,8 @@ do
 				close()
 				Alias.fakeFace(fake)
 			end },
-			"-",
-			{ header = "Chat" },
-			{ "Say in Chat...", function()
-				close()
-				Theme.inputDialog("Message from " .. Alias.fakeShown(fake), "Type the message", function(text) Alias.fakeSay(fake, text) end)
-			end },
-		}
-		if fake.lastSay then
-			local short = #fake.lastSay > 24 and (fake.lastSay:sub(1, 24) .. "...") or fake.lastSay
-			table.insert(specs, { "Say Again: " .. short, function()
-				close()
-				Alias.fakeSay(fake, fake.lastSay)
-			end })
-		end
-		table.insert(specs, "-")
-		table.insert(specs, { header = "Badges" })
-		table.insert(specs, { "Verified Badge", function()
-			close()
-			setIcons(function(t) t.verified = not t.verified or nil end)
-		end, check = icons.verified == true })
-		table.insert(specs, "-")
-		table.insert(specs, { header = "Player List Icon" })
-		table.insert(specs, { "None", function()
-			close()
-			setIcons(function(t) t.list = nil end)
-		end, check = icons.list == nil })
-		for _, kind in ipairs(Alias.badgeKinds) do
-			table.insert(specs, { kind[2], function()
-				close()
-				setIcons(function(t) t.list = kind[1] end)
-			end, check = icons.list == kind[1] })
-		end
+		}) do table.insert(specs, spec) end
+		Alias.badgeSpecs(specs, icons, setIcons)
 		table.insert(specs, "-")
 		table.insert(specs, { "Remove Fake Player", function()
 			close()
@@ -27928,6 +27998,7 @@ do
 				button.MouseLeave:Connect(function() button.BackgroundTransparency = 1; r.hover = false end)
 				button.MouseButton1Click:Connect(function() if r.fake then Alias.fakeMenu(r.fake) end end)
 				button.MouseButton2Click:Connect(function() if r.fake then Alias.fakeMenu(r.fake) end end)
+				r.hover = false
 			end
 			r.fake = fake
 			r.button.Visible = true
@@ -27936,7 +28007,9 @@ do
 			r.name.Text = Alias.fakeShown(fake) .. "  @" .. fake.name
 			r.bar.Visible = true
 			local parts = {}
-			if Alias.placing and Alias.placing.fake == fake then
+			if not Config.PlayerAliasEnabled then
+				parts[1] = "Hidden while Larp Tool is off"
+			elseif Alias.placing and Alias.placing.fake == fake then
 				parts[1] = "Placing: click in the world"
 			else
 				local at = fake.model and fake.model.Parent and fake.model:GetPivot().Position
@@ -27952,15 +28025,19 @@ do
 		end
 	end
 
+	function Alias.fakeAddPrompt()
+		Theme.inputDialog("Add a fake player (username)", "Roblox username", function(text)
+			Config.PlayerAliasFakeName = text
+			Alias.fakeAdd(text)
+		end)
+	end
+
 	function Alias.fakeAddMenu()
 		local specs = {
 			{ header = "Fake Players" },
 			{ "Add Fake Player...", function()
 				Theme.closeContextMenu()
-				Theme.inputDialog("Add a fake player (username)", "Roblox username", function(text)
-					Config.PlayerAliasFakeName = text
-					Alias.fakeAdd(text)
-				end)
+				Alias.fakeAddPrompt()
 			end },
 		}
 		if #Alias.fakes > 0 then
@@ -28011,13 +28088,14 @@ do
 		empty.TextWrapped = true
 		empty.BackgroundTransparency = 1
 		empty.TextXAlignment = Enum.TextXAlignment.Left
-		empty.Text = "Right-click here to add a fake player."
+		empty.Text = "No fake players yet. Click here or use Add Fake Player."
 		Theme.label(empty, 14, Theme.Sub)
 		empty.LayoutOrder = 0
 		empty.Parent = list
 		Alias.fakeList = { list = list, empty = empty, rows = {} }
 		list.InputBegan:Connect(function(input)
-			if input.UserInputType ~= Enum.UserInputType.MouseButton2 then return end
+			local t = input.UserInputType
+			if t ~= Enum.UserInputType.MouseButton2 and t ~= Enum.UserInputType.MouseButton1 then return end
 			for _, r in ipairs(Alias.fakeList.rows) do
 				if r.hover and r.button.Visible then return end
 			end
@@ -28026,7 +28104,7 @@ do
 		Alias.fakeRender()
 		task.spawn(function()
 			while list.Parent do
-				if #Alias.fakes > 0 and list.AbsoluteSize.X > 0 then pcall(Alias.fakeRender) end
+				if #Alias.fakes > 0 and Theme.shownOnScreen(list) then pcall(Alias.fakeRender) end
 				task.wait(1)
 			end
 		end)
@@ -28224,8 +28302,13 @@ do
 			return
 		end
 		local n = 0
-		for _ in pairs(Alias.sessions) do n += 1 end
-		Alias.status.Text = n == 0 and "On · Click a player in the list to replace them." or ("On · " .. n .. (n == 1 and " player replaced" or " players replaced"))
+		for key in pairs(Alias.sessions) do
+			if key ~= "__config" then n = n + 1 end
+		end
+		local fakes = #Alias.fakes
+		local parts = { n == 0 and "Click a player in Server Players to replace them" or (n .. (n == 1 and " player replaced" or " players replaced")) }
+		if fakes > 0 then parts[2] = fakes .. (fakes == 1 and " fake player" or " fake players") end
+		Alias.status.Text = "On · " .. table.concat(parts, " · ")
 	end
 
 	function Alias.headTag(hum, shown, store)
@@ -28561,16 +28644,6 @@ do
 			Alias.enable(player)
 		end
 		local icons = Alias.iconsOf(entry)
-		local function copyText(text, what)
-			Theme.closeContextMenu()
-			local copy = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
-				or (type(syn) == "table" and type(syn.write_clipboard) == "function" and syn.write_clipboard) or nil
-			if copy and pcall(copy, text) then
-				Theme.notify("Players", "Copied " .. what .. ".")
-			else
-				Theme.notify("Players", "Copying is not available in this executor.")
-			end
-		end
 		local function say()
 			Theme.closeContextMenu()
 			Theme.inputDialog("Say as " .. player.DisplayName, "Message", function(text)
@@ -28579,30 +28652,35 @@ do
 		end
 		local function avatar(wear)
 			Theme.closeContextMenu()
-			Config.AvatarUsername = player.Name
-			if not wear then WorldState.avatar.peekOpen = true end
-			WorldState.avatarCopy(wear)
-			if wear then Theme.notify("Players", "Loading " .. player.DisplayName .. "'s avatar.") end
-			refreshAll()
+			Alias.previewAvatar(player.Name, player.DisplayName, wear)
 		end
 		local specs = {
 			{ header = "Avatar" },
 			{ "Preview Avatar", function() avatar(false) end },
 			{ "Load Avatar", function() avatar(true) end },
-			"-",
-			{ header = "Chat" },
-			{ "Say In Chat...", say },
+		}
+		table.insert(specs, "-")
+		table.insert(specs, { header = "Chat" })
+		table.insert(specs, { "Say In Chat...", say })
+		local last = Alias.lastSay[player.UserId]
+		if last then
+			table.insert(specs, { "Say Again: " .. (#last > 24 and (last:sub(1, 24) .. "...") or last), function()
+				Theme.closeContextMenu()
+				Alias.playerSay(player, last)
+			end })
+		end
+		for _, spec in ipairs({
 			"-",
 			{ header = "Copy" },
-			{ "Copy Username", function() copyText(player.Name, "@" .. player.Name) end },
-			{ "Copy User ID", function() copyText(tostring(player.UserId), "the user ID of @" .. player.Name) end },
+			{ "Copy Username", function() Theme.closeContextMenu(); Alias.copyText(player.Name, "@" .. player.Name) end },
+			{ "Copy User ID", function() Theme.closeContextMenu(); Alias.copyText(tostring(player.UserId), "the user ID of @" .. player.Name) end },
 			"-",
 			{ header = "Larp Tool" },
 			item("Replace With User...", "replace"),
 			item("Set Display Name...", "display"),
 			item("Change Username...", "username"),
 			item("Change Character...", "character"),
-		}
+		}) do table.insert(specs, spec) end
 		if entry then
 			table.insert(specs, { "Clear Replacement", function()
 				Theme.closeContextMenu()
@@ -28611,24 +28689,7 @@ do
 				Alias.apply(player)
 			end, danger = true })
 		end
-		table.insert(specs, "-")
-		table.insert(specs, { header = "Badges" })
-		table.insert(specs, { "Verified Badge", function()
-			Theme.closeContextMenu()
-			setIcons(function(t) t.verified = not t.verified or nil end)
-		end, check = icons.verified == true })
-		table.insert(specs, "-")
-		table.insert(specs, { header = "Player List Icon" })
-		table.insert(specs, { "None", function()
-			Theme.closeContextMenu()
-			setIcons(function(t) t.list = nil end)
-		end, check = icons.list == nil })
-		for _, kind in ipairs(Alias.badgeKinds) do
-			table.insert(specs, { kind[2], function()
-				Theme.closeContextMenu()
-				setIcons(function(t) t.list = kind[1] end)
-			end, check = icons.list == kind[1] })
-		end
+		Alias.badgeSpecs(specs, icons, setIcons)
 		Theme.contextMenu(Theme.screenPoint(), player.DisplayName .. " (@" .. player.Name .. ")", specs)
 	end
 
@@ -28719,14 +28780,21 @@ do
 				L.rows[i].player = nil
 			end
 		end
-		bind(Players.PlayerAdded, function() Alias.renderList() end)
+		bind(Players.PlayerAdded, function(player)
+			Alias.renderList()
+			if Alias.entries[player.UserId] then
+				task.delay(1, function()
+					if player.Parent and Alias.entries[player.UserId] and Config.PlayerAliasEnabled then Alias.apply(player) end
+				end)
+			end
+		end)
 		bind(Players.PlayerRemoving, function(player)
 			Alias.pending[player.UserId] = nil
-			if Alias.entries[player.UserId] then
-				Alias.entries[player.UserId] = nil
-				Alias.stop("p" .. player.UserId)
-			end
-			task.defer(Alias.renderList)
+			if Alias.sessions["p" .. player.UserId] then Alias.stop("p" .. player.UserId) end
+			task.defer(function()
+				Alias.updateStatus()
+				Alias.renderList()
+			end)
 		end)
 		Alias.renderList()
 	end
@@ -32278,14 +32346,16 @@ do
 		alias.sync()
 	end })
 	createToggle(p, "Keep Proportions", "PlayerAliasKeepProportions", { onChange = WorldState.avatarRefreshOptions })
-	createToggle(p, "Load Animations", "AvatarAnimations", { onChange = WorldState.avatarRefreshOptions })
+	createToggle(p, "Load Animations", "PlayerAliasAnimations", { onChange = WorldState.avatarRefreshOptions })
 	WorldState.avatar.lastLarpFit = Config.PlayerAliasKeepProportions ~= false
+	WorldState.avatar.lastLarpAnim = Config.PlayerAliasAnimations ~= false
 
 	Theme.explain(p, "Changes how other players look to you only. Click a player in Server Players to replace their name, username or character. Players you replaced are marked Replaced in that list, or Paused while Larp Tool is off.")
 
 	createSection(p, "Fake Players")
-	Theme.explain(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab, click them to view their profile) and in the In this server list of the Roblox menu (Esc). Right-click the list to add one. Click or right-click a fake player for options: rename, change character, move it with the mouse or to exact coordinates, and make it say something in the chat. Clicking it in the player list or in the Esc menu opens the same menu Roblox shows for real players.")
+	Theme.explain(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab) and in the In this server list of the Roblox menu (Esc). Fake players are part of Larp Tool and are hidden while it is off. Click a fake player for options: preview its avatar, rename, change character, move it, and make it say something in the chat.")
 	alias.fakePanel(p)
+	createButton(p, "Add Fake Player", Theme.Elem, function() alias.fakeAddPrompt() end)
 
 	createSection(p, "Status")
 	alias.status = Theme.note(p, "Off", Theme.Text)
