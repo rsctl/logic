@@ -1567,15 +1567,45 @@ local H2D = {
 	job = nil,
 }
 
-H2D.randPts = setmetatable({}, { __mode = "k" })
-
 H2D.rng = Random.new()
-function H2D.randomPolar(spread)
+
+-- Sample the axes independently. Lower spread mixes in triangular samples
+-- without shrinking the allowed rectangle or discarding its corners.
+function H2D.randomAxis(spread)
 	local rng = H2D.rng
-	local s = math.clamp((spread or 100) / 100, 0, 1)
-	if s == 0 then return 0, 0 end
-	local power = 0.5 / math.max(0.05, s)
-	return rng:NextNumber() * math.pi * 2, rng:NextNumber() ^ power
+	local u = rng:NextNumber()
+	if spread < 1 and rng:NextNumber() >= spread then
+		return u + rng:NextNumber() - 1
+	end
+	return 2 * u - 1
+end
+
+function H2D.applyRandomPoint(target, acquired)
+	local st = H2D.pred
+	if Config.HitboxAimPoint ~= "Random Point" then
+		if st.random then st.random, st.obj = nil, nil end
+		return
+	end
+	local precision, spread = Config.RandomPrecision, Config.RandomSpread
+	local r = st.random
+	if acquired or not r or r.precision ~= precision or r.spread ~= spread then
+		r = { precision = precision, spread = spread, x = 0, y = 0 }
+		local k = math.clamp(precision, 0, 100) / 200
+		local s = math.clamp(spread, 0, 100) / 100
+		if k > 0 and s > 0 then
+			r.x, r.y = H2D.randomAxis(s) * k, H2D.randomAxis(s) * k
+		end
+		-- A new point is not movement of the object.
+		st.random, st.obj = r, nil
+	end
+	local x, y = target.width * r.x, target.height * r.y
+	local angle = target.obj.AbsoluteRotation
+	if angle ~= 0 then
+		local a = math.rad(angle)
+		local c, sn = math.cos(a), math.sin(a)
+		x, y = x * c - y * sn, x * sn + y * c
+	end
+	target.x, target.y = target.x + x, target.y + y
 end
 
 function H2D.resolvePlayerGui()
@@ -1879,7 +1909,6 @@ local function gather()
 	local famOn = H2D.count > 0
 	local famOnly = famOn and Config.HitboxOnly
 	local selectedPoint = Config.HitboxAimPoint == "Selected Point"
-	local randomPoint = Config.HitboxAimPoint == "Random Point"
 	local autoInset = Config.AutoInset
 	local manualInsetY = Config.ManualInsetY
 	local guiInset = GuiService:GetGuiInset()
@@ -1918,16 +1947,7 @@ local function gather()
 				local ax, ay = apos.X, apos.Y
 				if not dynOn or H2D.dynamicsOk(rec, dynNow, ax, ay, aw, ah) then
 					local bx, by
-					if randomPoint then
-						local r = H2D.randPts[obj]
-						if not r or r.spread ~= Config.RandomSpread then
-							local angle, ratio = H2D.randomPolar(Config.RandomSpread)
-							r = { angle, ratio, spread = Config.RandomSpread }
-							H2D.randPts[obj] = r
-						end
-						local k = math.clamp(Config.RandomPrecision, 0, 100) / 100 * r[2]
-						bx, by = ax + aw / 2 + math.cos(r[1]) * aw * 0.5 * k, ay + ah / 2 + math.sin(r[1]) * ah * 0.5 * k
-					elseif selectedPoint and sig and sig.relX then
+					if selectedPoint and sig and sig.relX then
 						bx, by = ax + aw * sig.relX, ay + ah * sig.relY
 					else
 						bx, by = ax + aw / 2, ay + ah / 2
@@ -10526,32 +10546,67 @@ function A3DGroup.predictionDivisors()
 	return xDiv, yDiv
 end
 
+-- Bound the projected part in its own screen axes. For thin diagonal
+-- objects this avoids spending most ray tests in empty corners.
+function A3DGroup.randomBounds(points, cx, cy, k, minX, minY, maxX, maxY)
+	local bx, by = (minX + maxX) / 2, (minY + maxY) / 2
+	local w, h = (maxX - minX) / 2, (maxY - minY) / 2
+	local c, s = 1, 0
+	for _, p in ipairs(points) do
+		if p.Z <= 0 then return bx, by, w, h, c, s end
+	end
+	local origin = points[1]
+	for _, i in ipairs({ 2, 3, 5 }) do
+		local dx, dy = points[i].X - origin.X, points[i].Y - origin.Y
+		local length = math.sqrt(dx * dx + dy * dy)
+		if length > 0.001 then
+			local u, v = dx / length, dy / length
+			local left, right, top, bottom = math.huge, -math.huge, math.huge, -math.huge
+			for _, p in ipairs(points) do
+				local px, py = p.X - cx, p.Y - cy
+				local x, y = u * px + v * py, u * py - v * px
+				left, right = math.min(left, x), math.max(right, x)
+				top, bottom = math.min(top, y), math.max(bottom, y)
+			end
+			local hw, hh = (right - left) * k / 2, (bottom - top) * k / 2
+			if hw * hh < w * h then
+				local x, y = (left + right) * k / 2, (top + bottom) * k / 2
+				bx, by = cx + u * x - v * y, cy + v * x + u * y
+				w, h, c, s = hw, hh, u, v
+			end
+		end
+	end
+	return bx, by, w, h, c, s
+end
+
 function A3DGroup.randomSample(camera, part)
 	local k = math.clamp(Config.A3DRandomPrecision, 0, 100) / 100
 	local spread = math.clamp(Config.A3DRandomSpread / 100, 0, 1)
 	if k == 0 or spread == 0 then return Vector3.zero end
 	local lim = H2D.lim
-	local list = { part }
-	local distance, minX, minY, maxX, maxY = lim.outline(camera, list, 0, 0)
+	local list, points = { part }, {}
+	local distance, minX, minY, maxX, maxY = lim.outline(camera, list, 0, 0, points)
 	if not distance then return nil end
 	local center = camera:WorldToViewportPoint(part.Position)
 	if center.Z <= 0 then return nil end
 	local cx, cy = center.X, center.Y
 	local vs = camera.ViewportSize
-	minX, minY = math.max(minX, 0), math.max(minY, 0)
-	maxX, maxY = math.min(maxX, vs.X), math.min(maxY, vs.Y)
-	if maxX - minX < 1 or maxY - minY < 1 then return nil end
-	local bias = 1 / spread - 1
-	local rng = H2D.rng
+	-- Scale first, then clip. Clipping first biases partially visible parts.
+	minX, minY = math.max(0, cx + (minX - cx) * k), math.max(0, cy + (minY - cy) * k)
+	maxX, maxY = math.min(vs.X, cx + (maxX - cx) * k), math.min(vs.Y, cy + (maxY - cy) * k)
+	if maxX <= minX or maxY <= minY then return nil end
+	local bx, by, hw, hh, c, s = A3DGroup.randomBounds(points, cx, cy, k, minX, minY, maxX, maxY)
 	local range = A3DGroup.rayDistance()
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Include
 	params.FilterDescendantsInstances = list
 	for _ = 1, 24 do
-		local f = k * (bias > 0 and rng:NextNumber() ^ bias or 1)
-		local px = cx + (minX + rng:NextNumber() * (maxX - minX) - cx) * f
-		local py = cy + (minY + rng:NextNumber() * (maxY - minY) - cy) * f
-		local ok, ray = pcall(camera.ViewportPointToRay, camera, px, py)
+		local x, y = H2D.randomAxis(spread) * hw, H2D.randomAxis(spread) * hh
+		local px, py = bx + c * x - s * y, by + s * x + c * y
+		local ok, ray
+		if px >= minX and px <= maxX and py >= minY and py <= maxY then
+			ok, ray = pcall(camera.ViewportPointToRay, camera, px, py)
+		end
 		if ok and ray then
 			local point
 			if part.CanQuery then
@@ -10568,17 +10623,19 @@ function A3DGroup.randomSample(camera, part)
 end
 
 -- The current selection owns its sample. Changing targets or settings gets a new one.
-function A3DGroup.randomOffset(camera, target)
+function A3DGroup.randomOffset(camera, target, tracking)
 	local part = target.part
 	local rec = target.randomPoint
 	local precision, spread = Config.A3DRandomPrecision, Config.A3DRandomSpread
 	if not rec or rec.part ~= part or rec.precision ~= precision or rec.spread ~= spread
-		or (rec.retry and clock() >= rec.retry) then
+		or (tracking and rec.used and not rec.tracking) or (rec.retry and clock() >= rec.retry) then
 		local norm = A3DGroup.randomSample(camera, part)
 		rec = { part = part, norm = norm, precision = precision, spread = spread }
 		if not norm then rec.retry = clock() + 0.25 end
 		target.randomPoint = rec
 	end
+	rec.tracking = tracking
+	if tracking then rec.used = true end
 	if rec.norm then return rec.norm * part.Size end
 	return nil
 end
@@ -11400,7 +11457,7 @@ function H2D.lim.silhouette(part, now)
 	return list, unit
 end
 
-function H2D.lim.outline(camera, list, ax, ay)
+function H2D.lim.outline(camera, list, ax, ay, projected)
 	local corners = H2D.lim.corners
 	local vs = camera.ViewportSize
 	local best = math.huge
@@ -11416,6 +11473,7 @@ function H2D.lim.outline(camera, list, ax, ay)
 				for _, b in ipairs(corners) do
 					for _, c in ipairs(corners) do
 						local point = camera:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(a * hx, b * hy, c * hz)))
+						if projected then projected[#projected + 1] = point end
 						if point.Z <= 0 then behind = true end
 						if point.X < minX then minX = point.X end
 						if point.X > maxX then maxX = point.X end
@@ -12412,7 +12470,7 @@ local function aim3DStep(dt)
 	if body then part = body.bodyPart end
 	local familyAimOffset = nil
 	if not body and Config.A3DAimPoint == "Random Point" then
-		familyAimOffset = A3DGroup.randomOffset(camera, Target3D)
+		familyAimOffset = A3DGroup.randomOffset(camera, Target3D, trackingActive)
 	else
 		Target3D.randomPoint = nil
 		if not body and Config.A3DAimPoint == "HitPoint" then
@@ -15009,10 +15067,10 @@ Theme.help = {
 	A3DTargetSource = "Memory finds players automatically. Select With Cursor uses a sample to find similar parts, bots or screen elements.",
 	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 	A3DCursorPart = "Named parts use their centers regardless of Select At. Selected Hitpoint uses your exact pick. Numbered choices run in order. Dynamic Closest Part picks the nearest enabled choice.",
-	A3DAimPoint = "PartCenter uses the center of the chosen part. Random Point holds one spot per target. HitPoint is available only with Select With Cursor. NPCs use Body Parts.",
+	A3DAimPoint = "PartCenter uses the center of the chosen part. Random Point picks a new spot each time tracking starts and holds it until the target changes. HitPoint is available only with Select With Cursor. NPCs use Body Parts.",
 	A3DSelectAt = "Place the selection marker at the original click or the center. In General, Aim At controls object tracking and Body Parts controls character tracking.",
-	A3DRandomPrecision = "Set how much of the object Random Point can use. At 0% it uses the center. At 100% it can use the full outline.",
-	A3DRandomSpread = "Set how points are distributed within Precision Area. Low values favor the center. At 100% all available positions are equally likely.",
+	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
+	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
 	A3DLimitNoTrack = "Steady your aim only while the cursor overlaps the target. Moving off the silhouette releases assistance.",
 	A3DLimitHold = "Add resistance near the edge of the target to reduce slips. Higher values make switching away harder.",
 	A3DStartOnTarget = "Wait for you to reach the target before tracking begins. You control the initial approach.",
@@ -35764,8 +35822,9 @@ bind(RunService.RenderStepped, function(dt)
 		return
 	end
 
+	-- Only sample the winner, so ranking and FOV cannot bias the result.
+	H2D.applyRandomPoint(target, target.obj ~= Current)
 	if target.obj ~= Current then
-		if Current then H2D.randPts[Current] = nil end
 		Current = target.obj
 		AcquiredAt = clock()
 		Rem[""][1], Rem[""][2] = 0, 0
