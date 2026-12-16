@@ -356,6 +356,7 @@ local Config = {
 	A3DSelMarkerMode = "All Targets",
 	A3DTargetMarker = true,
 	A3DTargetMarkerColor = Color3.fromRGB(255, 196, 92),
+	A3DTargetMarkerPoint = "Follow Select At",
 	A3DSelectMode = "3D",
 	A3DSelMarkerColor = Color3.fromRGB(0, 220, 90),
 	A3DReactionDelay = 0,
@@ -6735,7 +6736,9 @@ function A3DGroup.selMarker(camera, part, show)
 		H2D.ring("SelMarker3D", 0, 0, false)
 		H2D.selAllHide()
 	end
-	local tp = Config.A3DMarkers and Config.A3DTargetMarker and part and part.Parent and project(part, nil)
+	local markPoint = Config.A3DTargetMarkerPoint
+	if markPoint ~= "HitPoint" and markPoint ~= "PartCenter" then markPoint = Config.A3DAimPoint == "PartCenter" and "PartCenter" or "HitPoint" end
+	local tp = Config.A3DMarkers and Config.A3DTargetMarker and part and part.Parent and project(part, markPoint == "HitPoint" and A3DGroup.pickedNorm or nil)
 	if tp then
 		H2D.targetMark(tp.X, tp.Y, true, Config.A3DTargetMarkerColor)
 	else
@@ -14633,6 +14636,7 @@ Theme.help = {
 	A3DSelMarker = "Mark your selection so you can check which objects matched before tracking.",
 	A3DTargetMarker = "Show the current target candidate to preview where tracking will start.",
 	A3DTargetMarkerColor = "Choose the color of the target diamond.",
+	A3DTargetMarkerPoint = "Where the target diamond sits. Follow Select At: the same point as Select At. HitPoint: the spot you selected, on every similar target. PartCenter: the middle of the part.",
 	A3DSelectMode = "Select world parts in 3D or screen elements in 2D. Trigger Bot only works with 3D targets.",
 	A3DSelMarkerMode = "Mark every matching object or keep just the original selection visible.",
 	A3DSelMarkerPoint = "Place the selection marker at your exact pick or at the center of the part.",
@@ -31552,6 +31556,11 @@ do
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
 		})
 		Theme.conditional(p, function() return Config.A3DTargetMarker end, function()
+			Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" end, function()
+				createCycle(p, "Target Point", "A3DTargetMarkerPoint", { "Follow Select At", "HitPoint", "PartCenter" }, {
+					desc = Theme.help.A3DTargetMarkerPoint,
+				})
+			end)
 			Visuals2D.createColorButton(p, "Target Color", "A3DTargetMarkerColor")
 		end)
 	end)
