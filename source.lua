@@ -13020,34 +13020,36 @@ function Theme.termApply(key, value)
 end
 
 Theme.termCommands = {
-	{ "help [command]", "List commands, or details of one" },
-	{ "clear", "Clear the output" },
-	{ "find <text>", "Search settings by name or label" },
-	{ "get <setting>", "Show a setting, its default and where it is" },
-	{ "set <setting> <value>", "Change a setting (suggests valid values)" },
-	{ "toggle <setting>", "Flip an on/off setting" },
-	{ "reset <setting>", "Restore a setting's default" },
-	{ "settings [page]", "Every option of the Settings tab" },
-	{ "press <button>", "Press any button of the menu" },
-	{ "status", "Aim, targets and movement state" },
-	{ "target", "Current 3D target, lead and weapon learning" },
-	{ "targets [count]", "Every target identified in the workspace" },
-	{ "cache [rescan]", "3D scan cache size, or rebuild it" },
-	{ "release", "Let go of the current 3D target" },
-	{ "wallcheck [on|off|ray|center|multi]", "Wall check state and method" },
-	{ "wallthreshold <0-1>", "Transparency from which a wall is seen through" },
-	{ "los", "Line of sight test on the current target" },
-	{ "under", "What is under your cursor" },
-	{ "weapon [reset]", "What Adaptive Lead learned about your tool" },
-	{ "ping", "Round trip, network ping and jitter" },
-	{ "fps", "Frame rate and frame time" },
-	{ "game", "Place, server and player count" },
-	{ "players", "Everyone in the server with distance and health" },
-	{ "me", "Your position, speed and health" },
-	{ "theme [name]", "List or apply a theme" },
-	{ "copy <jobid|pos|placeid>", "Copy to the clipboard" },
-	{ "rejoin", "Rejoin this same server" },
+	{ "help [command]", "List commands, or details of one", "General" },
+	{ "clear", "Clear the output", "General" },
+	{ "find <text>", "Search settings by name or label", "Settings" },
+	{ "get <setting>", "Show a setting, its default and where it is", "Settings" },
+	{ "set <setting> <value>", "Change a setting (suggests valid values)", "Settings" },
+	{ "toggle <setting>", "Flip an on/off setting", "Settings" },
+	{ "reset <setting>", "Restore a setting's default", "Settings" },
+	{ "settings [page]", "Every option of the Settings tab", "Settings" },
+	{ "press <button>", "Press any button of the menu", "Settings" },
+	{ "theme [name]", "List or apply a theme", "Settings" },
+	{ "status", "Aim, targets and movement state", "Aim" },
+	{ "target", "Current 3D target, lead and weapon learning", "Aim" },
+	{ "targets [count]", "Every target identified in the workspace", "Aim" },
+	{ "release", "Let go of the current 3D target", "Aim" },
+	{ "weapon [reset]", "What Adaptive Lead learned about your tool", "Aim" },
+	{ "wallcheck [on|off|ray|center|multi]", "Wall check state and method", "Wall Check" },
+	{ "wallthreshold <0-1>", "Transparency from which a wall is seen through", "Wall Check" },
+	{ "los", "Line of sight test on the current target", "Wall Check" },
+	{ "under", "What is under your cursor", "Debug" },
+	{ "cache [rescan]", "3D scan cache size, or rebuild it", "Debug" },
+	{ "fps", "Frame rate and frame time", "Debug" },
+	{ "ping", "Round trip, network ping and jitter", "Debug" },
+	{ "game", "Place, server and player count", "Server" },
+	{ "players", "Everyone in the server with distance and health", "Server" },
+	{ "me", "Your position, speed and health", "Server" },
+	{ "say <player> <message>", "Show a chat message from a player, only for you", "Server" },
+	{ "copy <jobid|pos|placeid>", "Copy to the clipboard", "Server" },
+	{ "rejoin", "Rejoin this same server", "Server" },
 }
+Theme.termGroups = { "General", "Settings", "Aim", "Wall Check", "Debug", "Server" }
 
 function Theme.termKeyEntries(cur, base, filter, more)
 	local lower = string.lower(cur)
@@ -13153,7 +13155,7 @@ Theme.termProviders = {
 	help = function(index, cur, base)
 		if index ~= 1 then return nil end
 		local list = {}
-		for _, c in ipairs(Theme.termCommands) do list[#list + 1] = { c[1]:match("^(%S+)"), c[2] } end
+		for _, c in ipairs(Theme.termCommands) do list[#list + 1] = { c[1]:match("^(%S+)"), c[3] .. "  ·  " .. c[2] } end
 		return Theme.termListEntries(list, cur, base)
 	end,
 	get = function(index, cur, base) if index == 1 then return Theme.termKeyEntries(cur, base) end end,
@@ -13221,6 +13223,15 @@ Theme.termProviders = {
 		table.sort(list, function(a, b) return a[1] < b[1] end)
 		return Theme.termListEntries(list, cur, base)
 	end,
+	say = function(index, cur, base)
+		if index ~= 1 then return nil end
+		local list = {}
+		for _, plr in ipairs(Players:GetPlayers()) do list[#list + 1] = { plr.Name, plr.DisplayName } end
+		table.sort(list, function(a, b) return a[1]:lower() < b[1]:lower() end)
+		local out = Theme.termListEntries(list, cur, base)
+		for _, e in ipairs(out) do e.line = e.line .. " " end
+		return out
+	end,
 	press = function(index, cur, base, text)
 		local rest = text:match("^%s*%S+%s+(.*)$") or ""
 		return Theme.termButtonEntries(rest, text:sub(1, #text - #rest))
@@ -13236,7 +13247,7 @@ function Theme.termEntries(text)
 		for _, c in ipairs(Theme.termCommands) do
 			local name = c[1]:match("^(%S+)")
 			if name:sub(1, #lower) == lower then
-				out[#out + 1] = { text = c[1], desc = c[2], line = name .. (c[1]:find(" ", 1, true) and " " or "") }
+				out[#out + 1] = { text = c[1], desc = c[3] .. "  ·  " .. c[2], line = name .. (c[1]:find(" ", 1, true) and " " or "") }
 			end
 		end
 		return out
@@ -13420,12 +13431,17 @@ function Theme.termRun(line)
 	if cmd == "help" or cmd == "?" then
 		if args[2] then
 			for _, c in ipairs(Theme.termCommands) do
-				if c[1]:match("^(%S+)") == string.lower(args[2]) then return P(c[1] .. "   " .. c[2]) end
+				if c[1]:match("^(%S+)") == string.lower(args[2]) then return P(c[1] .. "   " .. c[2] .. "   (" .. c[3] .. ")") end
 			end
 			return P("Unknown command " .. args[2], E)
 		end
 		P("Commands  (type to see suggestions, Tab completes, Up/Down browses, Esc closes the output)", S)
-		for _, c in ipairs(Theme.termCommands) do P(string.format("  %-38s %s", c[1], c[2]), Theme.Text) end
+		for _, group in ipairs(Theme.termGroups) do
+			P(group, Theme.Accent)
+			for _, c in ipairs(Theme.termCommands) do
+				if c[3] == group then P(string.format("  %-38s %s", c[1], c[2]), Theme.Text) end
+			end
+		end
 	elseif cmd == "clear" or cmd == "cls" then
 		Theme.termClear()
 	elseif cmd == "find" then
@@ -13509,6 +13525,16 @@ function Theme.termRun(line)
 			end
 		end
 		P("No button called \"" .. rest .. "\"", E)
+	elseif cmd == "say" then
+		local who, msg = line:match("^%s*%S+%s+(%S+)%s+(.-)%s*$")
+		if not (who and msg and msg ~= "") then return P("Usage: say <player> <message>", E) end
+		local target
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if string.lower(plr.Name) == string.lower(who) or string.lower(plr.DisplayName) == string.lower(who) then target = plr end
+		end
+		if not target then return P("No player called " .. who, E) end
+		local shown = WorldState.playerAlias.playerSay(target, msg)
+		P((shown or target.DisplayName) .. ": " .. msg .. "   (only you see it)", Theme.Accent)
 	elseif cmd == "status" then
 		P(Theme.termStatus or "Open the menu once to read the status", Theme.Text)
 	elseif cmd == "target" then
@@ -20944,7 +20970,53 @@ function WorldState.avatarFetch(userId, label)
 		if d:IsA("BaseScript") then pcall(function() d.Disabled = true end) end
 	end
 	WorldState.avatarTag(look, desc)
+	task.spawn(pcall, WorldState.avatarFillItems, look, desc)
 	return look, desc
+end
+
+function WorldState.avatarFillItems(look, desc)
+	if not (look and desc) then return end
+	local ok, list = pcall(desc.GetAccessories, desc, true)
+	if not ok or type(list) ~= "table" then return end
+	local added = 0
+	for _, entry in ipairs(list) do
+		local id = tonumber(entry.AssetId)
+		local have = false
+		for _, acc in ipairs(look:GetChildren()) do
+			if acc:IsA("Accoutrement") and acc:GetAttribute("AssetId") == id then have = true end
+		end
+		if id and id > 0 and not have then
+			local okGet, objects = pcall(function() return game:GetObjects("rbxassetid://" .. id) end)
+			local item = okGet and type(objects) == "table" and objects[1]
+			if typeof(item) == "Instance" and not item:IsA("Accoutrement") then item = item:FindFirstChildWhichIsA("Accoutrement", true) end
+			if typeof(item) == "Instance" then
+				local same
+				for _, acc in ipairs(look:GetChildren()) do
+					if acc:IsA("Accoutrement") and acc.Name == item.Name and acc:GetAttribute("AssetId") == nil then same = acc end
+				end
+				if same then
+					same:SetAttribute("AssetId", id)
+					pcall(function() item:Destroy() end)
+				else
+					for _, d in ipairs(item:GetDescendants()) do
+						if d:IsA("BaseScript") then pcall(function() d:Destroy() end) end
+						if d:IsA("BasePart") then d.Anchored = false; d.CanCollide = false end
+					end
+					item:SetAttribute("AssetId", id)
+					if entry.IsLayered then item:SetAttribute("Layered", true) end
+					item.Parent = look
+					added = added + 1
+				end
+			end
+		end
+	end
+	if added == 0 then return end
+	pcall(WorldState.avatarPlaceAccessories, look)
+	local A = WorldState.avatar
+	if look == WorldState.avatarShown() then
+		pcall(WorldState.avatarView)
+		pcall(WorldState.avatarExplorer)
+	end
 end
 
 function WorldState.avatarAssemble(parts, keep)
@@ -22904,7 +22976,26 @@ function WorldState.avatarTab(id)
 	A.currentToken = (A.currentToken or 0) + 1
 	local token = A.currentToken
 	task.spawn(function()
-		local ok, model, desc = pcall(WorldState.avatarFromCharacter, LocalPlayer.Character)
+		local char = LocalPlayer.Character
+		local rec = char and A.applied[char]
+		local ok, model, desc
+		if rec and rec.look and rec.look.Parent ~= game then
+			ok, model = pcall(function() return rec.look:Clone() end)
+			desc = rec.look == A.look and A.desc or nil
+			if ok and model then model:SetAttribute("Source", "Worn") end
+		end
+		if not (ok and model) then ok, model, desc = pcall(WorldState.avatarFromCharacter, char) end
+		if not (ok and model) then
+			local result
+			task.spawn(function()
+				local okF, look, d = pcall(WorldState.avatarFetch, LocalPlayer.UserId, LocalPlayer.Name)
+				if not result then result = { okF and look or nil, okF and d or nil } end
+			end)
+			local started = clock()
+			while not result and clock() - started < 10 do task.wait(0.1) end
+			result = result or {}
+			ok, model, desc = result[1] ~= nil, result[1], result[2]
+		end
 		if token ~= A.currentToken then
 			if ok and model then pcall(function() model:Destroy() end) end
 			return
@@ -22916,9 +23007,10 @@ function WorldState.avatarTab(id)
 			A.open[A.current] = true
 		end
 		if A.viewTab == "current" then
-			if not A.current and V then V.empty.Text = "Your character is not loaded." end
-			WorldState.avatarView()
-			WorldState.avatarExplorer()
+			if not A.current and V then V.empty.Text = "Could not read your avatar. Click Current to try again." end
+			local okView, err = pcall(WorldState.avatarView)
+			if not okView then WorldState.avatarStatus("Could not show the current avatar: " .. tostring(err)) end
+			pcall(WorldState.avatarExplorer)
 		end
 	end)
 end
@@ -26175,6 +26267,33 @@ do
 		Alias.fakeRender()
 	end
 
+	function Alias.playerSay(player, text)
+		text = tostring(text or ""):gsub("[%c]", " "):match("^%s*(.-)%s*$")
+		if text == "" or not player then return end
+		local entry = Alias.entries[player.UserId]
+		local active = entry and Config.PlayerAliasEnabled
+		local name = active and entry.username or player.Name
+		local shown = active and (entry.display or "") ~= "" and entry.display or player.DisplayName
+		local color, hex = Alias.nameColor(name)
+		local head = player.Character and player.Character:FindFirstChild("Head")
+		local tcs = game:GetService("TextChatService")
+		local okVersion, version = pcall(function() return tcs.ChatVersion end)
+		if okVersion and version == Enum.ChatVersion.TextChatService then
+			local channels = tcs:FindFirstChild("TextChannels")
+			local general = channels and (channels:FindFirstChild("RBXGeneral") or channels:FindFirstChildWhichIsA("TextChannel"))
+			if general then
+				pcall(general.DisplaySystemMessage, general, string.format("<font color=\"#%s\">%s</font>: %s", hex, Alias.escape(shown), Alias.escape(text)))
+			end
+			if head then pcall(tcs.DisplayBubble, tcs, head, text) end
+		else
+			pcall(function()
+				game:GetService("StarterGui"):SetCore("ChatMakeSystemMessage", { Text = "[" .. shown .. "]: " .. text, Color = color })
+			end)
+			if head then pcall(function() game:GetService("Chat"):Chat(head, text, Enum.ChatColor.White) end) end
+		end
+		return shown
+	end
+
 	function Alias.fakeProfile(fake)
 		local service = game:GetService("GuiService")
 		local A = WorldState.avatar
@@ -28452,6 +28571,12 @@ do
 				Theme.notify("Players", "Copying is not available in this executor.")
 			end
 		end
+		local function say()
+			Theme.closeContextMenu()
+			Theme.inputDialog("Say as " .. player.DisplayName, "Message", function(text)
+				Alias.playerSay(player, text)
+			end)
+		end
 		local function avatar(wear)
 			Theme.closeContextMenu()
 			Config.AvatarUsername = player.Name
@@ -28464,6 +28589,9 @@ do
 			{ header = "Avatar" },
 			{ "Preview Avatar", function() avatar(false) end },
 			{ "Load Avatar", function() avatar(true) end },
+			"-",
+			{ header = "Chat" },
+			{ "Say In Chat...", say },
 			"-",
 			{ header = "Copy" },
 			{ "Copy Username", function() copyText(player.Name, "@" .. player.Name) end },
