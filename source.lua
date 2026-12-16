@@ -21736,7 +21736,7 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 	end
 	local keep
 	if rec.owner then keep = Config.PlayerAliasKeepProportions ~= false else keep = Config.AvatarKeepProportions ~= false end
-	local classic = not rec.owner and Config.AvatarViewRig ~= "R15"
+	local classic = not rec.owner and (WorldState.avatar.wornRig or Config.AvatarViewRig) ~= "R15"
 	local donor
 	if keep or classic then
 		local okDonor, built = pcall(WorldState.avatarDonor, look, hum, classic and WorldState.avatarClassicScales or nil)
@@ -22940,6 +22940,65 @@ function WorldState.avatarRemember(look, desc)
 	A.descOf[look] = desc
 end
 
+function WorldState.avatarPutOn(look)
+	local A = WorldState.avatar
+	A.wornRig = Config.AvatarViewRig
+	WorldState.avatarRemember(look, WorldState.avatarDescFor(look))
+	local ok = WorldState.avatarWear(LocalPlayer.Character, look)
+	A.wornLook = look
+	A.viewTab = "current"
+	WorldState.avatarTabPaint()
+	return ok
+end
+
+function WorldState.avatarHasPreview()
+	local A = WorldState.avatar
+	return A.look ~= nil and A.look ~= A.wornLook
+end
+
+function WorldState.avatarTabRig()
+	local A = WorldState.avatar
+	if A.viewTab == "current" then
+		if A.wornLook then return A.wornRig or "R15" end
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		return hum and hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
+	end
+	return Config.AvatarViewRig == "R15" and "R15" or "R6"
+end
+
+function WorldState.avatarRigToggle()
+	local A = WorldState.avatar
+	if A.viewTab == "current" then
+		local want = WorldState.avatarTabRig() == "R15" and "R6" or "R15"
+		local target = A.wornLook or A.current
+		if not target then return end
+		A.wornRig = want
+		WorldState.avatarRemember(target, WorldState.avatarDescFor(target))
+		A.editTarget = target
+		WorldState.avatarRewear()
+		WorldState.avatarStatus("Current avatar uses the " .. want .. " shape.")
+		return
+	end
+	Config.AvatarViewRig = Config.AvatarViewRig == "R15" and "R6" or "R15"
+	WorldState.avatarView()
+end
+
+function WorldState.avatarDiscardPreview()
+	local A = WorldState.avatar
+	if not WorldState.avatarHasPreview() then return end
+	local log = {}
+	WorldState.avatarSet(log, A, "look", nil)
+	WorldState.avatarSet(log, A, "desc", nil)
+	WorldState.avatarSet(log, A, "r6", nil)
+	WorldState.avatarSet(log, A, "worn", false)
+	A.selected = nil
+	A.keepTab = true
+	WorldState.avatarCommit("Close preview", log)
+	A.viewTab = "current"
+	WorldState.avatarTabPaint()
+	WorldState.avatarTab("current")
+end
+
 function WorldState.avatarWear(char, look)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not WorldState.avatarApply(char, hum, look, nil) then return false end
@@ -23025,6 +23084,7 @@ function WorldState.avatarTabPaint()
 	local V = WorldState.avatar.viewer
 	if not (V and V.tabs) then return end
 	local active = WorldState.avatar.viewTab == "current" and "current" or "preview"
+	if V.tabs.preview then V.tabs.preview.Visible = WorldState.avatarHasPreview() end
 	for id, b in pairs(V.tabs) do
 		local on = id == active
 		b:SetAttribute("Selected", on)
@@ -23118,7 +23178,7 @@ function WorldState.avatarCommit(label, log, focus)
 	if A.viewTab == "current" and not keep then
 		local newLook = false
 		for _, e in ipairs(log) do
-			if e[1] == A and e[2] == "look" and A.look ~= nil and A.look ~= e[3] then newLook = true end
+			if e[1] == A and e[2] == "look" and A.look ~= nil and A.look ~= e[3] and A.look ~= A.wornLook then newLook = true end
 		end
 		if newLook then
 			A.viewTab = "preview"
@@ -23164,7 +23224,7 @@ function WorldState.avatarCopy(wear)
 	if wear ~= false and current and tostring(current):lower() == name:lower() then
 		local log = {}
 		WorldState.avatarSet(log, A, "worn", true)
-		if WorldState.avatarWear(LocalPlayer.Character, A.look) then
+		if WorldState.avatarPutOn(A.look) then
 			WorldState.avatarStatus("Wearing " .. A.look.Name .. "'s avatar.")
 		else
 			WorldState.avatarStatus("Saved. It will be applied when you spawn.")
@@ -23195,7 +23255,7 @@ function WorldState.avatarCopy(wear)
 		A.open[look] = true
 		WorldState.avatarCommit((wear ~= false and "Load " or "Preview ") .. name, log)
 		if wear ~= false then
-			if WorldState.avatarWear(LocalPlayer.Character, look) then
+			if WorldState.avatarPutOn(look) then
 				WorldState.avatarStatus("Wearing " .. name .. "'s avatar.")
 			else
 				WorldState.avatarStatus("Saved. It will be applied when you spawn.")
@@ -23293,21 +23353,9 @@ function WorldState.avatarMirrorChar()
 		WorldState.avatarRestore(char)
 		pcall(WorldState.avatarRecord)
 	end
-	local look, desc = WorldState.avatarFromCharacter(char)
-	if not look then return end
-	A.look, A.desc, A.r6, A.selected = look, desc, nil, nil
-	A.open[look] = true
-	if desc then
-		A.descOf = A.descOf or setmetatable({}, { __mode = "k" })
-		A.descOf[look] = desc
-	end
-	WorldState.avatarStatus("Your avatar was changed in the game. The Avatar View now shows it; edit it here and press Load to wear your edits.")
-	if A.viewTab == "current" then
-		WorldState.avatarTab("current")
-		return
-	end
-	WorldState.avatarView()
-	WorldState.avatarExplorer()
+	WorldState.avatarStatus("Your avatar was changed in the game. Current now shows it; edit it there to change your character.")
+	A.viewTab = "current"
+	WorldState.avatarTab("current")
 end
 
 function WorldState.avatarMirrorWatch()
@@ -23748,12 +23796,11 @@ function WorldState.avatarLoadShown()
 	end
 	local log = {}
 	WorldState.avatarSet(log, A, "worn", true)
-	if WorldState.avatarWear(LocalPlayer.Character, A.look) then
-		WorldState.avatarStatus("Wearing " .. A.look.Name .. "'s avatar.")
-	else
-		WorldState.avatarStatus("Saved. It will be applied when you spawn.")
-	end
+	local ok = WorldState.avatarPutOn(A.look)
 	WorldState.avatarCommit("Wear " .. A.look.Name, log)
+	A.viewTab = "current"
+	WorldState.avatarTabPaint()
+	WorldState.avatarStatus(ok and ("Wearing " .. A.look.Name .. "'s avatar.") or "Saved. It will be applied when you spawn.")
 	WorldState.avatarView()
 	WorldState.avatarExplorer()
 end
@@ -23778,6 +23825,12 @@ function WorldState.avatarMenu(inst)
 			Theme.closeContextMenu()
 			WorldState.avatarLoadShown()
 		end })
+		if WorldState.avatarHasPreview() then
+			table.insert(specs, { "Close Preview", function()
+				Theme.closeContextMenu()
+				WorldState.avatarDiscardPreview()
+			end })
+		end
 	end
 	if #A.undo > 0 then
 		table.insert(specs, { "Undo Action", function()
@@ -23994,11 +24047,13 @@ function WorldState.avatarRig(look, rig)
 	local model
 	if rig == "R6" then
 		local isOwn = look == A.own
-		local r6 = isOwn and A.ownR6 or (look == A.look and A.r6)
-		local desc = isOwn and A.ownDesc or (look == A.look and A.desc)
+		A.r6Of = A.r6Of or setmetatable({}, { __mode = "k" })
+		local r6 = isOwn and A.ownR6 or (look == A.look and A.r6) or A.r6Of[look]
+		local desc = WorldState.avatarDescFor(look)
 		if not r6 and desc then
 			r6 = WorldState.avatarBuild(desc, "R6")
-			if isOwn then A.ownR6 = r6 else A.r6 = r6 end
+			if isOwn then A.ownR6 = r6 elseif look == A.look then A.r6 = r6 end
+			A.r6Of[look] = r6
 		end
 		if r6 then
 			model = WorldState.avatarKeep(r6)
@@ -24176,8 +24231,17 @@ function WorldState.avatarView()
 	local A = WorldState.avatar
 	local V = A.viewer
 	if not V or not V.vp.Parent then return end
-	V.rig.Text = Config.AvatarViewRig == "R15" and "R15" or "R6"
 	V.cycle = nil
+	if not WorldState.avatarHasPreview() and A.viewTab ~= "current" then
+		A.viewTab = "current"
+		if not A.wornLook and not A.current then
+			WorldState.avatarTabPaint()
+			WorldState.avatarTab("current")
+			return
+		end
+	end
+	WorldState.avatarTabPaint()
+	V.rig.Text = WorldState.avatarTabRig()
 	if A.viewTab == "current" then
 		if not WorldState.avatarShown() then
 			if A.preview then
@@ -24241,7 +24305,7 @@ function WorldState.avatarView()
 	if snapshot then
 		model, map = WorldState.avatarFreeze(look)
 	else
-		model, map = WorldState.avatarRig(look, Config.AvatarViewRig)
+		model, map = WorldState.avatarRig(look, WorldState.avatarTabRig())
 	end
 	if not model then
 		V.empty.Text = "This avatar can't be shown."
@@ -24486,9 +24550,7 @@ function WorldState.avatarPanel(page)
 	local V = A.viewer
 	vp:GetPropertyChangedSignal("AbsoluteSize"):Connect(WorldState.avatarCamera)
 	rig.MouseButton1Click:Connect(function()
-		Config.AvatarViewRig = Config.AvatarViewRig == "R15" and "R6" or "R15"
-		WorldState.avatarView()
-		if A.wornLook then WorldState.avatarWear(LocalPlayer.Character, A.wornLook) end
+		WorldState.avatarRigToggle()
 	end)
 	local function sinkWheel(on)
 		if on then
@@ -29595,7 +29657,7 @@ function WorldState.savedApply(entry, wear, quiet)
 		A.open[look] = true
 		WorldState.avatarCommit((wear ~= false and "Load " or "Preview ") .. entry.name, log)
 		if wear ~= false then
-			if WorldState.avatarWear(LocalPlayer.Character, look) then
+			if WorldState.avatarPutOn(look) then
 				WorldState.avatarStatus("Wearing " .. entry.name .. ".")
 			else
 				WorldState.avatarStatus("Saved. It will be applied when you spawn.")
