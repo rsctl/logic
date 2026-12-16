@@ -342,6 +342,7 @@ local Config = {
 	A3DSkipBackdrops = false,
 	A3DAncestorDepth = 10,
 	A3DAimPoint = "HitPoint",
+	A3DSelectAt = "HitPoint",
 	A3DRandomPrecision = 60,
 	A3DRandomSpread = 100,
 	A3DOffsetStudsY = 0,
@@ -1540,6 +1541,7 @@ H2D.rng = Random.new()
 function H2D.randomPolar(spread)
 	local rng = H2D.rng
 	local s = math.clamp((spread or 100) / 100, 0, 1)
+	if s == 0 then return 0, 0 end
 	local power = 0.5 / math.max(0.05, s)
 	return rng:NextNumber() * math.pi * 2, rng:NextNumber() ^ power
 end
@@ -1886,9 +1888,9 @@ local function gather()
 					local bx, by
 					if randomPoint then
 						local r = H2D.randPts[obj]
-						if not r then
+						if not r or r.spread ~= Config.RandomSpread then
 							local angle, ratio = H2D.randomPolar(Config.RandomSpread)
-							r = { angle, ratio }
+							r = { angle, ratio, spread = Config.RandomSpread }
 							H2D.randPts[obj] = r
 						end
 						local k = math.clamp(Config.RandomPrecision, 0, 100) / 100 * r[2]
@@ -6712,7 +6714,7 @@ function A3DGroup.selMarker(camera, part, show, body)
 	local picked = A3DGroup.picked
 	if picked and (not picked.Parent or (A3DGroup.count > 0 and not A3DGroup.index[picked])) then picked = nil end
 	if Config.A3DMarkers and Config.A3DSelMarker then
-		local norm = Config.A3DAimPoint ~= "PartCenter" and A3DGroup.pickedNorm or nil
+		local norm = Config.A3DSelectAt ~= "PartCenter" and A3DGroup.pickedNorm or nil
 		do
 			local points = {}
 			for i = 1, A3DGroup.count do
@@ -6738,7 +6740,7 @@ function A3DGroup.selMarker(camera, part, show, body)
 		H2D.selAllHide()
 	end
 	local markPoint = Config.A3DTargetMarkerPoint
-	if markPoint ~= "HitPoint" and markPoint ~= "PartCenter" then markPoint = Config.A3DAimPoint == "PartCenter" and "PartCenter" or "HitPoint" end
+	if markPoint ~= "HitPoint" and markPoint ~= "PartCenter" then markPoint = Config.A3DSelectAt end
 	local norm = markPoint == "HitPoint" and A3DGroup.pickedNorm or nil
 	if body and Config.A3DTargetMarkerPoint == "Follow Select At" then
 		norm = body.bodyChoice == "Selected Hitpoint" and A3DGroup.normalizeOffset(part, A3DGroup.aimOffset(part, true)) or nil
@@ -7756,23 +7758,15 @@ end
 A3DGroup.bodyNames = { "Head", "Torso", "UpperTorso", "LowerTorso", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg" }
 
 function A3DGroup.selectionIsCharacter()
-	local sig = A3DGroup.activeSignature
-	local part = (Target3D and Target3D.part) or A3DGroup.picked or A3DGroup.scn.anchor or (A3DGroup.count and A3DGroup.count > 0 and A3DGroup.list[1])
-	if not (sig and part and part.Parent) then return true end
-	if A3DGroup.charSig == sig and A3DGroup.charPart == part then return A3DGroup.charIs end
-	local ok, unit = pcall(A3DGroup.unitModel, part)
-	local model = (ok and unit) or part:FindFirstAncestorOfClass("Model")
-	local is = false
-	if model then
-		if model:FindFirstChildOfClass("Humanoid") or model:FindFirstChildOfClass("AnimationController") then is = true end
-		if not is then
-			for _, name in ipairs(A3DGroup.bodyNames) do
-				if model:FindFirstChild(name) then is = true break end
-			end
-		end
-	end
-	A3DGroup.charSig, A3DGroup.charPart, A3DGroup.charIs = sig, part, is
-	return is
+	if A3DGroup.only2D() then return false end
+	if not A3DGroup.activeSignature then return Config.A3DSelectMode ~= "2D" end
+
+	-- Use the same rig test as tracking. A removed selection must not hide Aim At.
+	local part = Target3D and Target3D.part
+	if not (part and part.Parent) then part = A3DGroup.scn.anchor end
+	if not (part and part.Parent) then part = A3DGroup.list[1] end
+	if not (part and part.Parent) then return false end
+	return A3DGroup.cursorRig(part) ~= nil
 end
 
 function A3DGroup.currentScene()
@@ -8065,10 +8059,13 @@ function A3DGroup.cursorRig(part)
 	if Config.A3DTargetSource ~= "Select With Cursor" or not A3DGroup.activeSignature then return nil end
 	local model = part:FindFirstAncestorOfClass("Model")
 	while model and model ~= workspace do
-		if model:FindFirstChildOfClass("Humanoid") or model:FindFirstChild("UpperTorso")
-			or model:FindFirstChild("Torso") or model:FindFirstChild("LowerTorso")
-			or model:FindFirstChildOfClass("AnimationController") or model:FindFirstChild("Head") then
-			return model
+		if model:FindFirstChildOfClass("Humanoid") then return model end
+		-- Animated props can have an AnimationController without a character rig.
+		for i, name in ipairs(A3DGroup.bodyNames) do
+			-- Check limbs only on animated models. Head and torso work on static dummies too.
+			if i == 5 and not model:FindFirstChildOfClass("AnimationController") then break end
+			local child = model:FindFirstChild(name)
+			if child and child:IsA("BasePart") then return model end
 		end
 		model = model:FindFirstAncestorOfClass("Model")
 	end
@@ -9884,7 +9881,7 @@ function H2D.unifiedSync()
 	C.RandomPrecision, C.RandomSpread = C.A3DRandomPrecision, C.A3DRandomSpread
 	C.ShowMarker, C.MarkerColor = C.A3DMarkers and C.A3DShowMarker, C.A3DMarkerColor
 	C.SelMarker, C.SelMarkerColor = C.A3DMarkers and C.A3DSelMarker, C.A3DSelMarkerColor
-	C.SelMarkerPoint = C.A3DAimPoint == "PartCenter" and "Center" or "Selected Point"
+	C.SelMarkerPoint = C.A3DSelectAt == "PartCenter" and "Center" or "Selected Point"
 	C.HoverHighlight = C.A3DHoverHighlight
 	C.HitboxSelection, C.HitboxArea = C.A3DHitboxSelection, C.A3DHitboxSelection
 	C.HitboxShape, C.HitboxWidth, C.HitboxHeight, C.HitboxAreaColor = C.A3DHitboxShape, C.A3DHitboxWidth, C.A3DHitboxHeight, C.A3DHitboxColor
@@ -10492,11 +10489,12 @@ function A3DGroup.predictionDivisors()
 	return xDiv, yDiv
 end
 
-A3DGroup.randPts = setmetatable({}, { __mode = "k" })
 function A3DGroup.randomSample(camera, part)
+	local k = math.clamp(Config.A3DRandomPrecision, 0, 100) / 100
+	local spread = math.clamp(Config.A3DRandomSpread / 100, 0, 1)
+	if k == 0 or spread == 0 then return Vector3.zero end
 	local lim = H2D.lim
-	local list = lim.silhouette(part, clock())
-	if #list == 0 then return nil end
+	local list = { part }
 	local distance, minX, minY, maxX, maxY = lim.outline(camera, list, 0, 0)
 	if not distance then return nil end
 	local center = camera:WorldToViewportPoint(part.Position)
@@ -10506,37 +10504,46 @@ function A3DGroup.randomSample(camera, part)
 	minX, minY = math.max(minX, 0), math.max(minY, 0)
 	maxX, maxY = math.min(maxX, vs.X), math.min(maxY, vs.Y)
 	if maxX - minX < 1 or maxY - minY < 1 then return nil end
-	local k = math.clamp(Config.A3DRandomPrecision, 0, 100) / 100
-	local spread = math.clamp((Config.A3DRandomSpread or 100) / 100, 0.05, 1)
 	local bias = 1 / spread - 1
 	local rng = H2D.rng
 	local range = A3DGroup.rayDistance()
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Include
+	params.FilterDescendantsInstances = list
 	for _ = 1, 24 do
-		local qx = minX + rng:NextNumber() * (maxX - minX)
-		local qy = minY + rng:NextNumber() * (maxY - minY)
-		if lim.hitAt(camera, qx, qy) then
-			local f = k * (bias > 0 and rng:NextNumber() ^ bias or 1)
-			local px, py = cx + (qx - cx) * f, cy + (qy - cy) * f
-			local ok, ray = pcall(camera.ViewportPointToRay, camera, px, py)
-			if ok and ray then
-				local hit = workspace:Raycast(ray.Origin, ray.Direction * range, lim.silParams)
-				if hit and hit.Instance then
-					return { inst = hit.Instance, offset = hit.Instance.CFrame:PointToObjectSpace(hit.Position) }
-				end
+		local f = k * (bias > 0 and rng:NextNumber() ^ bias or 1)
+		local px = cx + (minX + rng:NextNumber() * (maxX - minX) - cx) * f
+		local py = cy + (minY + rng:NextNumber() * (maxY - minY) - cy) * f
+		local ok, ray = pcall(camera.ViewportPointToRay, camera, px, py)
+		if ok and ray then
+			local point
+			if part.CanQuery then
+				local hit = workspace:Raycast(ray.Origin, ray.Direction * range, params)
+				if hit and hit.Instance == part then point = hit.Position end
+			else
+				local inside, depth = lim.rayBox(ray.Origin, ray.Direction, part.CFrame, part.Size)
+				if inside and depth <= range then point = ray.Origin + ray.Direction * depth end
 			end
+			if point then return A3DGroup.normalized(part, part.CFrame:PointToObjectSpace(point)) end
 		end
 	end
 	return nil
 end
 
-function A3DGroup.randomOffset(camera, part)
-	local rec = A3DGroup.randPts[part]
-	if rec == nil or (rec.fail and clock() - rec.fail > 0.25) then
-		rec = A3DGroup.randomSample(camera, part) or { fail = clock() }
-		A3DGroup.randPts[part] = rec
+-- The current selection owns its sample. Changing targets or settings gets a new one.
+function A3DGroup.randomOffset(camera, target)
+	local part = target.part
+	local rec = target.randomPoint
+	local precision, spread = Config.A3DRandomPrecision, Config.A3DRandomSpread
+	if not rec or rec.part ~= part or rec.precision ~= precision or rec.spread ~= spread
+		or (rec.retry and clock() >= rec.retry) then
+		local norm = A3DGroup.randomSample(camera, part)
+		rec = { part = part, norm = norm, precision = precision, spread = spread }
+		if not norm then rec.retry = clock() + 0.25 end
+		target.randomPoint = rec
 	end
-	if rec.fail or not (rec.inst and rec.inst.Parent) then return nil end
-	return part.CFrame:PointToObjectSpace(rec.inst.CFrame:PointToWorldSpace(rec.offset))
+	if rec.norm then return rec.norm * part.Size end
+	return nil
 end
 
 A3DGroup.pp = {}
@@ -11316,7 +11323,7 @@ function H2D.lim.rayBox(origin, direction, cf, size)
 			if tMin > tMax then return false end
 		end
 	end
-	return true
+	return true, tMin
 end
 
 function H2D.lim.silhouette(part, now)
@@ -12316,7 +12323,7 @@ local function aim3DStep(dt)
 		return trackingActive
 	end
 
-	if not body and Config.A3DFreeDynamic and not Flick3DState.flick3DPending then
+	if not body and (memoryMode or not Target3D.groupSignature) and Config.A3DFreeDynamic and not Flick3DState.flick3DPending then
 		if trackingActive and not rmbHeld then
 			local switched = Dyn.step(cx, cy, now)
 			if switched then part = switched end
@@ -12343,14 +12350,12 @@ local function aim3DStep(dt)
 	if body then part = body.bodyPart end
 	local familyAimOffset = nil
 	if not body and Config.A3DAimPoint == "Random Point" and not memoryMode then
-		if A3DGroup.randLast ~= part or (trackingActive and not A3DGroup.randWasTracking) then
-			A3DGroup.randPts[part] = nil
-			A3DGroup.randLast = part
+		familyAimOffset = A3DGroup.randomOffset(camera, Target3D)
+	else
+		Target3D.randomPoint = nil
+		if not body and Config.A3DAimPoint == "HitPoint" then
+			familyAimOffset = Target3D.groupSignature and A3DGroup.aimOffset(part) or Target3D.localOffset
 		end
-		A3DGroup.randWasTracking = trackingActive
-		familyAimOffset = A3DGroup.randomOffset(camera, part)
-	elseif not body then
-		familyAimOffset = Target3D.groupSignature and A3DGroup.aimOffset(part) or Target3D.localOffset
 	end
 	local worldPosition = body and body.aimWorld or get3DAimWorldPos(part, familyAimOffset)
 	local blend = Dyn.blend
@@ -14745,9 +14750,10 @@ Theme.help = {
 	A3DTargetSource = "Memory finds players automatically. Select With Cursor uses a sample to find similar parts, bots or screen elements.",
 	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 	A3DCursorPart = "Named parts use their centers regardless of Select At. Selected Hitpoint uses your exact pick. Numbered choices run in order. Dynamic Closest Part picks the nearest enabled choice.",
-	A3DAimPoint = "Select At sets the scene selection point. For NPCs, Body Parts controls tracking. Named parts use their centers and Selected Hitpoint uses the original click.",
-	A3DRandomPrecision = "Set the size of the area available to Random Point. A smaller area keeps points near the center.",
-	A3DRandomSpread = "Control how widely points vary within the chosen area. Raise it to use more of the available space.",
+	A3DAimPoint = "HitPoint follows the spot you clicked. Random Point picks one spot per target and holds it. PartCenter follows the center of the selected object.",
+	A3DSelectAt = "Place the selection marker at the original click or the center. In General, Aim At controls object tracking and Body Parts controls character tracking.",
+	A3DRandomPrecision = "Set how much of the object Random Point can use. At 0% it uses the center. At 100% it can use the full outline.",
+	A3DRandomSpread = "Set how points are distributed within Precision Area. Low values favor the center. At 100% all available positions are equally likely.",
 	A3DLimitNoTrack = "Steady your aim only while the cursor overlaps the target. Moving off the silhouette releases assistance.",
 	A3DLimitHold = "Add resistance near the edge of the target to reduce slips. Higher values make switching away harder.",
 	A3DStartOnTarget = "Wait for you to reach the target before tracking begins. You control the initial approach.",
@@ -31625,14 +31631,14 @@ do
 	end)
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" and not A3DGroup.selectionIsCharacter() end, function()
 		createCycle(p, "Aim At", "A3DAimPoint", { "HitPoint", "Random Point", "PartCenter" }, {
-			desc = "Your selection has no body parts, so it is a scene target (an object, prop or part of the map). HitPoint: aims at the exact spot you selected, on every similar target. Random Point: every new target gets its own random spot inside the part. PartCenter: aims at the middle of the part.",
+			desc = Theme.help.A3DAimPoint,
 		})
 		Theme.conditional(p, function() return Config.A3DAimPoint == "Random Point" end, function()
 			createSlider(p, "Precision Area (%)", "A3DRandomPrecision", 0, 100, 1, {
-				desc = "Size of the area where the random spot is picked: the target's silhouette exactly as you see it on screen, shrunk toward the center of the part. Small = random spots stay close to the center for consistent hits; 100% = any visible spot of the target for maximum variety.",
+				desc = Theme.help.A3DRandomPrecision,
 			})
 			createSlider(p, "Randomness (%)", "A3DRandomSpread", 0, 100, 1, {
-				desc = "How freely the spot can land inside the Precision Area. Low = spots gather near the center with only small variations; 100% = completely random. A new spot is picked every time you start tracking a target.",
+				desc = Theme.help.A3DRandomSpread,
 			})
 		end)
 	end)
@@ -31761,8 +31767,8 @@ do
 		lock = a3dLocked,
 		desc = "Point at a 3D part or a 2D screen element and press it to select it: the script detects which kind it is, and every similar target is found automatically. Press it again to clear the selection (with Multi-Select on, pressing it on a selected target releases only that kind). With Wall Check on, only 3D targets in the same area as your selection count.",
 	})
-	createCycle(p, "Select At", "A3DAimPoint", { "HitPoint", "PartCenter" }, {
-		desc = "What the Select Key takes from the spot under your cursor. HitPoint: the exact spot you pointed at, repeated on every similar target. PartCenter: the center of the part detected at that spot, the most stable point. For scene targets (no body parts), General > Aim At also offers Random Point. The selection marker sits on the same point. You can change it after selecting; the aim follows the new choice right away. Press the Select Key again to clear the selection.",
+	createCycle(p, "Select At", "A3DSelectAt", { "HitPoint", "PartCenter" }, {
+		desc = Theme.help.A3DSelectAt,
 	})
 	register(function()
 		local changed = false
@@ -33397,7 +33403,7 @@ do
 		end
 		for k in pairs(state.activation) do add(k) end
 		local count = 0; for _ in pairs(values) do count += 1 end
-		local ok, json = pcall(function() return http:JSONEncode({format = "LogicConfig", version = 5, savedAt = os.time(), settingsCount = count, game = gameInfo, tabs = tabs, values = values}) end)
+		local ok, json = pcall(function() return http:JSONEncode({format = "LogicConfig", version = 6, savedAt = os.time(), settingsCount = count, game = gameInfo, tabs = tabs, values = values}) end)
 		if not ok then report("JSON encode failed: " .. tostring(json), true); return end
 		local checkOk, check = pcall(function() return http:JSONDecode(json) end)
 		if not checkOk or type(check) ~= "table" or type(check.values) ~= "table" then report("JSON verification failed.", true); return end
@@ -33448,6 +33454,9 @@ do
 			if k == "A3DTargetSource" and v == "Select With Cursor (Recommended for Bots)" then v = "Select With Cursor" end
 			if Theme.skipProfileKey(k, type(profile.game) == "table" and profile.game.gameId ~= nil) then
 			elseif compatible(k, v) then pending[k] = v else table.insert(skipped, tostring(k)) end
+		end
+		if pending.A3DSelectAt == nil and pending.A3DAimPoint ~= nil and (tonumber(profile.version) or 0) < 6 then
+			pending.A3DSelectAt = pending.A3DAimPoint == "PartCenter" and "PartCenter" or "HitPoint"
 		end
 		if pending.A3DPriority ~= nil and pending.A3DTargetAge == nil then
 			pending.A3DTargetAge = Defaults.A3DTargetAge
@@ -35489,7 +35498,7 @@ bind(RunService.RenderStepped, function(dt)
 	end
 
 	if target.obj ~= Current then
-		if Config.HitboxAimPoint == "Random Point" and target.obj then H2D.randPts[target.obj] = nil end
+		if Current then H2D.randPts[Current] = nil end
 		Current = target.obj
 		AcquiredAt = clock()
 		Rem[""][1], Rem[""][2] = 0, 0
