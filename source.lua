@@ -312,6 +312,7 @@ local Config = {
 	A3DMarkerColor = Color3.fromRGB(0, 190, 255),
 	A3DHitboxColor = Color3.fromRGB(255, 190, 70),
 	A3DPriority = "Closest",
+	A3DTargetAge = "Off",
 	A3DSticky = false,
 	A3DSwitchThreshold = 0,
 	A3DScanInterval = 0.05,
@@ -1558,11 +1559,11 @@ function H2D.resolvePlayerGui()
 	return nil
 end
 
-local function addTarget(obj, knownAncestors, knownKinds)
+local function addTarget(obj, knownAncestors, knownKinds, firstSeen)
 	if TRec[obj] then return end
 	TCount += 1
 	local className = obj.ClassName
-	local rec = { obj = obj, idx = TCount, className = className, vDirty = true, vN = 0 }
+	local rec = { obj = obj, idx = TCount, firstSeen = firstSeen or clock(), className = className, vDirty = true, vN = 0 }
 
 	local ancestors = knownAncestors
 	local pg = H2D.playerGui
@@ -1917,6 +1918,7 @@ local function gather()
 							Pool[n] = c
 						end
 						c.obj = obj
+						c.firstSeen = rec.firstSeen
 						c.x = x
 						c.y = y
 						c.left = ax + dX
@@ -2026,9 +2028,30 @@ function H2D.prio.hasCenter(text)
 	return string.find(tostring(text or ""), "ScreenCenter", 1, true) ~= nil
 end
 
+-- Age is an ordering key, never added to pixel or size scores.
+function H2D.prio.ageOrder()
+	if Config.A3DGlobalMode then return nil end
+	if Config.A3DTargetAge == "Oldest" then return 1 end
+	if Config.A3DTargetAge == "Newest" then return -1 end
+	return nil
+end
+
+function H2D.prio.better(c, score, best, bestScore, order)
+	if not order or not best then return score < bestScore end
+	if c.world ~= best.world then return not c.world end
+	if c.world then return score < bestScore end
+	if (c.wallState == 2) ~= (best.wallState == 2) then return c.wallState ~= 2 end
+	if c.firstSeen ~= best.firstSeen then
+		return order * c.firstSeen < order * best.firstSeen
+	end
+	if score ~= bestScore then return score < bestScore end
+	return c.dCursor < best.dCursor
+end
+
 local PRIORITY = setmetatable({ Smallest = 2, Largest = 3, ScreenCenter = 4 }, H2D.prio.meta)
 
 local function selectMin(n, mode, onlyFOV)
+	local order = H2D.prio.ageOrder()
 	local best, bestScore = nil, math.huge
 	for i = 1, n do
 		local c = Pool[i]
@@ -2045,7 +2068,7 @@ local function selectMin(n, mode, onlyFOV)
 			else
 				s = c.dCursor
 			end
-			if s < bestScore then
+			if H2D.prio.better(c, s, best, bestScore, order) then
 				best, bestScore = c, s
 			end
 		end
@@ -2061,11 +2084,11 @@ local function pickTarget()
 	local areaOn = Config.AimMaster and Config.HitboxSelection and Config.HitboxArea
 	if areaOn then
 
-		best = selectMin(n, 1, true)
+		best = selectMin(n, H2D.prio.ageOrder() and PRIORITY[Config.Priority] or 1, true)
 	else
 		best = selectMin(n, PRIORITY[Config.Priority] or 1, true)
 		if not best and not Config.OnlyInFOV then
-			best = selectMin(n, 1, false)
+			best = selectMin(n, H2D.prio.ageOrder() and PRIORITY[Config.Priority] or 1, false)
 		end
 	end
 
@@ -4867,7 +4890,7 @@ function H2D.dropMember(obj)
 	if rec.extra and TRec[obj] == rec then
 		removeTarget(obj)
 
-		if H2D.cacheOn and H2D.cacheable(obj) then addTarget(obj) end
+		if H2D.cacheOn and H2D.cacheable(obj) then addTarget(obj, nil, nil, rec.firstSeen) end
 	end
 end
 
@@ -5315,7 +5338,7 @@ function H2D.markAncestors(d)
 	end
 end
 
-function H2D.register(d, memo)
+function H2D.register(d, memo, firstSeen)
 	if TRec[d] then return end
 	local pg = H2D.playerGui
 	local parent = d.Parent
@@ -5348,7 +5371,7 @@ function H2D.register(d, memo)
 		end
 		if memo then memo[parent] = entry end
 	end
-	if entry then addTarget(d, entry[1], entry[2]) end
+	if entry then addTarget(d, entry[1], entry[2], firstSeen) end
 end
 
 function H2D.cacheAdded(d)
@@ -5378,7 +5401,8 @@ function H2D.cacheStart()
 	H2D.cacheConns[1] = pg.DescendantAdded:Connect(H2D.cacheAdded)
 	H2D.cacheConns[2] = pg.DescendantRemoving:Connect(H2D.cacheRemoving)
 
-	H2D.job = { list = pg:GetDescendants(), i = 1, memo = {} }
+	-- A snapshot has no reliable spawn order, even when scanned over several frames.
+	H2D.job = { list = pg:GetDescendants(), i = 1, memo = {}, firstSeen = clock() }
 end
 
 function H2D.buildStep()
@@ -5392,7 +5416,7 @@ function H2D.buildStep()
 		local d = list[i]
 		list[i] = false
 		i += 1
-		if d and d.Parent and d:IsA("GuiObject") then H2D.register(d, memo) end
+		if d and d.Parent and d:IsA("GuiObject") then H2D.register(d, memo, job.firstSeen) end
 		if i % 16 == 0 and clock() - t0 > 0.0015 then break end
 	end
 	job.i = i
@@ -5999,7 +6023,7 @@ local function get3DTransparency(part)
 	return 1 - (1 - base) * (1 - part.LocalTransparencyModifier)
 end
 
-local function add3DTarget(obj)
+local function add3DTarget(obj, firstSeen)
 	if not obj:IsA("BasePart") or not obj:IsDescendantOf(workspace) or T3DRec[obj] or obj:FindFirstAncestor("LogicAvatar") then return end
 	T3DCount += 1
 	local transparency = get3DTransparency(obj)
@@ -6012,6 +6036,7 @@ local function add3DTarget(obj)
 		minTransparency = transparency,
 		lastChange = clock(),
 	}
+	rec.firstSeen = firstSeen or rec.lastChange
 	T3DList[T3DCount] = rec
 	T3DRec[obj] = rec
 	local bucket = get3DBucket(obj, true)
@@ -6117,6 +6142,7 @@ local function start3DSeed()
 	Is3DSeedRunning = true
 
 	local descendants = workspace:GetDescendants()
+	local firstSeen = clock()
 	A3DGroup.seedSnapshot = descendants
 	task.spawn(function()
 		local i = 1
@@ -6128,7 +6154,7 @@ local function start3DSeed()
 			local last = math.min(i + 399, #descendants)
 			for j = i, last do
 				local obj = descendants[j]
-				if obj:IsA("BasePart") then add3DTarget(obj) end
+				if obj:IsA("BasePart") then add3DTarget(obj, firstSeen) end
 			end
 			i = last + 1
 			task.wait()
@@ -7541,9 +7567,13 @@ function A3DGroup.candidateObstructed(candidate, cx, cy)
 	return not clear
 end
 
-function A3DGroup.wallAdjusted(candidate, score, cx, cy, bestClearScore)
+function A3DGroup.wallAdjusted(candidate, score, cx, cy, bestClearScore, best, order)
 	if candidate.world then return score end
-	if score >= bestClearScore then return nil end
+	if order then
+		if best and best.wallState == 1 and not H2D.prio.better(candidate, score, best, bestClearScore, order) then return nil end
+	elseif score >= bestClearScore then
+		return nil
+	end
 	if A3DGroup.candidateObstructed(candidate, cx, cy) then
 		return score + A3DGroup.obstructPenalty
 	end
@@ -8013,6 +8043,8 @@ local function make3DCandidate(part, now, cx, cy, matchedSelectedGroup, reuse)
 	local size = math.max(partSize.X, partSize.Y, partSize.Z)
 	local candidate = reuse or {}
 	candidate.part = part
+	local source = A3DGroup.mem.owner[part] or T3DRec[part]
+	candidate.firstSeen = source and source.firstSeen or 0
 	candidate.x = projectedX
 	candidate.y = projectedY
 	candidate.dCursor = distance
@@ -8041,7 +8073,7 @@ local function a3dCandidateScore(candidate, mode)
 
 	if candidate.world then return 1e6 + candidate.dWorld end
 
-	if Config.A3DHitboxSelection then
+	if Config.A3DHitboxSelection and not H2D.prio.ageOrder() then
 		return candidate.dCursor
 	end
 	if mode == 2 then return candidate.size end
@@ -8065,7 +8097,8 @@ function A3DGroup.pickBest(cx, cy, now, currentPart, list, count)
 	local requireFOV = Config.A3DOnlyInFOV and not globalMode
 
 	local priority = 1
-	if not hitboxMode and not globalMode and list == A3DGroup.list then
+	local order = H2D.prio.ageOrder()
+	if order or (not hitboxMode and not globalMode and list == A3DGroup.list) then
 		priority = A3D_PRIORITY[Config.A3DPriority] or 1
 	end
 	local familyCount = count or A3DGroup.count
@@ -8102,12 +8135,12 @@ function A3DGroup.pickBest(cx, cy, now, currentPart, list, count)
 					end
 					local score = a3dCandidateScore(candidate, priority)
 					if preferClear then
-						score = A3DGroup.wallAdjusted(candidate, score, cx, cy, bestClearScore)
-						if score and candidate.wallState == 1 and score < bestClearScore then
+						score = A3DGroup.wallAdjusted(candidate, score, cx, cy, bestClearScore, best, order)
+						if score and candidate.wallState == 1 and (order or score < bestClearScore) then
 							bestClearScore = score
 						end
 					end
-					if score and score < bestScore then
+					if score and H2D.prio.better(candidate, score, best, bestScore, order) then
 						best, bestScore = candidate, score
 					end
 				end
@@ -8307,9 +8340,15 @@ end
 
 function A3DGroup.memSetPart(entry, part)
 	if entry.part == part then return end
-	if entry.part then A3DGroup.memRemove(entry.part) end
+	if entry.part then
+		A3DGroup.mem.owner[entry.part] = nil
+		A3DGroup.memRemove(entry.part)
+	end
 	entry.part = part
-	if part then A3DGroup.memAdd(part) end
+	if part then
+		A3DGroup.mem.owner[part] = entry
+		A3DGroup.memAdd(part)
+	end
 end
 
 function A3DGroup.memDropChar(entry)
@@ -8338,8 +8377,10 @@ local function isBodyCharacterPart(part, char)
 	return node == char
 end
 
-function A3DGroup.memSetChar(entry, char)
+function A3DGroup.memSetChar(entry, char, firstSeen)
+	if char and char == entry.char then firstSeen = entry.firstSeen end
 	A3DGroup.memDropChar(entry)
+	entry.firstSeen = char and (firstSeen or clock()) or nil
 	if not char then return end
 	entry.char = char
 	local names = A3DGroup.partNames(Config.A3DMemoryPart)
@@ -8415,14 +8456,14 @@ function A3DGroup.memSetChar(entry, char)
 	end
 end
 
-function A3DGroup.memHook(player)
+function A3DGroup.memHook(player, firstSeen)
 	local mem = A3DGroup.mem
 	if player == LocalPlayer or mem.entries[player] then return end
 	local entry = { player = player, char = nil, part = nil, charConns = {}, conns = {} }
 	mem.entries[player] = entry
 	entry.conns[1] = player.CharacterAdded:Connect(function(char) A3DGroup.memSetChar(entry, char) end)
 	entry.conns[2] = player.CharacterRemoving:Connect(function() A3DGroup.memSetChar(entry, nil) end)
-	if player.Character then A3DGroup.memSetChar(entry, player.Character) end
+	if player.Character then A3DGroup.memSetChar(entry, player.Character, firstSeen) end
 end
 
 function A3DGroup.memUnhook(player)
@@ -8440,9 +8481,10 @@ function A3DGroup.memStart()
 	if mem.running then return end
 	mem.running = true
 	mem.appliedPart = Config.A3DMemoryPart
-	mem.conns[1] = Players.PlayerAdded:Connect(A3DGroup.memHook)
+	mem.conns[1] = Players.PlayerAdded:Connect(function(player) A3DGroup.memHook(player) end)
 	mem.conns[2] = Players.PlayerRemoving:Connect(A3DGroup.memUnhook)
-	for _, player in ipairs(Players:GetPlayers()) do A3DGroup.memHook(player) end
+	local firstSeen = clock()
+	for _, player in ipairs(Players:GetPlayers()) do A3DGroup.memHook(player, firstSeen) end
 end
 
 function A3DGroup.memStop()
@@ -8526,6 +8568,7 @@ function A3DGroup.memAcquire()
 end
 
 local function choose3DBest(count, onlyFOV, mode)
+	local order = H2D.prio.ageOrder()
 	local best, bestScore = nil, math.huge
 
 	local preferClear = A3DGroup.prefersClear()
@@ -8538,12 +8581,12 @@ local function choose3DBest(count, onlyFOV, mode)
 		if insideHitbox and (not onlyFOV or candidate.inFOV) then
 			local score = a3dCandidateScore(candidate, mode)
 			if preferClear then
-				score = A3DGroup.wallAdjusted(candidate, score, cx, cy, bestClearScore)
-				if score and candidate.wallState == 1 and score < bestClearScore then
+				score = A3DGroup.wallAdjusted(candidate, score, cx, cy, bestClearScore, best, order)
+				if score and candidate.wallState == 1 and (order or score < bestClearScore) then
 					bestClearScore = score
 				end
 			end
-			if score and score < bestScore then
+			if score and H2D.prio.better(candidate, score, best, bestScore, order) then
 				best, bestScore = candidate, score
 			end
 		end
@@ -8603,7 +8646,8 @@ local function pickBest3D()
 	local lostIdentity = A3DLostTargetIdentity
 	if lostIdentity then
 		local identityBest, identityScore = nil, math.huge
-		local priorityMode = lostIdentity.groupSignature and 1 or (A3D_PRIORITY[Config.A3DPriority] or 1)
+		local order = H2D.prio.ageOrder()
+		local priorityMode = lostIdentity.groupSignature and not order and 1 or (A3D_PRIORITY[Config.A3DPriority] or 1)
 		local preferInFOV = Config.A3DOnlyInFOV and not Config.A3DGlobalMode
 		for i = 1, count do
 			local candidate = Pool3D[i]
@@ -8631,7 +8675,7 @@ local function pickBest3D()
 					elseif preferInFOV and candidate.inFOV ~= identityBest.inFOV then
 						replace = candidate.inFOV
 					else
-						replace = score < identityScore
+						replace = H2D.prio.better(candidate, score, identityBest, identityScore, order)
 					end
 					if replace then
 						identityBest, identityScore = candidate, score
@@ -8653,7 +8697,7 @@ local function pickBest3D()
 		if Config.A3DOnlyInFOV then
 			best = choose3DBest(count, true, priorityMode)
 
-			if not best then best = choose3DBest(count, false, 1) end
+			if not best then best = choose3DBest(count, false, H2D.prio.ageOrder() and priorityMode or 1) end
 		else
 
 			best = choose3DBest(count, false, priorityMode)
@@ -8667,9 +8711,8 @@ local function pickBest3D()
 	end
 	if Target3D and Target3D.groupSignature then
 		local requireFOV = Config.A3DOnlyInFOV and not Config.A3DGlobalMode
-		local nearestFamilyTarget = choose3DBest(count, requireFOV, 1)
-
-		return nearestFamilyTarget or current
+		local mode = H2D.prio.ageOrder() and A3D_PRIORITY[Config.A3DPriority] or 1
+		return choose3DBest(count, requireFOV, mode) or current
 	end
 	if current then
 
@@ -14619,7 +14662,8 @@ Theme.help = {
 	A3DFlickSmoothnessXY = "Soften the initial flick equally on both axes. Higher values slow the first approach.",
 	A3DShotSmoothnessXY = "Apply the same smoothing to both axes during Flick Shot.",
 	A3DTeamCheck = "Exclude teammates from player tracking. NPCs remain eligible.",
-	A3DPriority = "Rank candidates by distance, screen position or size. Combine criteria to narrow the choice in crowded scenes.",
+	A3DTargetAge = "Oldest favors the first target detected. Newest favors the most recent. Targets present at startup share the same age. Order By breaks ties. Off restores normal priority.",
+	A3DPriority = "Combine criteria such as Closest + Smallest to favor small targets near your cursor. Earlier choices carry more weight. With Target Age enabled, these criteria break ties.",
 	A3DCheckCanQuery = "Exclude parts that Roblox spatial queries cannot detect.",
 	A3DRequireCanCollide = "Require solid parts. This removes many decorations but can exclude valid character parts.",
 	A3DIgnoreFading = "Drop targets as they fade out to avoid following disappearing objects.",
@@ -31591,10 +31635,14 @@ do
 	createBanner(p, "Global Mode is active: the closest valid target to the cursor is always used", function() return Config.A3DGlobalMode end)
 	Theme.conditional(p, function() return not Config.A3DGlobalMode end, function()
 	createSection(p, "Priority")
+	createCycle(p, "Target Age", "A3DTargetAge", { "Off", "Oldest", "Newest" }, {
+		lock = a3dFovLocked,
+		desc = Theme.help.A3DTargetAge,
+	})
 	Theme.multiCycle(p, "Order By", "A3DPriority", { "Closest", "Smallest", "Largest", "ScreenCenter" }, {
 		lock = a3dFovLocked,
 		exclusive = { Smallest = "Largest", Largest = "Smallest" },
-		desc = "Decides which target is chosen first when several are available. Click options to combine them, for example Closest + Smallest to prefer small targets near your cursor. The number shows their order of importance.",
+		desc = Theme.help.A3DPriority,
 	})
 	end)
 	createSection(p, "Part Rules")
@@ -32915,6 +32963,9 @@ do
 			if k == "A3DTargetSource" and v == "Select With Cursor (Recommended for Bots)" then v = "Select With Cursor" end
 			if Theme.skipProfileKey(k, type(profile.game) == "table" and profile.game.gameId ~= nil) then
 			elseif compatible(k, v) then pending[k] = v else table.insert(skipped, tostring(k)) end
+		end
+		if pending.A3DPriority ~= nil and pending.A3DTargetAge == nil then
+			pending.A3DTargetAge = Defaults.A3DTargetAge
 		end
 		if pending.A3DTriggerGunName ~= nil and pending.A3DTriggerGunExact == nil then
 			pending.A3DTriggerGunExact = ""
