@@ -31475,20 +31475,6 @@ do
 	end)
 
 
-	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" end, function()
-		createSection(p, "Aim Point")
-		createCycle(p, "Aim At", "A3DAimPoint", { "HitPoint", "PartCenter", "Random Point" }, {
-			desc = "HitPoint: aims at the exact spot you selected, on every similar target. PartCenter: aims at the middle of the part, the most stable option. Random Point: every new target gets its own random spot inside the part, so your aim never hits the same place twice in a row.",
-		})
-		Theme.conditional(p, function() return Config.A3DAimPoint == "Random Point" end, function()
-			createSlider(p, "Precision Area (%)", "A3DRandomPrecision", 0, 100, 1, {
-				desc = "Size of the area where the random spot is picked: the target's silhouette exactly as you see it on screen, shrunk toward the center of the part. Small = random spots stay close to the center for consistent hits; 100% = any visible spot of the target (head, limbs, accessories...) for maximum variety.",
-			})
-			createSlider(p, "Randomness (%)", "A3DRandomSpread", 0, 100, 1, {
-				desc = "How freely the spot can land inside the Precision Area. Low = spots gather near the center with only small variations; 100% = completely random: any spot in the area is equally likely. A new spot is picked every time you start tracking a target.",
-			})
-		end)
-	end)
 	createSection(p, "Tracking Behavior")
 	createToggle(p, "Legit Aim", "A3DLimitNoTrack", {
 		lock = a3dLocked,
@@ -31602,6 +31588,17 @@ do
 		lock = a3dLocked,
 		desc = "Point at a 3D part or a 2D screen element and press it to select it: the script detects which kind it is, and every similar target is found automatically. Press it again on a selected target to release it. With Wall Check on, only 3D targets in the same area as your selection count.",
 	})
+	createCycle(p, "Select At", "A3DAimPoint", { "HitPoint", "PartCenter", "Random Point" }, {
+		desc = "What the Select Key takes from the spot under your cursor. HitPoint: the exact spot you pointed at, repeated on every similar target. PartCenter: the center of the part detected at that spot, the most stable point. Random Point: every new target gets its own random spot inside the part. You can change it after selecting; the aim follows the new choice right away.",
+	})
+	Theme.conditional(p, function() return Config.A3DAimPoint == "Random Point" end, function()
+		createSlider(p, "Precision Area (%)", "A3DRandomPrecision", 0, 100, 1, {
+			desc = "Size of the area where the random spot is picked: the target's silhouette exactly as you see it on screen, shrunk toward the center of the part. Small = random spots stay close to the center for consistent hits; 100% = any visible spot of the target (head, limbs, accessories...) for maximum variety.",
+		})
+		createSlider(p, "Randomness (%)", "A3DRandomSpread", 0, 100, 1, {
+			desc = "How freely the spot can land inside the Precision Area. Low = spots gather near the center with only small variations; 100% = completely random: any spot in the area is equally likely. A new spot is picked every time you start tracking a target.",
+		})
+	end)
 	do
 		table.insert(p.keys, "A3DSelectMode")
 		local holder = Instance.new("Frame")
@@ -31752,11 +31749,22 @@ do
 		lock = a3dFovLocked,
 		desc = Theme.help.A3DTargetAge,
 	})
-	Theme.multiCycle(p, "Order By", "A3DPriority", { "Closest", "Smallest", "Largest", "ScreenCenter" }, {
+	Theme.multiCycle(p, "Order By", "A3DPriority", { "Closest", "Smallest", "Largest" }, {
 		lock = a3dFovLocked,
 		exclusive = { Smallest = "Largest", Largest = "Smallest" },
 		desc = Theme.help.A3DPriority,
 	})
+	register(function()
+		local value = tostring(Config.A3DPriority or "")
+		if not value:find("ScreenCenter", 1, true) then return end
+		local keep = {}
+		for _, item in ipairs(string.split(value, ",")) do
+			item = item:match("^%s*(.-)%s*$")
+			if item ~= "" and item ~= "ScreenCenter" then keep[#keep + 1] = item end
+		end
+		Config.A3DPriority = #keep > 0 and table.concat(keep, ",") or "Closest"
+		refreshAll()
+	end)
 	end)
 	createSection(p, "Part Rules")
 	createToggle(p, "Queryable Only", "A3DCheckCanQuery", {
@@ -35157,6 +35165,7 @@ xpcall(buildUI, function() end)
 
 function Theme.fitText(l)
 	if not (l:IsA("TextLabel") or l:IsA("TextButton")) or l.TextScaled or l.TextWrapped then return end
+	if l.TextTruncate ~= Enum.TextTruncate.None then return end
 	if l.AutomaticSize ~= Enum.AutomaticSize.None or l:FindFirstChildOfClass("UITextSizeConstraint") then return end
 	local size = l.Size
 	if size.Y.Scale == 0 and size.Y.Offset <= 0 then return end
@@ -35165,7 +35174,7 @@ function Theme.fitText(l)
 	if family:find("BuilderIcons", 1, true) then return end
 	local conn
 	local function check()
-		if l.TextScaled or l.TextFits or l.Text == "" or l.AbsoluteSize.X <= 1 then return end
+		if l.TextScaled or l.TextFits or l.Text == "" or l.AbsoluteSize.X <= 24 or l.TextTruncate ~= Enum.TextTruncate.None then return end
 		if conn then conn:Disconnect() end
 		local c = Instance.new("UITextSizeConstraint")
 		c.Name = "LogicFit"
