@@ -27739,7 +27739,7 @@ do
 		local function avatar(wear)
 			Theme.closeContextMenu()
 			Config.AvatarUsername = player.Name
-			if not wear then selectTab(WORLD, "Character Avatar") end
+			if not wear then selectTab(WORLD, "Players Avatar") end
 			WorldState.avatarCopy(wear)
 			Theme.notify("Players", (wear and "Loading " or "Previewing ") .. player.DisplayName .. "'s avatar.")
 			refreshAll()
@@ -27753,7 +27753,7 @@ do
 			{ "Copy Username", function() copyText(player.Name, "@" .. player.Name) end },
 			{ "Copy User ID", function() copyText(tostring(player.UserId), "the user ID of @" .. player.Name) end },
 			"-",
-			{ header = "Replace" },
+			{ header = "Larp Tool" },
 			item("Replace With User...", "replace"),
 			item("Set Display Name...", "display"),
 			item("Change Username...", "username"),
@@ -27829,7 +27829,7 @@ do
 				if r.player and r.player.Parent then Alias.menu(r.player) end
 			end)
 			button.MouseButton1Click:Connect(function()
-				if r.player and r.player.Parent and not button:FindFirstChild("AliasInput") then Alias.replace(r.player) end
+				if r.player and r.player.Parent and not button:FindFirstChild("AliasInput") then Alias.menu(r.player) end
 			end)
 			return r
 		end
@@ -29860,10 +29860,10 @@ Theme.loadStep(0.48, "Building Misc...")
 
 newSidebarGroups("Misc", {
 	{ key = "Character", title = "Character", open = true,
-		seq = { "Movement", "Rotation", "Advanced", "Air", "Waypoints", "Control", "Avatar" },
+		seq = { "Movement", "Rotation", "Advanced", "Air", "Waypoints", "Control" },
 		parent = { Rotation = "Movement", Advanced = "Movement", Air = "Movement" },
 		label = { Movement = "Movement Assist" } },
-	{ key = "Players", title = "Players", open = true, seq = { "General", "Larp Tool" }, parent = { ["Larp Tool"] = "General" } },
+	{ key = "Players", title = "Players", open = true, seq = { "Server", "Avatar", "Larp Tool" } },
 	{ key = "Camera", title = "Camera", open = true },
 	{ key = "Environment", title = "Environment", open = true },
 })
@@ -29940,9 +29940,10 @@ do
 end
 
 do
-	local p = newPage(WORLD, "Character Avatar")
+	local p = newPage(WORLD, "Players Avatar")
 	local A = WorldState.avatar
 	createSection(p, "Load Avatar")
+	Theme.explain(p, "Your own look. Type a username here, or pick someone in Players / Server and choose Preview Avatar or Load Avatar. Preview only shows it in the Avatar View; Load puts it on your character.")
 	createTextBox(p, "Username", "AvatarUsername", { scaled = true })
 	createButton(p, "Preview", Theme.Elem, function() WorldState.avatarCopy(false) end)
 	createButton(p, "Load", Theme.Elem, function() WorldState.avatarCopy(true) end)
@@ -31420,9 +31421,9 @@ end
 
 do
 	local alias = WorldState.playerAlias
-	local p = newPage(WORLD, "Players General")
+	local p = newPage(WORLD, "Players Server")
 	createSection(p, "Server Players")
-	Theme.explain(p, "Everyone in this server. Click a player to replace them with another user (Larp Tool). Right-click to preview or load their avatar, copy their name or ID, and for Larp Tool names, badges and the player list icon.")
+	Theme.explain(p, "Everyone in this server. Click or right-click a player for options. Avatar: preview or wear their look (opens Players / Avatar). Larp Tool: change how they appear to you (name, username, character, badges). Copy: their username or user ID.")
 	alias.buildList(p)
 
 	p = newPage(WORLD, "Players Larp Tool")
@@ -31435,7 +31436,8 @@ do
 	createToggle(p, "Load Animations", "AvatarAnimations", { onChange = WorldState.avatarRefreshOptions })
 	WorldState.avatar.lastLarpFit = Config.PlayerAliasKeepProportions ~= false
 
-	Theme.explain(p, "Replacements are made from the server list in Players / General. Only you see these changes.")
+	Theme.explain(p, "Changes how other players look to you only. Pick a player in Players / Server to replace their name, username or character. Players you replaced are marked Replaced in that list, or Paused while Larp Tool is off.")
+	createButton(p, "Open Server List", Theme.Elem, function() selectTab(WORLD, "Players Server") end)
 
 	createSection(p, "Fake Players")
 	Theme.explain(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab, click them to view their profile) and in the In this server list of the Roblox menu (Esc). Right-click the list to add one. Click or right-click a fake player for options: rename, change character, move it with the mouse or to exact coordinates, and make it say something in the chat. Clicking it in the player list or in the Esc menu opens the same menu Roblox shows for real players.")
@@ -31595,6 +31597,7 @@ do
 	end
 	local function profileName(c, name)
 		if c == WORLD and name == "Players Larp Tool" then return "Larp Tool General" end
+		if c == WORLD and name == "Players Avatar" then return "Character Avatar" end
 		if c == SET then
 			if name == "General Interface" then return "Interface" end
 			if name == "General Performance" then return "Performance" end
