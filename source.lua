@@ -22918,9 +22918,34 @@ function WorldState.avatarDownload(inst)
 	end)
 end
 
+function WorldState.avatarLoadShown()
+	local A = WorldState.avatar
+	if not A.look then
+		WorldState.avatarReset()
+		return
+	end
+	local log = {}
+	WorldState.avatarSet(log, A, "worn", true)
+	if WorldState.avatarWear(LocalPlayer.Character, A.look) then
+		WorldState.avatarStatus("Wearing " .. A.look.Name .. "'s avatar.")
+	else
+		WorldState.avatarStatus("Saved. It will be applied when you spawn.")
+	end
+	WorldState.avatarCommit("Wear " .. A.look.Name, log)
+	WorldState.avatarView()
+	WorldState.avatarExplorer()
+	Theme.notify("Avatar", "Loading " .. A.look.Name .. "'s avatar.")
+end
+
 function WorldState.avatarMenu(inst)
 	local specs = {}
 	local A = WorldState.avatar
+	if A.look or A.own then
+		table.insert(specs, { "Load", function()
+			Theme.closeContextMenu()
+			WorldState.avatarLoadShown()
+		end })
+	end
 	if #A.undo > 0 then
 		table.insert(specs, { "Undo Action", function()
 			Theme.closeContextMenu()
@@ -23521,7 +23546,7 @@ function WorldState.avatarPanel(page)
 	end
 	local vp = Instance.new("ViewportFrame")
 	vp.Position = UDim2.fromOffset(6, 32)
-	vp.Size = UDim2.new(1, -12, 1, -38)
+	vp.Size = UDim2.new(1, -12, 0.55, -20)
 	vp.BackgroundColor3 = Theme.Well
 	vp.BorderSizePixel = 0
 	vp.Active = true
@@ -23557,6 +23582,20 @@ function WorldState.avatarPanel(page)
 	Theme.label(hint, 12, Theme.Sub)
 	hint.Visible = false
 	hint.Parent = vp
+	local modelTitle = Instance.new("TextLabel")
+	modelTitle.Position = UDim2.new(0, 8, 0.55, 15)
+	modelTitle.Size = UDim2.new(1, -16, 0, 16)
+	modelTitle.BackgroundTransparency = 1
+	modelTitle.TextXAlignment = Enum.TextXAlignment.Left
+	modelTitle.Text = "Model"
+	Theme.label(modelTitle, 14, Theme.Sub)
+	modelTitle.Parent = body
+	if A.explorer and A.explorer.list then
+		local list = A.explorer.list
+		list.Position = UDim2.new(0, 6, 0.55, 33)
+		list.Size = UDim2.new(1, -12, 0.45, -39)
+		list.Parent = body
+	end
 	A.viewer = { vp = vp, world = world, cam = cam, marks = {}, empty = empty, panel = panel, rig = rig }
 	local V = A.viewer
 	vp:GetPropertyChangedSignal("AbsoluteSize"):Connect(WorldState.avatarCamera)
@@ -29996,7 +30035,7 @@ do
 	hint.LayoutOrder = nextOrder(p)
 	hint.Visible = false
 	hint.Parent = p.frame
-	Theme.explain(p, hint.Text)
+	Theme.explain(p, "The item list is under the Avatar View, beside the menu. Click an item to select it, right-click for Load, Delete or Copy Asset ID. Double-click or use the arrow to open it.")
 	local list = Instance.new("ScrollingFrame")
 	list.Name = "ModelExplorer"
 	list.Size = UDim2.new(1, 0, 0, 200)
