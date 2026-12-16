@@ -8403,7 +8403,9 @@ A3DGroup.uc = { params = nil, list = {}, units = {}, cands = {} }
 function A3DGroup.underCursor(pool, count, x, y)
 	local camera = Camera
 	if not camera then return nil end
-	if Config.A3DTrackingMethod == "Camera" then
+	if Config.A3DLimitNoTrack then
+		x, y = H2D.lim.pointer(camera)
+	elseif Config.A3DTrackingMethod == "Camera" then
 		local vs = camera.ViewportSize
 		x, y = vs.X * 0.5, vs.Y * 0.5
 	end
@@ -11228,8 +11230,8 @@ function A3DGroup.tpGuard(camera, part, now, rawDt)
 end
 
 H2D.lim = {
-	s2D = { frame = -1, id = nil, done = false, adj = false, rx = 0, ry = 0 },
-	s3D = { frame = -1, id = nil, done = false, adj = false, rx = 0, ry = 0 },
+	s2D = { frame = -1, id = nil, adj = false, rx = 0, ry = 0 },
+	s3D = { frame = -1, id = nil, adj = false, rx = 0, ry = 0 },
 	vis = {},
 	drawn = {},
 	corners = { -1, 1 },
@@ -11280,57 +11282,68 @@ function H2D.lim.sweep()
 	end
 end
 
-function H2D.lim.decide(st, identity, inside, deep, beyond, busy, noTrack, adjustOn, strict)
-	local continuing = st.frame == FrameId - 1
-	st.frame = FrameId
-	if not continuing or st.id ~= identity then
-		st.id = identity
-		st.done = false
-		st.adj = false
-		st.seen = false
-		st.holdX, st.holdY, st.free = nil, nil, false
-		st.rx, st.ry = 0, 0
+-- Use the actual pointer for overlap, independently of cursor calibration,
+-- aim offsets, prediction and the position of the selected aim point.
+function H2D.lim.pointer(camera)
+	local vs = camera.ViewportSize
+	if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+		return vs.X * 0.5, vs.Y * 0.5
 	end
-	if strict then
-		st.done = true
-		if inside then st.seen = true end
-		if not st.seen then
-			st.adj = false
-			return "pause"
-		end
-	end
-	if not noTrack then
-		st.done = true
-	elseif not st.done and inside and not busy then
-		st.done = true
-	end
-	if adjustOn and st.done and not busy then
-		if deep then
-			st.adj = false
-		elseif not st.adj and beyond then
-			st.adj = true
-		end
-	elseif not adjustOn then
-		st.adj = false
-	end
-	if st.adj and st.done and not busy then return "adjust" end
-	if noTrack and st.done and not inside then return "pause" end
-	return "track"
+	local p = UserInputService:GetMouseLocation()
+	return p.X, p.Y
 end
 
-function H2D.lim.hold(st, mode, inside, cx, cy, refX, refY, band, value)
-	if inside then
-		st.holdX, st.holdY, st.free = cx - refX, cy - refY, false
-		return mode
+function H2D.lim.inView(camera, x, y)
+	local vs = camera.ViewportSize
+	return x >= 0 and y >= 0 and x < vs.X and y < vs.Y
+end
+
+function H2D.lim.begin(st, identity, legit, flick)
+	if legit and (flick.active or flick.blendStart) then
+		flick.active, flick.blendStart, flick.lastFrame = false, nil, -1
 	end
-	if mode ~= "pause" or not st.done or (value or 0) <= 0 or not st.holdX or st.free then return mode end
-	local ex, ey = refX + st.holdX, refY + st.holdY
-	local dx, dy = ex - cx, ey - cy
-	if dx * dx + dy * dy > band * band then
-		st.free = true
-		return mode
+	if st.frame ~= FrameId - 1 or st.id ~= identity or st.legit ~= legit then
+		st.id, st.legit = identity, legit
+		st.adj, st.holdX, st.holdY = false, nil, nil
+		st.rx, st.ry = 0, 0
 	end
-	return "hold", ex, ey
+	st.frame = FrameId
+end
+
+-- A missed frame of contact always releases control, even on acquisition
+-- and during a flick. Never carry a correction or fractional step across it.
+function H2D.lim.release(st, rem)
+	st.adj, st.holdX, st.holdY = false, nil, nil
+	st.rx, st.ry = 0, 0
+	rem[1], rem[2] = 0, 0
+	Flick3DState.freeRem[1], Flick3DState.freeRem[2] = 0, 0
+	Flick3DState.lockRem[1], Flick3DState.lockRem[2] = 0, 0
+	return "pause"
+end
+
+-- Limit Hold resists outward drift only between consecutive inside samples.
+-- The caller also checks that the previous relative point is still inside.
+function H2D.lim.hold(st, cx, cy, refX, refY, value)
+	if (value or 0) <= 0 then
+		st.holdX, st.holdY = nil, nil
+		return
+	end
+	local x, y = cx - refX, cy - refY
+	local px, py = st.holdX, st.holdY
+	st.holdX, st.holdY = x, y
+	if px and x * x + y * y > px * px + py * py and x * px + y * py >= 0 then
+		return refX + px, refY + py
+	end
+end
+
+function H2D.lim.adjusting(st, deep, beyond, busy)
+	if busy then return false end
+	if deep then
+		st.adj = false
+	elseif beyond then
+		st.adj = true
+	end
+	return st.adj
 end
 
 function H2D.lim.holdAlpha(value, dt)
@@ -11360,10 +11373,34 @@ function H2D.lim.mouseStep(st, dx, dy, dt, value)
 	if ix ~= 0 or iy ~= 0 then moveCursor(ix, iy, "Aim limit") end
 end
 
+function H2D.lim.inside2D(target, x, y)
+	if not Camera or not H2D.lim.inView(Camera, x, y) then return false end
+	local w, h = target.width, target.height
+	if w <= 0 or h <= 0 then return false end
+	local obj = target.obj
+	local corner = obj:FindFirstChildOfClass("UICorner")
+	if not corner then return Flick.inside2D(target, x, y) end
+	local size, radius = math.min(w, h), corner.CornerRadius
+	local r = math.clamp(radius.Scale * size + radius.Offset, 0, size * 0.5)
+	return H2D.areaHit(target.left + r, target.top + r, w - 2 * r, h - 2 * r,
+		obj.AbsoluteRotation, x, y, true, r, r)
+end
+
 function H2D.lim.step2D(target, cx, cy, busy)
 	local noTrack, adjustOn = Config.LimitNoTrack, Config.AdjustFlick
 	if not (noTrack or adjustOn) then return "track" end
 	local camera = Camera
+	local lim = H2D.lim
+	local st = lim.s2D
+	lim.begin(st, target.obj, noTrack, Flick.s2D)
+	if noTrack then
+		if not camera then return lim.release(st, Rem[""]) end
+		local x, y = lim.pointer(camera)
+		if not lim.inside2D(target, x, y) then return lim.release(st, Rem[""]) end
+		local hx, hy = lim.hold(st, x, y, target.x, target.y, Config.LimitHold)
+		if hx and lim.inside2D(target, hx, hy) then return "hold", hx, hy, x, y end
+		return "track"
+	end
 	if not camera then return "track" end
 	local vs = camera.ViewportSize
 	local left = math.max(0, target.left or target.x)
@@ -11379,21 +11416,14 @@ function H2D.lim.step2D(target, cx, cy, busy)
 	local dc = sqrt(ox * ox + oy * oy)
 	local adjR = math.max(r, innerR * math.clamp(Config.AdjustFlickRadius, 1, 500) / 100)
 	if Config.LimitShow then
-		local lim = H2D.lim
 		lim.draw("limit2D", lim.limitColor, centerX - r, centerY - r, r * 2, r * 2, r)
-		if adjustOn then lim.draw("adjust2D", lim.adjustColor, centerX - adjR, centerY - adjR, adjR * 2, adjR * 2, adjR) end
+		lim.draw("adjust2D", lim.adjustColor, centerX - adjR, centerY - adjR, adjR * 2, adjR * 2, adjR)
 	end
-	local mode = H2D.lim.decide(H2D.lim.s2D, target.obj, dc <= r, dc <= r * 0.8, dc > adjR, busy, noTrack, adjustOn)
-	if mode == "adjust" then
+	if lim.adjusting(st, dc <= r * 0.8, dc > adjR, busy) then
 		local k = dc > 0.0001 and (r * 0.5) / dc or 0
-		return mode, centerX + ox * k, centerY + oy * k
+		return "adjust", centerX + ox * k, centerY + oy * k
 	end
-	if noTrack then
-		local hx, hy
-		mode, hx, hy = H2D.lim.hold(H2D.lim.s2D, mode, dc <= r, cx, cy, centerX, centerY, math.max(4, r), Config.LimitHold)
-		if mode == "hold" then return mode, hx, hy end
-	end
-	return mode
+	return "track"
 end
 
 H2D.lim.silParams = RaycastParams.new()
@@ -11500,19 +11530,25 @@ end
 H2D.lim.ghost = { vp = nil, cam = nil, parts = {}, clones = {} }
 H2D.lim.ghostA = { vp = nil, cam = nil, parts = {}, clones = {} }
 
-function H2D.lim.hitAt(camera, x, y)
+function H2D.lim.hitAt(camera, x, y, visibleOnly)
 	local ok, ray = pcall(camera.ViewportPointToRay, camera, x, y)
 	if not ok or not ray then return false end
-	return H2D.lim.hitRay(ray.Origin, ray.Direction)
+	return H2D.lim.hitRay(ray.Origin, ray.Direction, visibleOnly)
 end
 
-function H2D.lim.hitRay(origin, direction)
+function H2D.lim.hitRay(origin, direction, visibleOnly)
 	local lim = H2D.lim
-	if workspace:Raycast(origin, direction * A3DGroup.rayDistance(), lim.silParams) ~= nil then return true end
+	local hit = workspace:Raycast(origin, direction * A3DGroup.rayDistance(), lim.silParams)
+	if hit then
+		if not visibleOnly then return true end
+		local p = hit.Instance
+		if p.Parent and table.find(lim.sil.list, p) and get3DTransparency(p) < 1 then return true end
+	end
 	local noQuery = lim.sil.noQuery
 	for i = 1, #noQuery do
 		local p = noQuery[i]
-		if p.Parent and lim.rayBox(origin, direction, p.CFrame, p.Size) then return true end
+		if p.Parent and (not visibleOnly or get3DTransparency(p) < 1)
+			and lim.rayBox(origin, direction, p.CFrame, p.Size) then return true end
 	end
 	return false
 end
@@ -11672,19 +11708,25 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
 	if not (noTrack or adjustOn) then return "track" end
 	local lim = H2D.lim
 	local list, unit = lim.silhouette(part, clock())
-	if inside == nil then inside = lim.hitAt(camera, ax, ay) end
-	local strict = noTrack and Config.A3DStartOnTarget
 	local st = lim.s3D
-	if st.gate then
-		if not strict or clock() - st.gate > 0.35 or inside then
-			st.gate = nil
-		else
-			st.gate = nil
-			A3DGroup.rejectStart()
-			return "pause"
+	lim.begin(st, noTrack and part or unit or part, noTrack, Flick.s3D)
+	local gate = st.gate
+	st.gate = nil
+	if noTrack then
+		local x, y = lim.pointer(camera)
+		local contact = lim.inView(camera, x, y) and lim.hitAt(camera, x, y, true)
+		if Config.A3DSilhouetteShow then lim.showGhost(camera, list, contact) end
+		if not contact then
+			if gate and Config.A3DStartOnTarget and clock() - gate <= 0.35 then A3DGroup.rejectStart() end
+			return lim.release(st, Rem.A3D)
 		end
+		local hx, hy = lim.hold(st, x, y, aimX, aimY, Config.A3DLimitHold)
+		if hx and lim.inView(camera, hx, hy) and lim.hitAt(camera, hx, hy, true) then
+			return "hold", hx, hy, x, y
+		end
+		return "track"
 	end
-	if noTrack and Config.A3DSilhouetteShow then lim.showGhost(camera, list, inside) end
+	if inside == nil then inside = lim.hitAt(camera, ax, ay) end
 	local beyond = false
 	if adjustOn then
 		local distance, minX, minY, maxX, maxY = lim.outline(camera, list, ax, ay)
@@ -11705,19 +11747,8 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
 			beyond = not inside
 		end
 	end
-	local mode = lim.decide(st, unit or part, inside, inside, beyond, busy, noTrack, adjustOn, strict)
-	if mode == "adjust" then return mode, aimX, aimY end
-	if noTrack and aimX and aimY then
-		local band = 8
-		if not inside and mode == "pause" and (Config.A3DLimitHold or 0) > 0 and st.holdX and not st.free then
-			local distance, minX, minY, maxX, maxY = lim.outline(camera, list, ax, ay)
-			if distance then band = math.max(4, math.min(maxX - minX, maxY - minY) * 0.5) end
-		end
-		local hx, hy
-		mode, hx, hy = lim.hold(st, mode, inside, ax, ay, aimX, aimY, band, Config.A3DLimitHold)
-		if mode == "hold" then return mode, hx, hy end
-	end
-	return mode
+	if lim.adjusting(st, inside, beyond, busy) then return "adjust", aimX, aimY end
+	return "track"
 end
 
 function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holdAlpha)
@@ -11739,9 +11770,15 @@ function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holdAlpha)
 	local direction = ray.Direction
 	if direction.Magnitude < 0.0001 then return end
 	local look = position + direction
-	local desired = math.abs(direction.Unit.Y) > 0.9995
-		and CFrame.lookAt(position, look, current.UpVector)
-		or CFrame.lookAt(position, look)
+	local desired
+	if holdAlpha and UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+		desired = Flick3DState.cursorAim(camera, current, position, look, ax, ay)
+		if not desired then return end
+	else
+		desired = math.abs(direction.Unit.Y) > 0.9995
+			and CFrame.lookAt(position, look, current.UpVector)
+			or CFrame.lookAt(position, look)
+	end
 	local pitch, yaw, roll = current:ToObjectSpace(desired):ToOrientation()
 	local updated = current * CFrame.fromOrientation(pitch * alpha, yaw * alpha, roll * alpha)
 	if updated.X == updated.X and updated.LookVector.X == updated.LookVector.X then
@@ -12574,6 +12611,17 @@ local function aim3DStep(dt)
 	end
 	if now - Target3D.acquired < Config.A3DReactionDelay then return true end
 
+	-- Legit Aim has priority over all approach and return movement, including
+	-- world fallback. Check the actual silhouette on every tracking frame.
+	if Config.A3DLimitNoTrack then
+		local mode, tx, ty, x, y = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, false, aimX, aimY)
+		if mode == "pause" then return true end
+		if mode == "hold" then
+			A3DGroup.lim.adjust3D(camera, tx, ty, x, y, dt, A3DGroup.lim.holdAlpha(Config.A3DLimitHold, rawDt > 0 and rawDt or dt))
+			return true
+		end
+	end
+
 	local shotPending = Flick3DState.flick3DPending and Flick3DState.flick3DTarget == part
 	local flickProfile = shotPending and "A3DShot" or "A3DFlick"
 	if shotPending and not rmbHeld then
@@ -12584,9 +12632,8 @@ local function aim3DStep(dt)
 	end
 
 	local flicking, insideTarget = false, nil
-	local startStrict = not worldFallback and Config.A3DLimitNoTrack and Config.A3DStartOnTarget
-	local forceOneShotFlick = shotPending and not startStrict
-	if (Config.A3DFlickEnabled or forceOneShotFlick) and not startStrict then
+	local forceOneShotFlick = shotPending and not Config.A3DLimitNoTrack
+	if (Config.A3DFlickEnabled or forceOneShotFlick) and not Config.A3DLimitNoTrack then
 		local insideFOV = Config.A3DGlobalMode
 		if not insideFOV then
 			if Config.A3DOnlyInFOV then
@@ -12607,16 +12654,10 @@ local function aim3DStep(dt)
 		if forceOneShotFlick then flicking = true end
 	end
 
-	if not worldFallback and (Config.A3DLimitNoTrack or Config.A3DAdjustFlick) then
-		local limitMode, limitX, limitY = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, flicking or forceOneShotFlick, aimX, aimY, insideTarget)
-		if limitMode == "pause" then
-			Rem.A3D[1], Rem.A3D[2] = 0, 0
-			return true
-		elseif limitMode == "adjust" then
-			A3DGroup.lim.adjust3D(camera, limitX, limitY, trackAnchorX, trackAnchorY, dt)
-			return true
-		elseif limitMode == "hold" then
-			A3DGroup.lim.adjust3D(camera, limitX, limitY, trackAnchorX, trackAnchorY, dt, A3DGroup.lim.holdAlpha(Config.A3DLimitHold, rawDt > 0 and rawDt or dt))
+	if not Config.A3DLimitNoTrack and not worldFallback and Config.A3DAdjustFlick then
+		local mode, tx, ty = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, flicking, aimX, aimY, insideTarget)
+		if mode == "adjust" then
+			A3DGroup.lim.adjust3D(camera, tx, ty, trackAnchorX, trackAnchorY, dt)
 			return true
 		end
 	end
@@ -15071,9 +15112,9 @@ Theme.help = {
 	A3DSelectAt = "Place the selection marker at the original click or the center. In General, Aim At controls object tracking and Body Parts controls character tracking.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
-	A3DLimitNoTrack = "Steady your aim only while the cursor overlaps the target. Moving off the silhouette releases assistance.",
-	A3DLimitHold = "Add resistance near the edge of the target to reduce slips. Higher values make switching away harder.",
-	A3DStartOnTarget = "Wait for you to reach the target before tracking begins. You control the initial approach.",
+	A3DLimitNoTrack = "Track only while your cursor touches the target. Leaving its silhouette pauses movement immediately, even with Initial Flick, Flick Adjustment or Track Offscreen enabled.",
+	A3DLimitHold = "Resist outward movement while the cursor is still inside the target. At the edge, moving outside always releases tracking.",
+	A3DStartOnTarget = "Prioritize the target under the cursor. In Toggle and Flick modes, starting outside the target cancels activation.",
 	A3DSilhouetteShow = "Show the area that counts as on target. Blue means assistance is active and gray means paused.",
 	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
 	A3DRightClickStop = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
@@ -15157,7 +15198,7 @@ Theme.help = {
 	A3DFlickSmoothnessY = "Soften up-and-down motion during the first approach.",
 	A3DFlickStrength = "Adjust how strongly the first flick pulls toward a new target.",
 	A3DFlickJitter = "Add variation to the initial cursor movement. Set 0 for a repeatable approach.",
-	A3DAdjustFlick = "Make a quick correction when tracking drifts outside the allowed area.",
+	A3DAdjustFlick = "Return to the target after drifting outside the allowed area. Legit Aim disables this correction.",
 	A3DAdjustSilhouette = "Use the character's outline as the correction boundary to follow changes in pose.",
 	A3DAdjustFlickRadius = "Set how far tracking can drift before a correction starts. A wider margin triggers fewer corrections.",
 	A3DAdjustFlickSpeed = "Set how quickly the correction returns to the target.",
@@ -31983,16 +32024,16 @@ do
 	createSection(p, "Tracking Behavior")
 	createToggle(p, "Legit Aim", "A3DLimitNoTrack", {
 		lock = a3dLocked,
-		desc = "The assist only helps while your cursor is already on the target and lets go the moment you move off it. Your own hand does the flick; the assist just steadies the aim once you're there. Because it never drags your view to a target you weren't looking at, your movement looks like a good player's, not a lock-on, which makes it much harder to spot in spectate or recordings.",
+		desc = Theme.help.A3DLimitNoTrack,
 	})
 	Theme.conditional(p, function() return Config.A3DLimitNoTrack end, function()
 		createSlider(p, "Limit Hold (%)", "A3DLimitHold", 0, 100, 1, {
 			lock = a3dLocked,
-			desc = "Adds resistance when you try to leave the target, so small slips don't pull you off it. Higher = stickier. A quick, big move still breaks free whenever you want.",
+			desc = Theme.help.A3DLimitHold,
 		})
 		createToggle(p, "Start On Target", "A3DStartOnTarget", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = "Never pulls your cursor toward a target on its own: it only starts helping once you've put the cursor on the target yourself. Ideal if you want the assist to feel completely natural.",
+			desc = Theme.help.A3DStartOnTarget,
 		})
 		createToggle(p, "Show Silhouette", "A3DSilhouetteShow", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
@@ -32579,7 +32620,7 @@ do
 	createSection(p, "Flick Adjustment")
 	createToggle(p, "Enabled", "A3DAdjustFlick", {
 		lock = a3dLocked,
-		desc = "If your aim drifts too far from the target, a quick correction brings it back onto it, so you never lose the target completely.",
+		desc = Theme.help.A3DAdjustFlick,
 	})
 	Theme.conditional(p, function() return Config.A3DAdjustFlick end, function()
 		createToggle(p, "Silhouette Shape", "A3DAdjustSilhouette", {
@@ -35793,7 +35834,7 @@ bind(RunService.RenderStepped, function(dt)
 		Flick3DState.finishFlick3D()
 		return
 	end
-	if aim3DControlsCursor and Config.A3DTrackingMethod ~= "Camera"
+	if aim3DControlsCursor and (Config.A3DLimitNoTrack or Config.A3DTrackingMethod ~= "Camera")
 		and Target3D and Target3D.part and Target3D.part.Parent then
 		Current = nil
 		return
@@ -35837,7 +35878,7 @@ bind(RunService.RenderStepped, function(dt)
 
 	local dx, dy = aimX - cx, aimY - cy
 	local flicking = false
-	if Config.FlickEnabled and target.inFOV then
+	if Config.FlickEnabled and target.inFOV and not Config.LimitNoTrack then
 		flicking = Flick.update(Flick.s2D, "Flick", target.obj, sqrt(dx * dx + dy * dy), clock())
 		if (flicking or Flick.s2D.blendStart) and Flick.inside2D(target, cx, cy) then
 			Flick.contact(Flick.s2D)
@@ -35845,15 +35886,14 @@ bind(RunService.RenderStepped, function(dt)
 		end
 	end
 	if Config.LimitNoTrack or Config.AdjustFlick then
-		local limitMode, limitX, limitY = H2D.lim.step2D(target, cx, cy, flicking)
+		local limitMode, limitX, limitY, x, y = H2D.lim.step2D(target, cx, cy, flicking)
 		if limitMode == "pause" then
-			Rem[""][1], Rem[""][2] = 0, 0
 			return
 		elseif limitMode == "adjust" then
 			H2D.lim.mouseStep(H2D.lim.s2D, limitX - cx, limitY - cy, dt, Config.AdjustFlickSpeed)
 			return
 		elseif limitMode == "hold" then
-			H2D.lim.holdStep(H2D.lim.s2D, limitX - cx, limitY - cy, H2D.lim.holdAlpha(Config.LimitHold, dt))
+			H2D.lim.holdStep(H2D.lim.s2D, limitX - x, limitY - y, H2D.lim.holdAlpha(Config.LimitHold, dt))
 			return
 		end
 	end
