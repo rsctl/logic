@@ -31663,7 +31663,132 @@ do
 		info.Parent = p.frame
 		Instance.new("UICorner", info).CornerRadius = UDim.new(0, 5)
 		Theme.border(info, Theme.Border)
-		local function update() info.Text = A3DGroup.describeSelection() end
+		local holder = Instance.new("Frame")
+		holder.Name = "SelectionKinds"
+		holder.Size = UDim2.new(1, 0, 0, 96)
+		holder.BackgroundTransparency = 1
+		holder.LayoutOrder = nextOrder(p)
+		holder.Visible = false
+		holder.Parent = p.frame
+		local list = Instance.new("ScrollingFrame")
+		list.Size = UDim2.fromScale(1, 1)
+		list.BackgroundColor3 = Theme.Well
+		list.BorderSizePixel = 0
+		list.ScrollBarThickness = 3
+		list.ScrollBarImageColor3 = Theme.Accent
+		list.ScrollingDirection = Enum.ScrollingDirection.Y
+		list.CanvasSize = UDim2.new()
+		list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		list.Parent = holder
+		Theme.border(list, Theme.WellLine)
+		local layout = Instance.new("UIListLayout")
+		layout.SortOrder = Enum.SortOrder.LayoutOrder
+		layout.Padding = UDim.new(0, 2)
+		layout.Parent = list
+		local pad = Instance.new("UIPadding")
+		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
+		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 3), UDim.new(0, 6)
+		pad.Parent = list
+		local lastKey
+		local function kinds()
+			local out = {}
+			local function members3D(sig)
+				local n = 0
+				for i = 1, A3DGroup.count or 0 do
+					local part = A3DGroup.list[i]
+					if part and (A3DGroup.sigOf[part] or A3DGroup.activeSignature) == sig then n = n + 1 end
+				end
+				return n
+			end
+			if A3DGroup.activeSignature then
+				out[#out + 1] = { kind = "3D", sig = A3DGroup.activeSignature, name = A3DGroup.activeSignature.partName or "?", class = A3DGroup.activeSignature.className, n = members3D(A3DGroup.activeSignature) }
+				for _, extra in ipairs(A3DGroup.extra) do
+					out[#out + 1] = { kind = "3D", sig = extra.sig, name = extra.sig.partName or "?", class = extra.sig.className, n = members3D(extra.sig) }
+				end
+			end
+			for i = 1, H2D.count do
+				local sig = H2D.sigs[i]
+				out[#out + 1] = { kind = "2D", sig = sig, name = sig.name or "?", class = sig.className, n = sig.members or 0 }
+			end
+			return out
+		end
+		local function release(item)
+			if item.kind == "2D" then
+				H2D.removeSig(item.sig)
+			elseif A3DGroup.releaseFamily(item.sig) then
+				Target3D = nil
+				onSelected3D()
+			else
+				releaseTarget3D()
+			end
+			lastKey = nil
+			refreshAll()
+		end
+		local function renderKinds()
+			local show = Config.A3DMulti == true
+			if holder.Visible ~= show then holder.Visible = show end
+			if not show then return end
+			local items = kinds()
+			local parts = {}
+			for i, item in ipairs(items) do parts[i] = item.kind .. tostring(item.sig) .. ":" .. item.n end
+			local key = table.concat(parts, "|")
+			if key == lastKey then return end
+			lastKey = key
+			for _, c in ipairs(list:GetChildren()) do
+				if c:IsA("GuiObject") then c:Destroy() end
+			end
+			if #items == 0 then
+				local empty = Instance.new("TextLabel")
+				empty.Size = UDim2.new(1, 0, 0, 20)
+				empty.BackgroundTransparency = 1
+				empty.TextXAlignment = Enum.TextXAlignment.Left
+				empty.Text = "  No target kinds selected yet."
+				Theme.label(empty, 14, Theme.Sub)
+				empty.Parent = list
+				return
+			end
+			for i, item in ipairs(items) do
+				local row = Instance.new("Frame")
+				row.Size = UDim2.new(1, 0, 0, 22)
+				row.BackgroundColor3 = Theme.Elem
+				row.BorderSizePixel = 0
+				row.LayoutOrder = i
+				row.Parent = list
+				Instance.new("UICorner", row).CornerRadius = Theme.Corner
+				local tag = Instance.new("TextLabel")
+				tag.Position = UDim2.fromOffset(6, 0)
+				tag.Size = UDim2.new(0, 24, 1, 0)
+				tag.BackgroundTransparency = 1
+				tag.Text = item.kind
+				Theme.label(tag, 13, Theme.Accent)
+				tag.Parent = row
+				local name = Instance.new("TextLabel")
+				name.Position = UDim2.fromOffset(34, 0)
+				name.Size = UDim2.new(1, -60, 1, 0)
+				name.BackgroundTransparency = 1
+				name.TextXAlignment = Enum.TextXAlignment.Left
+				name.TextTruncate = Enum.TextTruncate.AtEnd
+				name.Text = item.name .. (item.class and ("  ·  " .. item.class) or "") .. "  ·  " .. item.n .. (item.n == 1 and " target" or " targets") .. (i == 1 and item.kind == "3D" and "  ·  main" or "")
+				Theme.label(name, 14, Theme.Text)
+				name.Parent = row
+				local x = Instance.new("TextButton")
+				x.AnchorPoint = Vector2.new(1, 0.5)
+				x.Position = UDim2.new(1, -4, 0.5, 0)
+				x.Size = UDim2.fromOffset(18, 18)
+				x.BackgroundTransparency = 1
+				x.AutoButtonColor = false
+				x.Text = "×"
+				Theme.label(x, 16, Theme.Sub)
+				x.Parent = row
+				x.MouseEnter:Connect(function() x.TextColor3 = Theme.DangerText end)
+				x.MouseLeave:Connect(function() x.TextColor3 = Theme.Sub end)
+				x.MouseButton1Click:Connect(function() release(item) end)
+			end
+		end
+		local function update()
+			info.Text = A3DGroup.describeSelection()
+			pcall(renderKinds)
+		end
 		register(update, p)
 		task.spawn(function()
 			while info.Parent and Screen.Parent do
