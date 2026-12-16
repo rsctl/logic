@@ -22970,8 +22970,35 @@ end
 
 function WorldState.avatarShown()
 	local A = WorldState.avatar
-	if A.viewTab == "current" then return A.current end
+	if A.viewTab == "current" then
+		if A.worn and A.look then return A.look end
+		return A.current
+	end
 	return A.look or A.own
+end
+
+function WorldState.avatarSnapshot(look)
+	local model = WorldState.avatarKeep(look)
+	if not model then return nil, {} end
+	local map = {}
+	WorldState.avatarPair(look, model, map)
+	pcall(WorldState.avatarScrub, model)
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanQuery = d.Name ~= "HumanoidRootPart"
+			d.LocalTransparencyModifier = 0
+		end
+	end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function()
+			hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+			hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+		end)
+	end
+	return model, map
 end
 
 function WorldState.avatarTabPaint()
@@ -22998,6 +23025,11 @@ function WorldState.avatarTab(id)
 		return
 	end
 	local V = A.viewer
+	if A.worn and A.look then
+		WorldState.avatarView()
+		WorldState.avatarExplorer()
+		return
+	end
 	if V and not A.current then
 		V.empty.Text = "Reading your character..."
 		V.empty.Visible = true
@@ -23006,14 +23038,7 @@ function WorldState.avatarTab(id)
 	local token = A.currentToken
 	task.spawn(function()
 		local char = LocalPlayer.Character
-		local rec = char and A.applied[char]
-		local ok, model, desc
-		if rec and rec.look and rec.look.Parent ~= game then
-			ok, model = pcall(function() return rec.look:Clone() end)
-			desc = rec.look == A.look and A.desc or nil
-			if ok and model then model:SetAttribute("Source", "Worn") end
-		end
-		if not (ok and model) then ok, model, desc = pcall(WorldState.avatarFromCharacter, char) end
+		local ok, model, desc = pcall(WorldState.avatarFromCharacter, char)
 		if not (ok and model) then
 			local result
 			task.spawn(function()
@@ -23046,16 +23071,20 @@ end
 
 function WorldState.avatarEditCurrent()
 	local A = WorldState.avatar
-	if not A.current then return end
-	local copy = A.current:Clone()
+	local source = WorldState.avatarShown()
+	if not source then return end
+	local copy = WorldState.avatarKeep(source)
+	if not copy then return end
 	copy.Name = LocalPlayer.DisplayName
 	local log = {}
 	WorldState.avatarSet(log, A, "look", copy)
-	WorldState.avatarSet(log, A, "desc", A.currentDesc)
+	WorldState.avatarSet(log, A, "desc", source == A.look and A.desc or A.currentDesc)
 	WorldState.avatarSet(log, A, "r6", nil)
 	A.selected = nil
 	A.open[copy] = true
-	WorldState.avatarCommit("Edit current avatar", log)
+	A.viewTab = "preview"
+	WorldState.avatarTabPaint()
+	WorldState.avatarCommit("Copy current avatar", log)
 	WorldState.avatarView()
 	WorldState.avatarExplorer()
 	WorldState.avatarStatus("Your current avatar is now in Preview. Edit it and press Load to wear it.")
@@ -23064,9 +23093,17 @@ end
 function WorldState.avatarCommit(label, log, focus)
 	if not log or #log == 0 then return end
 	local A = WorldState.avatar
-	if A.viewTab == "current" then
-		A.viewTab = "preview"
-		WorldState.avatarTabPaint()
+	local keep = A.keepTab
+	A.keepTab = nil
+	if A.viewTab == "current" and not keep then
+		local newLook = false
+		for _, e in ipairs(log) do
+			if e[1] == A and e[2] == "look" and A.look ~= nil and A.look ~= e[3] then newLook = true end
+		end
+		if newLook then
+			A.viewTab = "preview"
+			WorldState.avatarTabPaint()
+		end
 	end
 	table.insert(A.undo, { label = label, log = log, focus = focus })
 	while #A.undo > 50 do table.remove(A.undo, 1) end
@@ -23080,6 +23117,11 @@ function WorldState.avatarRewear()
 		WorldState.avatarWear(LocalPlayer.Character, A.look)
 	else
 		WorldState.avatarRestore(LocalPlayer.Character)
+		if A.viewTab == "current" then
+			task.delay(0.3, function()
+				if A.viewTab == "current" and not A.worn then WorldState.avatarTab("current") end
+			end)
+		end
 	end
 	WorldState.avatarView()
 	WorldState.avatarExplorer()
@@ -23306,6 +23348,16 @@ end
 
 function WorldState.avatarEdit(log)
 	local A = WorldState.avatar
+	if A.viewTab == "current" and not (A.worn and A.look) and A.current then
+		local look = A.current
+		WorldState.avatarSet(log, A, "look", look)
+		WorldState.avatarSet(log, A, "desc", A.currentDesc)
+		WorldState.avatarSet(log, A, "r6", nil)
+		WorldState.avatarSet(log, A, "worn", true)
+		A.keepTab = true
+		A.open[look] = true
+		return look
+	end
 	if A.look then return A.look end
 	if not A.own then
 		A.own, A.ownDesc = WorldState.avatarFetch(LocalPlayer.UserId, LocalPlayer.Name)
@@ -23519,11 +23571,7 @@ end
 
 function WorldState.avatarDelete(inst)
 	local A = WorldState.avatar
-	if A.viewTab == "current" then
-		WorldState.avatarStatus("Current shows what you wear now. Right-click it and choose Edit In Preview to change it.")
-		return
-	end
-	local shown = A.look or A.own
+	local shown = WorldState.avatarShown()
 	if not inst or not shown or inst == shown or not inst:IsDescendantOf(shown) then
 		WorldState.avatarStatus("Use Reset To My Avatar to remove everything.")
 		return
@@ -23533,7 +23581,7 @@ function WorldState.avatarDelete(inst)
 		return
 	end
 	local log = {}
-	if not A.look then WorldState.avatarEdit(log) end
+	if not A.look or A.viewTab == "current" then WorldState.avatarEdit(log) end
 	local name = inst.Name
 	WorldState.avatarSet(log, inst, "Parent", nil)
 	WorldState.avatarCommit("Remove " .. name, log, inst)
@@ -23670,8 +23718,8 @@ function WorldState.avatarMenu(inst)
 	local A = WorldState.avatar
 	local current = A.viewTab == "current"
 	if current then
-		if A.current then
-			table.insert(specs, { "Edit In Preview", function()
+		if WorldState.avatarShown() then
+			table.insert(specs, { "Copy To Preview", function()
 				Theme.closeContextMenu()
 				WorldState.avatarEditCurrent()
 			end })
@@ -23693,7 +23741,7 @@ function WorldState.avatarMenu(inst)
 		end })
 	end
 	if inst then
-		if not current and not (inst:IsA("Humanoid") or inst.Name == "HumanoidRootPart" or WorldState.avatarIsBody(inst)) then
+		if not (inst:IsA("Humanoid") or inst.Name == "HumanoidRootPart" or WorldState.avatarIsBody(inst)) then
 			table.insert(specs, { "Delete", function()
 				Theme.closeContextMenu()
 				WorldState.avatarDelete(inst)
@@ -23719,7 +23767,7 @@ function WorldState.avatarMenu(inst)
 				end
 			end)
 		end })
-	elseif not current then
+	else
 		table.insert(specs, { "Add Item By Asset ID", function()
 			Theme.closeContextMenu()
 			Theme.inputDialog("Add item", "Asset ID", function(text)
@@ -24086,7 +24134,7 @@ function WorldState.avatarView()
 	V.rig.Text = Config.AvatarViewRig == "R15" and "R15" or "R6"
 	V.cycle = nil
 	if A.viewTab == "current" then
-		if not A.current then
+		if not WorldState.avatarShown() then
 			if A.preview then
 				A.preview:Destroy()
 				A.preview = nil
@@ -24143,7 +24191,13 @@ function WorldState.avatarView()
 	WorldState.avatarPreviewStop()
 	if A.preview then A.preview:Destroy() end
 	A.preview = nil
-	local model, map = WorldState.avatarRig(look, Config.AvatarViewRig)
+	local snapshot = A.viewTab == "current" and look == A.current
+	local model, map
+	if snapshot then
+		model, map = WorldState.avatarSnapshot(look)
+	else
+		model, map = WorldState.avatarRig(look, Config.AvatarViewRig)
+	end
 	if not model then
 		V.empty.Text = "This avatar can't be shown."
 		V.empty.Visible = true
@@ -24153,7 +24207,7 @@ function WorldState.avatarView()
 	A.preview, V.map = model, map
 	V.empty.Visible = false
 	WorldState.avatarCamera()
-	WorldState.avatarPreviewAnimate(model, look)
+	if not snapshot then WorldState.avatarPreviewAnimate(model, look) end
 	local sel = A.selected
 	WorldState.avatarSelect(sel and sel:IsDescendantOf(look) and sel or nil)
 end
