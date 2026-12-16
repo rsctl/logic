@@ -25873,9 +25873,17 @@ do
 				end
 			end
 		end
+		if not source and Alias.probing then source = LocalPlayer end
 		if not source then return end
+		if source == LocalPlayer and Alias.dropTemplate and Alias.dropSource ~= LocalPlayer then return end
 		local root = Gui:FindFirstChild("PlayerList")
 		local row = root and root:FindFirstChild("PlayerEntry_" .. tostring(source.UserId), true)
+		for _, d in ipairs(drop:GetDescendants()) do
+			if d:IsA("GuiButton") and d.AbsoluteSize.Y > 20 then
+				Alias.dropItemH = d.AbsoluteSize.Y
+				break
+			end
+		end
 		local copy = WorldState.avatarKeep(drop)
 		if not copy then return end
 		for _, d in ipairs(copy:GetDescendants()) do
@@ -25899,6 +25907,135 @@ do
 		if old then pcall(function() old:Destroy() end) end
 	end
 
+	function Alias.dropSelfProbe()
+		if Alias.dropTemplate or Alias.probing then return end
+		local root = Gui:FindFirstChild("PlayerList")
+		if not root then return end
+		local okV, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+		if not (okV and vim) then return end
+		local row = root:FindFirstChild("PlayerEntry_" .. tostring(LocalPlayer.UserId), true)
+		local shown = row and row:IsA("GuiObject") and row.AbsoluteSize.X > 0
+		local node = row
+		while shown and node and node ~= Gui do
+			if (node:IsA("GuiObject") and not node.Visible) or (node:IsA("LayerCollector") and not node.Enabled) then shown = false end
+			node = node.Parent
+		end
+		if not shown then return end
+		local at = row.AbsolutePosition + row.AbsoluteSize / 2 + GuiService:GetGuiInset()
+		local function click()
+			pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, true, game, 0)
+			task.wait(0.03)
+			pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, false, game, 0)
+		end
+		Alias.probing = true
+		click()
+		for _ = 1, 30 do
+			if Alias.dropTemplate then break end
+			task.wait(0.05)
+		end
+		if root:FindFirstChild("PlayerDropDown", true) then click() end
+		Alias.probing = false
+	end
+
+	function Alias.dropFill(copy, fake)
+		local order = { "friend", "examine", "block", "report" }
+		local specs = {
+			friend = { fake.friend and "person-clock" or "person-plus", fake.friend and "Cancel friend request" or "Friend request" },
+			examine = { "magnifying-glass-plus", "Examine Avatar" },
+			block = { "circle-slash", fake.blocked and "Unblock" or "Block" },
+			report = { "flag", "Report Abuse" },
+		}
+		local function kindOf(button)
+			local parts = {}
+			if button:IsA("TextButton") then parts[1] = button.Text end
+			for _, d in ipairs(button:GetDescendants()) do
+				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" then
+					local family = ""
+					pcall(function() family = d.FontFace.Family end)
+					if not family:find("BuilderIcons", 1, true) then parts[#parts + 1] = d.Text end
+				end
+			end
+			local text = table.concat(parts, " "):lower()
+			if text:find("friend", 1, true) then return "friend" end
+			if text:find("block", 1, true) then return "block" end
+			if text:find("report", 1, true) then return "report" end
+			if text:find("examine", 1, true) or text:find("inspect", 1, true) or text:find("avatar", 1, true) then return "examine" end
+			return nil
+		end
+		local have, base = {}, nil
+		for _, d in ipairs(copy:GetDescendants()) do
+			if d:IsA("GuiButton") then
+				local kind = kindOf(d)
+				if kind and not have[kind] then
+					have[kind] = d
+					if not base or kind == "examine" then base = d end
+				end
+			end
+		end
+		if not base then return 0 end
+		local container = base.Parent
+		local layout = container and container:FindFirstChildWhichIsA("UIListLayout")
+		local step = Alias.dropItemH or 48
+		local baseIndex = table.find(order, base and (have.examine == base and "examine" or kindOf(base))) or 2
+		local added = 0
+		for index, kind in ipairs(order) do
+			if not have[kind] then
+				local item = base:Clone()
+				item.Name = kind
+				local spec = specs[kind]
+				for _, d in ipairs(item:GetDescendants()) do
+					if d:IsA("TextLabel") or d:IsA("TextButton") then
+						local family = ""
+						pcall(function() family = d.FontFace.Family end)
+						if family:find("BuilderIcons", 1, true) then
+							d.Text = spec[1]
+						elseif d.Text ~= "" then
+							d.Text = spec[2]
+						end
+					elseif (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Name ~= "HoverBackground" and d.Image ~= "" then
+						local glyph = Alias.fakeGlyph(d.Parent, spec[1], math.max(16, math.floor(d.Size.Y.Offset > 0 and d.Size.Y.Offset or 24)), d.Position)
+						glyph.AnchorPoint = d.AnchorPoint
+						glyph.Size = d.Size
+						glyph.ZIndex = d.ZIndex
+						glyph.TextColor3 = d.ImageColor3
+						d:Destroy()
+					end
+				end
+				if item:IsA("TextButton") and item.Text ~= "" then item.Text = spec[2] end
+				if not layout then
+					item.Position = base.Position + UDim2.fromOffset(0, step * (index - baseIndex))
+				end
+				item.Parent = container
+				have[kind] = item
+				added = added + 1
+			end
+		end
+		if added == 0 then return 0 end
+		if layout then
+			local first = math.huge
+			for _, kind in ipairs(order) do first = math.min(first, have[kind].LayoutOrder) end
+			for index, kind in ipairs(order) do have[kind].LayoutOrder = first + index - 1 end
+		else
+			local top = math.huge
+			for _, kind in ipairs(order) do top = math.min(top, have[kind].Position.Y.Offset) end
+			for _, kind in ipairs(order) do
+				local item = have[kind]
+				local shift = top - base.Position.Y.Offset
+				if shift < 0 then item.Position = item.Position - UDim2.fromOffset(0, shift) end
+			end
+		end
+		local delta = step * added
+		local node = container
+		while node and node ~= copy.Parent do
+			if node:IsA("GuiObject") and node.Size.Y.Scale == 0 and node.AutomaticSize ~= Enum.AutomaticSize.Y and node.AutomaticSize ~= Enum.AutomaticSize.XY then
+				node.Size = node.Size + UDim2.fromOffset(0, delta)
+			end
+			if node == copy then break end
+			node = node.Parent
+		end
+		return delta
+	end
+
 	function Alias.fakeDropReal(fake, anchor)
 		local template = Alias.dropTemplate
 		if not template then return false end
@@ -25906,8 +26043,10 @@ do
 		local copy = template:Clone()
 		copy.Name = "LogicFakeDropDown"
 		pcall(Alias.fakeTexts, copy, fake, Alias.dropSource, "menu")
+		local delta = 0
+		pcall(function() delta = Alias.dropFill(copy, fake) or 0 end)
 		local inner = copy:FindFirstChild("InnerFrame")
-		local size = Alias.dropSize
+		local size = Alias.dropSize + Vector2.new(0, delta)
 		local list = Gui:FindFirstChild("PlayerList")
 		local clipping = list and list:FindFirstChild("ScrollingFrameClippingFrame", true)
 		local parent = clipping and clipping.Parent or Alias.dropParent
@@ -25963,6 +26102,11 @@ do
 		if Alias.dropState and Alias.dropState.fake == fake then
 			Alias.fakeDropClose()
 			return
+		end
+		if not Alias.dropTemplate then
+			local target = Alias.dropTarget
+			pcall(Alias.dropSelfProbe)
+			Alias.dropTarget = target
 		end
 		if Alias.fakeDropReal(fake, anchor) then return end
 		pcall(Alias.fakeDropCopy, fake, anchor)
