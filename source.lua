@@ -15678,12 +15678,7 @@ local MouseBindNames = {
 Theme.keySide = { ToggleKey = "2D", HitboxKey = "2D", A3DTrackKey = "3D", A3DKey = "3D", A3DShotKey = "3D", A3DSpinKey = "3D" }
 Theme.keyNames = { ToggleKey = "2D Aim Assist", HitboxKey = "2D Select Key", A3DTrackKey = "3D Aim Assist", A3DKey = "3D Select Key", A3DShotKey = "3D Flick Shot", A3DSpinKey = "3D 360 Spin" }
 function Theme.keyConflict(key, value)
-	local side = Theme.keySide[key]
-	if not side or value == nil or value == Enum.KeyCode.Unknown then return nil end
-	for other, otherSide in pairs(Theme.keySide) do
-		local selectPair = (key == "HitboxKey" and other == "A3DKey") or (key == "A3DKey" and other == "HitboxKey")
-		if otherSide ~= side and not selectPair and Config[other] == value then return Theme.keyNames[other] end
-	end
+	if not Theme.keySide[key] or value == nil or value == Enum.KeyCode.Unknown then return nil end
 	if Config.A3DTargetSource ~= "Memory" then
 		if key == "A3DTrackKey" and value == Config.A3DKey then return Theme.keyNames.A3DKey end
 		if key == "A3DKey" and value == Config.A3DTrackKey then return Theme.keyNames.A3DTrackKey end
@@ -27731,23 +27726,38 @@ do
 			Alias.enable(player)
 		end
 		local icons = Alias.iconsOf(entry)
+		local function copyText(text, what)
+			Theme.closeContextMenu()
+			local copy = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
+				or (type(syn) == "table" and type(syn.write_clipboard) == "function" and syn.write_clipboard) or nil
+			if copy and pcall(copy, text) then
+				Theme.notify("Players", "Copied " .. what .. ".")
+			else
+				Theme.notify("Players", "Copying is not available in this executor.")
+			end
+		end
+		local function avatar(wear)
+			Theme.closeContextMenu()
+			Config.AvatarUsername = player.Name
+			if not wear then selectTab(WORLD, "Character Avatar") end
+			WorldState.avatarCopy(wear)
+			Theme.notify("Players", (wear and "Loading " or "Previewing ") .. player.DisplayName .. "'s avatar.")
+			refreshAll()
+		end
 		local specs = {
+			{ header = "Avatar" },
+			{ "Preview Avatar", function() avatar(false) end },
+			{ "Load Avatar", function() avatar(true) end },
+			"-",
+			{ header = "Copy" },
+			{ "Copy Username", function() copyText(player.Name, "@" .. player.Name) end },
+			{ "Copy User ID", function() copyText(tostring(player.UserId), "the user ID of @" .. player.Name) end },
+			"-",
 			{ header = "Replace" },
 			item("Replace With User...", "replace"),
 			item("Set Display Name...", "display"),
 			item("Change Username...", "username"),
 			item("Change Character...", "character"),
-			"-",
-			{ "Copy Username", function()
-				Theme.closeContextMenu()
-				local copy = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
-					or (type(syn) == "table" and type(syn.write_clipboard) == "function" and syn.write_clipboard) or nil
-				if copy and pcall(copy, player.Name) then
-					Theme.notify("Larp Tool", "Copied @" .. player.Name .. ".")
-				else
-					Theme.notify("Larp Tool", "Copying is not available in this executor.")
-				end
-			end },
 		}
 		if entry then
 			table.insert(specs, { "Clear Replacement", function()
@@ -29853,7 +29863,7 @@ newSidebarGroups("Misc", {
 		seq = { "Movement", "Rotation", "Advanced", "Air", "Waypoints", "Control", "Avatar" },
 		parent = { Rotation = "Movement", Advanced = "Movement", Air = "Movement" },
 		label = { Movement = "Movement Assist" } },
-	{ key = "Player Alias", title = "Larp Tool", open = true },
+	{ key = "Players", title = "Players", open = true, seq = { "General", "Larp Tool" }, parent = { ["Larp Tool"] = "General" } },
 	{ key = "Camera", title = "Camera", open = true },
 	{ key = "Environment", title = "Environment", open = true },
 })
@@ -31409,8 +31419,13 @@ function Theme.resetMenu(catName, pageName, group)
 end
 
 do
-	local p = newPage(WORLD, "Player Alias General")
 	local alias = WorldState.playerAlias
+	local p = newPage(WORLD, "Players General")
+	createSection(p, "Server Players")
+	Theme.explain(p, "Everyone in this server. Click a player to replace them with another user (Larp Tool). Right-click to preview or load their avatar, copy their name or ID, and for Larp Tool names, badges and the player list icon.")
+	alias.buildList(p)
+
+	p = newPage(WORLD, "Players Larp Tool")
 	createSection(p, "Larp Tool")
 	createToggle(p, "Enabled", "PlayerAliasEnabled", { onChange = function(enabled)
 		if not enabled then table.clear(alias.pending) end
@@ -31420,9 +31435,7 @@ do
 	createToggle(p, "Load Animations", "AvatarAnimations", { onChange = WorldState.avatarRefreshOptions })
 	WorldState.avatar.lastLarpFit = Config.PlayerAliasKeepProportions ~= false
 
-	createSection(p, "Server Players")
-	Theme.explain(p, "Click a player to replace them with another user. Right-click for names, badges and the player list icon. Only you see these changes.")
-	alias.buildList(p)
+	Theme.explain(p, "Replacements are made from the server list in Players / General. Only you see these changes.")
 
 	createSection(p, "Fake Players")
 	Theme.explain(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab, click them to view their profile) and in the In this server list of the Roblox menu (Esc). Right-click the list to add one. Click or right-click a fake player for options: rename, change character, move it with the mouse or to exact coordinates, and make it say something in the chat. Clicking it in the player list or in the Esc menu opens the same menu Roblox shows for real players.")
@@ -31581,7 +31594,7 @@ do
 		return typeof(v) ~= "number" or (v == v and math.abs(v) < math.huge)
 	end
 	local function profileName(c, name)
-		if c == WORLD and name == "Player Alias General" then return "Larp Tool General" end
+		if c == WORLD and name == "Players Larp Tool" then return "Larp Tool General" end
 		if c == SET then
 			if name == "General Interface" then return "Interface" end
 			if name == "General Performance" then return "Performance" end
