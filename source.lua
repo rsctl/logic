@@ -358,7 +358,6 @@ local Config = {
 	A3DSelMarkerMode = "All Targets",
 	A3DTargetMarker = true,
 	A3DTargetMarkerColor = Color3.fromRGB(255, 196, 92),
-	A3DTargetMarkerPoint = "Follow Select At",
 	A3DSelectMode = "3D",
 	A3DSelMarkerColor = Color3.fromRGB(0, 220, 90),
 	A3DReactionDelay = 0,
@@ -6688,7 +6687,7 @@ function A3DGroup.normalizeOffset(part, offset)
 	return Vector3.new(offset.X / math.max(size.X, 0.001), offset.Y / math.max(size.Y, 0.001), offset.Z / math.max(size.Z, 0.001))
 end
 
-function A3DGroup.selMarker(camera, part, show, body)
+function A3DGroup.selMarker(camera, part, show)
 	if Target3D and Target3D.manual and Target3D.part then
 		A3DGroup.picked, A3DGroup.pickedNorm = Target3D.part, Target3D.selNorm
 	end
@@ -6739,13 +6738,7 @@ function A3DGroup.selMarker(camera, part, show, body)
 		H2D.ring("SelMarker3D", 0, 0, false)
 		H2D.selAllHide()
 	end
-	local markPoint = Config.A3DTargetMarkerPoint
-	if markPoint ~= "HitPoint" and markPoint ~= "PartCenter" then markPoint = Config.A3DSelectAt end
-	local norm = markPoint == "HitPoint" and A3DGroup.pickedNorm or nil
-	if body and Config.A3DTargetMarkerPoint == "Follow Select At" then
-		norm = body.bodyChoice == "Selected Hitpoint" and A3DGroup.normalizeOffset(part, A3DGroup.aimOffset(part, true)) or nil
-	end
-	local tp = Config.A3DMarkers and Config.A3DTargetMarker and part and part.Parent and project(part, norm)
+	local tp = Config.A3DMarkers and Config.A3DTargetMarker and part and part.Parent and project(part)
 	if tp then
 		H2D.targetMark(tp.X, tp.Y, true, Config.A3DTargetMarkerColor)
 	else
@@ -12428,7 +12421,7 @@ local function aim3DStep(dt)
 	local trackDistance = sqrt(trackDX * trackDX + trackDY * trackDY)
 	local markerX, markerY = aimX, aimY
 	setA3DMarker(Config.A3DMarkers and Config.A3DShowMarker and trackingActive and not behindCamera, markerX, markerY)
-	A3DGroup.selMarker(camera, part, not trackingActive and not behindCamera, body)
+	A3DGroup.selMarker(camera, part, not trackingActive and not behindCamera)
 
 	if Config.A3DOnlyInFOV and not Config.A3DGlobalMode then
 		local originX, originY = getA3DFOVOrigin(cx, cy)
@@ -14767,9 +14760,8 @@ Theme.help = {
 	A3DShowMarker = "Show the calculated aim point so you can compare the predicted position with the target's current position.",
 	A3DMarkerColor = "Pick a color that separates the aim point from the other markers.",
 	A3DSelMarker = "Mark your selection so you can check which objects matched before tracking.",
-	A3DTargetMarker = "Show the current target candidate to preview where tracking will start.",
+	A3DTargetMarker = "Show a diamond at the center of the current target part.",
 	A3DTargetMarkerColor = "Choose the color of the target diamond.",
-	A3DTargetMarkerPoint = "Where the target diamond sits. Follow Select At: the same point as Select At. HitPoint: the spot you selected, on every similar target. PartCenter: the middle of the part.",
 	A3DSelectMode = "Select world parts in 3D or screen elements in 2D. Trigger Bot only works with 3D targets.",
 	A3DSelMarkerMode = "Mark every matching object or keep just the original selection visible.",
 	A3DSelMarkerPoint = "Place the selection marker at your exact pick or at the center of the part.",
@@ -31735,11 +31727,6 @@ do
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
 		})
 		Theme.conditional(p, function() return Config.A3DTargetMarker end, function()
-			Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" end, function()
-				createCycle(p, "Target Point", "A3DTargetMarkerPoint", { "Follow Select At", "HitPoint", "PartCenter" }, {
-					desc = Theme.help.A3DTargetMarkerPoint,
-				})
-			end)
 			Visuals2D.createColorButton(p, "Target Color", "A3DTargetMarkerColor")
 		end)
 	end)
@@ -33445,6 +33432,7 @@ do
 				if profile.values[key] == nil and legacy[old] ~= nil then profile.values[key] = legacy[old] end
 			end
 		end
+		profile.values.A3DTargetMarkerPoint = nil -- Retired marker setting in older profiles.
 		for k, encoded in pairs(profile.values) do
 			local v = decode(encoded)
 			if k == "A3DMode" and (v == "Click" or v == "Flick") then v = "Toggle" end
