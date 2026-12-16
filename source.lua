@@ -338,6 +338,7 @@ local Config = {
 	A3DFamilyMatch = "Balanced",
 	A3DOnlySelected = false,
 	A3DMulti = false,
+	A3DSameScene = false,
 	A3DSkipBackdrops = false,
 	A3DAncestorDepth = 10,
 	A3DAimPoint = "HitPoint",
@@ -7715,7 +7716,57 @@ function A3DGroup.scnActive()
 		and A3DGroup.scn.anchorPos ~= nil and A3DGroup.activeSignature ~= nil
 end
 
+A3DGroup.sceneWords = { "map", "maps", "arena", "arenas", "level", "levels", "world", "worlds", "stage", "stages", "lobby", "game", "rooms", "zones", "areas" }
+
+function A3DGroup.sceneOf(part)
+	if not (part and part:IsDescendantOf(workspace)) then return nil end
+	local unit = A3DGroup.unitModel(part)
+	local chain = {}
+	local node = part.Parent
+	while node and node ~= workspace do
+		table.insert(chain, 1, node)
+		node = node.Parent
+	end
+	local function generic(inst)
+		local name = string.lower(inst.Name)
+		for _, w in ipairs(A3DGroup.sceneWords) do
+			if name == w then return true end
+		end
+		return false
+	end
+	local function containers(inst)
+		local n = 0
+		for _, c in ipairs(inst:GetChildren()) do
+			if c:IsA("Model") or c:IsA("Folder") then n = n + 1 end
+		end
+		return n
+	end
+	local index = 1
+	while chain[index + 1] and generic(chain[index]) and containers(chain[index]) >= 2 do index = index + 1 end
+	local scene = chain[index]
+	if not scene then return nil end
+	if unit and (scene == unit or scene:IsDescendantOf(unit)) then return nil end
+	return scene
+end
+
+function A3DGroup.currentScene()
+	local sig = A3DGroup.activeSignature
+	if not sig then
+		A3DGroup.scene, A3DGroup.sceneSig = nil, nil
+		return nil
+	end
+	if A3DGroup.sceneSig == sig and (A3DGroup.scene == nil or A3DGroup.scene.Parent) then return A3DGroup.scene end
+	local part = (Target3D and Target3D.manual and Target3D.part) or A3DGroup.picked or A3DGroup.scn.anchor
+	if not (part and part.Parent) then return nil end
+	A3DGroup.scene, A3DGroup.sceneSig = A3DGroup.sceneOf(part), sig
+	return A3DGroup.scene
+end
+
 function A3DGroup.scnAllows(part)
+	if Config.A3DSameScene and A3DGroup.index[part] then
+		local scene = A3DGroup.currentScene()
+		if scene and not part:IsDescendantOf(scene) then return false end
+	end
 	if not A3DGroup.scnActive() then return true end
 	if not A3DGroup.index[part] then return true end
 	local own = A3DGroup.sigOf[part]
@@ -14649,6 +14700,7 @@ Theme.help = {
 	A3DHitboxWidth = "Set the selection width or circle diameter. A wider area may also catch nearby objects.",
 	A3DHitboxHeight = "Adjust vertical reach for square selection. Circles use the width as their diameter.",
 	A3DMulti = "Keep several selections at once to track different types of targets.",
+	A3DSameScene = "Only targets inside the scene of your selection count. The scene is the map, arena or level container that holds the part you selected.",
 	A3DOnlySelected = "Require a matching selection. Turn off to allow automatic candidates when the selection is empty.",
 	A3DSkipBackdrops = "Skip terrain and very large surfaces so you can pick objects near walls and floors.",
 	A3DIgnoreInvisible = "Exclude invisible parts from selection to avoid hidden helper objects.",
@@ -31823,10 +31875,124 @@ do
 		refreshAll()
 	end)
 
+	createSection(p, "Scene")
+	do
+		local info = Instance.new("TextLabel")
+		info.Size = UDim2.new(1, 0, 0, 18)
+		info.AutomaticSize = Enum.AutomaticSize.Y
+		info.TextWrapped = true
+		info.BackgroundTransparency = 1
+		info.TextXAlignment = Enum.TextXAlignment.Left
+		Theme.label(info, 14, Theme.Sub)
+		info.LayoutOrder = nextOrder(p)
+		info.Parent = p.frame
+		local holder = Instance.new("Frame")
+		holder.Size = UDim2.new(1, 0, 0, 130)
+		holder.BackgroundTransparency = 1
+		holder.LayoutOrder = nextOrder(p)
+		holder.Visible = false
+		holder.Parent = p.frame
+		local list = Instance.new("ScrollingFrame")
+		list.Size = UDim2.fromScale(1, 1)
+		list.BackgroundColor3 = Theme.Well
+		list.BorderSizePixel = 0
+		list.ScrollBarThickness = 3
+		list.ScrollBarImageColor3 = Theme.Accent
+		list.ScrollingDirection = Enum.ScrollingDirection.Y
+		list.CanvasSize = UDim2.new()
+		list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		list.Parent = holder
+		Theme.border(list, Theme.WellLine)
+		local layout = Instance.new("UIListLayout")
+		layout.SortOrder = Enum.SortOrder.LayoutOrder
+		layout.Padding = UDim.new(0, 1)
+		layout.Parent = list
+		local pad = Instance.new("UIPadding")
+		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
+		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 4), UDim.new(0, 6)
+		pad.Parent = list
+		local rows = {}
+		local function row(i)
+			local r = rows[i]
+			if r then return r end
+			local l = Instance.new("TextLabel")
+			l.Size = UDim2.new(1, 0, 0, 17)
+			l.BackgroundTransparency = 1
+			l.TextXAlignment = Enum.TextXAlignment.Left
+			l.TextTruncate = Enum.TextTruncate.AtEnd
+			l.LayoutOrder = i
+			Theme.label(l, 13, Theme.Text)
+			l.Parent = list
+			rows[i] = l
+			return l
+		end
+		local function update()
+			local scene = A3DGroup.activeSignature and A3DGroup.currentScene()
+			if not scene then
+				info.Text = A3DGroup.activeSignature and "No scene detected: the selection is not inside a map or level container." or "Select a 3D target to detect its scene."
+				holder.Visible = false
+				return
+			end
+			local cam = Camera
+			local origin = cam and cam.CFrame.Position or Vector3.zero
+			local units, seen = {}, {}
+			for i = 1, A3DGroup.count or 0 do
+				local part = A3DGroup.list[i]
+				if part and part.Parent and part:IsDescendantOf(scene) then
+					local ok, unit = pcall(A3DGroup.unitModel, part)
+					local key = (ok and unit) or part
+					if not seen[key] then
+						seen[key] = true
+						local hum = ok and unit and unit:FindFirstChildOfClass("Humanoid")
+						units[#units + 1] = { name = ok and unit and unit.Name or part.Name, part = part, dist = (part.Position - origin).Magnitude, hum = hum }
+					end
+				end
+			end
+			table.sort(units, function(a, b) return a.dist < b.dist end)
+			local outside = 0
+			for i = 1, A3DGroup.count or 0 do
+				local part = A3DGroup.list[i]
+				if part and part.Parent and not part:IsDescendantOf(scene) then outside = outside + 1 end
+			end
+			info.Text = string.format("Scene: %s  ·  %d targets%s", scene:GetFullName(), #units,
+				outside > 0 and string.format("  ·  %d parts outside %s", outside, Config.A3DSameScene and "(ignored)" or "(still tracked)") or "")
+			holder.Visible = true
+			local shown = math.min(#units, 80)
+			for i = 1, shown do
+				local u = units[i]
+				local l = row(i)
+				l.Visible = true
+				local tracked = Target3D and Target3D.part and (Target3D.part == u.part or (u.hum and Target3D.part:IsDescendantOf(u.hum.Parent)))
+				l.Text = string.format("%s%s  ·  %s  ·  %.0f st%s", tracked and "> " or "", u.name, u.part.Name, u.dist,
+					u.hum and string.format("  ·  %.0f hp", u.hum.Health) or "")
+				l.TextColor3 = tracked and Theme.Accent or Theme.Text
+			end
+			for i = shown + 1, #rows do rows[i].Visible = false end
+			if #units == 0 then
+				local l = row(1)
+				l.Visible = true
+				l.Text = "No targets inside this scene yet."
+				l.TextColor3 = Theme.Sub
+			end
+		end
+		register(function() pcall(update) end, p)
+		task.spawn(function()
+			while info.Parent and Screen.Parent do
+				if p.frame.Visible and WindowShown then pcall(update) end
+				task.wait(0.5)
+			end
+		end)
+	end
+
 	createSection(p, "Behavior")
 	createToggle(p, "Multi-Select", "A3DMulti", {
 		lock = a3dLocked,
 		desc = "Lets you select several different kinds of target of the same type at once: several 3D kinds together, or several 2D kinds together (up to 8), and the assist tracks whichever selected target fits best. 2D and 3D can't be mixed: selecting a 2D target releases the 3D selection and vice versa. Press the Select Key on a selected target to release only that kind. OFF: each new selection replaces the previous one.",
+	})
+
+	createToggle(p, "Same Scene", "A3DSameScene", {
+		lock = a3dLocked,
+		desc = Theme.help.A3DSameScene,
 	})
 
 	createSection(p, "Filters")
