@@ -6687,7 +6687,8 @@ function A3DGroup.normalizeOffset(part, offset)
 	return Vector3.new(offset.X / math.max(size.X, 0.001), offset.Y / math.max(size.Y, 0.001), offset.Z / math.max(size.Z, 0.001))
 end
 
-function A3DGroup.selMarker(camera, part, show)
+A3DGroup.markerFollowsAim = false
+function A3DGroup.selMarker(camera, part, show, aimOffset)
 	if Target3D and Target3D.manual and Target3D.part then
 		A3DGroup.picked, A3DGroup.pickedNorm = Target3D.part, Target3D.selNorm
 	end
@@ -6738,7 +6739,12 @@ function A3DGroup.selMarker(camera, part, show)
 		H2D.ring("SelMarker3D", 0, 0, false)
 		H2D.selAllHide()
 	end
-	local tp = Config.A3DMarkers and Config.A3DTargetMarker and part and part.Parent and project(part)
+	local tp
+	if Config.A3DMarkers and Config.A3DTargetMarker and part and part.Parent then
+		-- Reuse the chosen local point, including the existing Random Point sample.
+		local norm = A3DGroup.markerFollowsAim and A3DGroup.normalizeOffset(part, aimOffset) or nil
+		tp = project(part, norm)
+	end
 	if tp then
 		H2D.targetMark(tp.X, tp.Y, true, Config.A3DTargetMarkerColor)
 	else
@@ -12421,7 +12427,7 @@ local function aim3DStep(dt)
 	local trackDistance = sqrt(trackDX * trackDX + trackDY * trackDY)
 	local markerX, markerY = aimX, aimY
 	setA3DMarker(Config.A3DMarkers and Config.A3DShowMarker and trackingActive and not behindCamera, markerX, markerY)
-	A3DGroup.selMarker(camera, part, not trackingActive and not behindCamera)
+	A3DGroup.selMarker(camera, part, not trackingActive and not behindCamera, familyAimOffset)
 
 	if Config.A3DOnlyInFOV and not Config.A3DGlobalMode then
 		local originX, originY = getA3DFOVOrigin(cx, cy)
@@ -12866,7 +12872,7 @@ do
 	local box = Instance.new("TextBox")
 	box.Name = "Command"
 	box.Position = UDim2.fromOffset(20, 0)
-	box.Size = UDim2.new(1, -96, 1, 0)
+	box.Size = UDim2.new(1, -110, 1, 0)
 	box.BackgroundTransparency = 1
 	box.ClearTextOnFocus = false
 	box.Text = ""
@@ -12882,9 +12888,9 @@ do
 	keys.Name = "Keys"
 	keys.AnchorPoint = Vector2.new(1, 0)
 	keys.Position = UDim2.new(1, -6, 0, 0)
-	keys.Size = UDim2.new(0, 74, 1, 0)
+	keys.Size = UDim2.new(0, 86, 1, 0)
 	keys.BackgroundTransparency = 1
-	keys.Text = "Tab  complete"
+	keys.Text = "Click / Tab"
 	Theme.label(keys, 11, Theme.Sub)
 	keys.Font = mono
 	keys.TextXAlignment = Enum.TextXAlignment.Right
@@ -12894,14 +12900,14 @@ do
 
 	local panel = Instance.new("Frame")
 	panel.Name = "TermPanel"
-	panel.AnchorPoint = Vector2.new(0, 1)
-	panel.Position = UDim2.new(0, 0, 1, 0)
+	panel.Position = UDim2.new(0, 0, 1, 6)
 	panel.Size = UDim2.new(1, 0, 0, 120)
+	panel.Active = true
 	panel.BackgroundColor3 = Theme.Body
 	panel.BorderSizePixel = 0
 	panel.ZIndex = 40
 	panel.Visible = false
-	panel.Parent = Content
+	panel.Parent = Window
 	Instance.new("UICorner", panel).CornerRadius = Theme.Corner
 	Theme.border(panel, Theme.Border)
 	for i, color in ipairs({ Theme.Section, Theme.SectionShade }) do
@@ -12915,9 +12921,10 @@ do
 	end
 	local title = Instance.new("TextLabel")
 	title.Position = UDim2.fromOffset(8, 3)
-	title.Size = UDim2.new(1, -80, 0, 16)
+	title.Size = UDim2.new(1, -138, 0, 16)
 	title.BackgroundTransparency = 1
 	title.Text = "Output"
+	Theme.termTitle = title
 	Theme.label(title, 13, Theme.Sub)
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.ZIndex = 41
@@ -12943,6 +12950,15 @@ do
 	end
 	local close = headButton("X", -5, 18)
 	local clear = headButton("Clear", -27, 40)
+	Theme.termSwitch = headButton("Help", -71, 52)
+	Theme.termSwitch.Activated:Connect(function()
+		if Theme.termHelpActive then
+			Theme.termView(false)
+			Theme.termShow(true)
+		else
+			Theme.termHelp()
+		end
+	end)
 	local split = Instance.new("Frame")
 	split.Position = UDim2.fromOffset(6, 21)
 	split.Size = UDim2.new(1, -12, 0, 1)
@@ -12969,9 +12985,12 @@ do
 	local list = Instance.new("UIListLayout")
 	list.SortOrder = Enum.SortOrder.LayoutOrder
 	list.Parent = log
-	list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		if panel.Visible then Theme.termShow(true) end
-	end)
+	local guide = log:Clone()
+	guide.Name = "TermHelp"
+	guide.Visible = false
+	guide:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, 2)
+	guide.Parent = panel
+	Theme.termGuide = guide
 	close.MouseButton1Click:Connect(function() Theme.termShow(false) end)
 	clear.MouseButton1Click:Connect(function() Theme.termClear() end)
 
@@ -12979,7 +12998,7 @@ do
 	suggest.Name = "TermSuggest"
 	suggest.AnchorPoint = Vector2.new(0, 1)
 	suggest.Position = UDim2.new(0, 0, 1, -24)
-	suggest.Size = UDim2.fromOffset(520, 0)
+	suggest.Size = UDim2.new(1, 0, 0, 0)
 	suggest.AutomaticSize = Enum.AutomaticSize.Y
 	suggest.BackgroundColor3 = Theme.Body
 	suggest.BorderSizePixel = 0
@@ -13008,11 +13027,27 @@ local function refreshAll()
 end
 
 
-function Theme.termLayout(extra)
+-- Attach output to the window. Only reserve space inside when it would leave the screen.
+function Theme.termLayout()
+	local panel = Theme.termPanel
+	local show = Theme.termOpen and Content.Visible and not Minimized
+	panel.Visible = show == true
+	local extra = 0
+	if show then
+		local scale = math.max(WindowScale.Scale, 0.01)
+		local bottom = Window.AbsolutePosition.Y + Window.AbsoluteSize.Y
+		local room = math.floor((Screen.AbsolutePosition.Y + Screen.AbsoluteSize.Y - bottom) / scale) - 12
+		local desired = Theme.termHelpActive and 238
+			or math.clamp(math.ceil(Theme.termList.AbsoluteContentSize.Y / scale) + 34, 68, 196)
+		local height = math.min(desired, math.max(112, room))
+		extra = math.clamp(height - room, 0, height + 12)
+		panel.Position = UDim2.new(0, 0, 1, 6 - extra)
+		panel.Size = UDim2.new(1, 0, 0, height)
+	end
 	if Theme.termExtra == extra then return end
 	Theme.termExtra = extra
 	Theme.statusBar.Position = UDim2.new(0, 0, 1, -(20 + extra))
-	if Theme.termSuggest then Theme.termSuggest.Position = UDim2.new(0, 0, 1, -(24 + extra)) end
+	Theme.termSuggest.Position = UDim2.new(0, 0, 1, -(24 + extra))
 	PagesHolder.Size = UDim2.new(1, -158, 1, -(24 + extra))
 	for _, cat in pairs(Categories) do
 		if cat.sidebar then cat.sidebar.Size = UDim2.new(0, 150, 1, -(24 + extra)) end
@@ -13020,32 +13055,44 @@ function Theme.termLayout(extra)
 end
 
 function Theme.termShow(on)
-	local panel = Theme.termPanel
-	if not panel then return end
-	if on and Theme.termLines > 0 then
-		local scale = math.max(WindowScale.Scale, 0.01)
-		local h = math.floor(math.clamp(Theme.termList.AbsoluteContentSize.Y / scale + 30, 60, 9 * 15 + 30))
-		if panel.Size.Y.Offset ~= h then panel.Size = UDim2.new(1, 0, 0, h) end
-		panel.Visible = true
-		Theme.termLayout(h + 4)
-		Theme.termLog.CanvasPosition = Vector2.new(0, 1e6)
-	else
-		panel.Visible = false
-		Theme.termLayout(0)
-	end
+	Theme.termOpen = on and (Theme.termHelpActive or Theme.termLines > 0) or false
+	Theme.termLayout()
 end
+
+function Theme.termView(help, title)
+	Theme.termHelpActive = help
+	Theme.termLog.Visible = not help
+	Theme.termGuide.Visible = help
+	Theme.termTitle.Text = title or "Output"
+	Theme.termSwitch.Text = help and "Output" or "Help"
+end
+
+function Theme.termScroll()
+	if not Theme.termOpen or Theme.termHelpActive then return end
+	Theme.termLayout()
+	Theme.termLog.CanvasPosition = Vector2.new(0, 1e6)
+end
+
+for _, node in ipairs({ Window, Screen }) do
+	bind(node:GetPropertyChangedSignal("AbsoluteSize"), Theme.termLayout)
+end
+bind(Window:GetPropertyChangedSignal("AbsolutePosition"), Theme.termLayout)
+bind(Content:GetPropertyChangedSignal("Visible"), Theme.termLayout)
+bind(Theme.termList:GetPropertyChangedSignal("AbsoluteContentSize"), Theme.termScroll)
 
 function Theme.termClear()
 	for _, k in ipairs(Theme.termLog:GetChildren()) do
 		if k:IsA("TextLabel") then k:Destroy() end
 	end
 	Theme.termLines = 0
+	Theme.termView(false)
 	Theme.termShow(false)
 end
 
 function Theme.termPrint(text, color)
 	local log = Theme.termLog
 	if not log then return end
+	if Theme.termHelpActive then Theme.termView(false) end
 	for line in (tostring(text) .. "\n"):gmatch("(.-)\n") do
 		Theme.termLines = Theme.termLines + 1
 		local l = Instance.new("TextLabel")
@@ -13071,7 +13118,8 @@ function Theme.termPrint(text, color)
 		table.sort(lines, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
 		for i = 1, #lines - 200 do lines[i]:Destroy() end
 	end
-	Theme.termShow(true)
+	Theme.termOpen = true
+	Theme.termScroll()
 end
 
 Theme.termMeta = {}
@@ -13202,6 +13250,7 @@ Theme.termCommands = {
 	{ "theme [name]", "List or apply a theme", "Settings" },
 	{ "status", "Aim, targets and movement state", "Aim" },
 	{ "target", "Current 3D target, lead and weapon learning", "Aim" },
+	{ "targetmarker [aim|center]", "Follow Aim At or use the part center", "Aim" },
 	{ "targets [count]", "Every target identified in the workspace", "Aim" },
 	{ "release", "Let go of the current 3D target", "Aim" },
 	{ "weapon [reset]", "What Adaptive Lead learned about your tool", "Aim" },
@@ -13220,6 +13269,95 @@ Theme.termCommands = {
 	{ "rejoin", "Rejoin this same server", "Server" },
 }
 Theme.termGroups = { "General", "Settings", "Aim", "Wall Check", "Debug", "Server" }
+
+function Theme.termPrefix(command)
+	local name = command[1]:match("^(%S+)")
+	return name .. (command[1]:find(" ", 1, true) and " " or "")
+end
+
+-- The guide and the output have independent scroll positions and lifetimes.
+function Theme.termHelp(topic)
+	local guide = Theme.termGuide
+	local query = topic and string.lower(topic)
+	local matches = {}
+	for _, c in ipairs(Theme.termCommands) do
+		if not query or c[1]:match("^(%S+)") == query then matches[#matches + 1] = c end
+	end
+	if #matches == 0 then
+		Theme.termPrint("Unknown command " .. tostring(topic) .. ". Type help to see all commands.", Theme.DangerText)
+		return
+	end
+	for _, child in ipairs(guide:GetChildren()) do
+		if child:IsA("GuiObject") then child:Destroy() end
+	end
+	local order = 0
+	local function label(parent, text, color, code, x, width)
+		local l = Instance.new("TextLabel")
+		l.BackgroundTransparency = 1
+		l.Position = UDim2.new(x, 4, 0, 3)
+		l.Size = UDim2.new(width, -8, 0, 16)
+		l.AutomaticSize = Enum.AutomaticSize.Y
+		l.TextXAlignment = Enum.TextXAlignment.Left
+		l.TextWrapped = true
+		l.Text = text
+		l.ZIndex = 43
+		Theme.label(l, 13, color)
+		l.TextStrokeTransparency = 1
+		if code then l.Font = Enum.Font.Code end
+		l.Parent = parent
+	end
+	local function row(command, text)
+		order += 1
+		local item = Instance.new(command and "TextButton" or "Frame")
+		item.Size = UDim2.new(1, -4, 0, 22)
+		item.AutomaticSize = Enum.AutomaticSize.Y
+		item.BackgroundColor3 = command and Theme.Hover or Theme.Panel
+		item.BackgroundTransparency = command and 1 or 0
+		item.BorderSizePixel = 0
+		item.LayoutOrder = order
+		item.ZIndex = 42
+		local padding = Instance.new("UIPadding")
+		padding.PaddingBottom = UDim.new(0, 3)
+		padding.Parent = item
+		if command then
+			item.Text = ""
+			item.AutoButtonColor = false
+			item.Selectable = false
+			label(item, command[1], Theme.Accent, true, 0, 0.43)
+			label(item, command[2], Theme.Text, false, 0.43, 0.57)
+			item.MouseEnter:Connect(function() item.BackgroundTransparency = 0.35 end)
+			item.MouseLeave:Connect(function() item.BackgroundTransparency = 1 end)
+			item.Activated:Connect(function()
+				Theme.termComplete({ line = command.line or Theme.termPrefix(command) })
+			end)
+		else
+			label(item, text, Theme.Text, false, 0, 1)
+		end
+		item.Parent = guide
+	end
+	row(nil, "Click to fill  ·  Tab to complete  ·  Enter to run")
+	if not query then row(nil, "<required>   [optional]   ·   Try help set") end
+	for _, group in ipairs(Theme.termGroups) do
+		local heading = false
+		for _, c in ipairs(matches) do
+			if c[3] == group then
+				if not heading then row(nil, string.upper(group)) heading = true end
+				row(c)
+			end
+		end
+	end
+	if query == "targetmarker" then
+		row(nil, "EXAMPLES")
+		row({ "targetmarker aim", "Follow the same point as Aim At, including Random Point.", line = "targetmarker aim" })
+		row({ "targetmarker center", "Return to the part center for this session.", line = "targetmarker center" })
+	elseif query == "set" then
+		row(nil, "EXAMPLE")
+		row({ "set UITheme", "Choose a theme from the suggestions.", line = "set UITheme " })
+	end
+	Theme.termView(true, query and ("Help  /  " .. query) or ("Help  ·  " .. #matches .. " commands"))
+	guide.CanvasPosition = Vector2.new(0, 0)
+	Theme.termShow(true)
+end
 
 function Theme.termKeyEntries(cur, base, filter, more)
 	local lower = string.lower(cur)
@@ -13322,6 +13460,14 @@ function Theme.termButtonEntries(cur, base)
 end
 
 Theme.termProviders = {
+	targetmarker = function(index, cur, base)
+		if index == 1 then
+			return Theme.termListEntries({
+				{ "aim", "Follow Aim At (" .. Config.A3DAimPoint .. ")" },
+				{ "center", "Use PartCenter (default)" },
+			}, cur, base)
+		end
+	end,
 	help = function(index, cur, base)
 		if index ~= 1 then return nil end
 		local list = {}
@@ -13417,7 +13563,7 @@ function Theme.termEntries(text)
 		for _, c in ipairs(Theme.termCommands) do
 			local name = c[1]:match("^(%S+)")
 			if name:sub(1, #lower) == lower then
-				out[#out + 1] = { text = c[1], desc = c[3] .. "  ·  " .. c[2], line = name .. (c[1]:find(" ", 1, true) and " " or "") }
+				out[#out + 1] = { text = c[1], desc = c[3] .. "  ·  " .. c[2], line = Theme.termPrefix(c) }
 			end
 		end
 		return out
@@ -13442,6 +13588,12 @@ function Theme.termEntries(text)
 	return {}
 end
 
+function Theme.termBlur()
+	if Theme.termPress or UserInputService:GetFocusedTextBox() == Theme.termBox then return end
+	Theme.termSuggest.Visible = false
+	Theme.termKeysHint.Visible = false
+end
+
 function Theme.termSuggestShow(text)
 	local frame = Theme.termSuggest
 	if not frame then return end
@@ -13449,18 +13601,21 @@ function Theme.termSuggestShow(text)
 		if k:IsA("GuiObject") then k:Destroy() end
 	end
 	local entries = Theme.termEntries(text)
+	if #entries == 1 and entries[1].line == text then entries = {} end
 	Theme.termMatches = entries
 	local n = #entries
 	Theme.termPick = math.clamp(Theme.termPick or 1, 1, math.max(n, 1))
 	frame.Visible = n > 0 and UserInputService:GetFocusedTextBox() == Theme.termBox
 	local pickable = n > 0 and entries[Theme.termPick].line ~= nil
 	if Theme.termKeysHint then Theme.termKeysHint.Visible = frame.Visible and pickable end
-	local first = math.clamp(Theme.termPick - 4, 1, math.max(1, n - 8))
-	for i = first, math.min(n, first + 8) do
+	local space = (Theme.statusBar.AbsolutePosition.Y - Screen.AbsolutePosition.Y) / math.max(WindowScale.Scale, 0.01)
+	local limit = math.clamp(math.floor((space - 30) / 21), 1, 9)
+	local first = math.clamp(Theme.termPick - math.floor(limit / 2), 1, math.max(1, n - limit + 1))
+	for i = first, math.min(n, first + limit - 1) do
 		local c = entries[i]
 		local picked = i == Theme.termPick and c.line ~= nil
 		local row = Instance.new("TextButton")
-		row.Size = UDim2.new(1, 0, 0, 17)
+		row.Size = UDim2.new(1, 0, 0, 21)
 		row.BackgroundColor3 = Theme.PickRow or Theme.Hover
 		row.BackgroundTransparency = picked and 0.35 or 1
 		row.BorderSizePixel = 0
@@ -13471,7 +13626,7 @@ function Theme.termSuggestShow(text)
 		row.Parent = frame
 		local cmd = Instance.new("TextLabel")
 		cmd.Position = UDim2.fromOffset(8, 0)
-		cmd.Size = UDim2.new(0, 196, 1, 0)
+		cmd.Size = UDim2.new(0.43, -12, 1, 0)
 		cmd.BackgroundTransparency = 1
 		cmd.Text = c.text
 		Theme.label(cmd, 12, picked and Theme.Text or (c.line and Theme.Accent or Theme.Sub))
@@ -13482,8 +13637,8 @@ function Theme.termSuggestShow(text)
 		cmd.ZIndex = 47
 		cmd.Parent = row
 		local desc = Instance.new("TextLabel")
-		desc.Position = UDim2.fromOffset(208, 0)
-		desc.Size = UDim2.new(1, -214, 1, 0)
+		desc.Position = UDim2.new(0.43, 0, 0, 0)
+		desc.Size = UDim2.new(0.57, -8, 1, 0)
 		desc.BackgroundTransparency = 1
 		desc.Text = c.desc or ""
 		Theme.label(desc, 12, Theme.Sub)
@@ -13495,14 +13650,24 @@ function Theme.termSuggestShow(text)
 		if c.line then
 			row.MouseEnter:Connect(function() row.BackgroundTransparency = picked and 0.35 or 0.7 end)
 			row.MouseLeave:Connect(function() row.BackgroundTransparency = picked and 0.35 or 1 end)
-			row.MouseButton1Click:Connect(function() Theme.termComplete(c) end)
+			-- The box loses focus on press, before Activated fires on release.
+			row.InputBegan:Connect(function(input)
+				local kind = input.UserInputType
+				if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
+					Theme.termPress = input
+				end
+			end)
+			row.Activated:Connect(function()
+				Theme.termPress = nil
+				Theme.termComplete(c)
+			end)
 		end
 	end
-	if n > 9 then
+	if n > limit then
 		local more = Instance.new("TextLabel")
 		more.Size = UDim2.new(1, 0, 0, 15)
 		more.BackgroundTransparency = 1
-		more.Text = string.format("  %d of %d  ·  Up/Down to browse, Tab to complete", Theme.termPick, n)
+		more.Text = string.format("  %d of %d  ·  Up/Down to browse, click or Tab to fill", Theme.termPick, n)
 		Theme.label(more, 11, Theme.Sub)
 		more.Font = Enum.Font.Code
 		more.TextStrokeTransparency = 1
@@ -13517,11 +13682,28 @@ function Theme.termComplete(c)
 	local box = Theme.termBox
 	c = c or (Theme.termMatches or {})[Theme.termPick or 1]
 	if not (box and c and c.line) then return end
+	Theme.termPress = nil
+	Theme.termPick = 1
 	box.Text = c.line
+	box.SelectionStart = -1
 	box.CursorPosition = #box.Text + 1
 	task.defer(function()
-		box:CaptureFocus()
+		if not (box.Parent and WindowShown and Content.Visible) or box.Text ~= c.line then return end
+		if not box:IsFocused() then box:CaptureFocus() end
+		box.SelectionStart = -1
 		box.CursorPosition = #box.Text + 1
+	end)
+end
+
+-- Both the keyboard handler and the text box can receive the same Tab.
+function Theme.termTab()
+	if Theme.termTabPending then return end
+	local match = Theme.termMatches[Theme.termPick]
+	if not (match and match.line) then return end
+	Theme.termTabPending = true
+	task.defer(function()
+		Theme.termTabPending = nil
+		if Theme.termBox:IsFocused() then Theme.termComplete(match) end
 	end)
 end
 
@@ -13599,19 +13781,15 @@ function Theme.termRun(line)
 	local rest = line:match("^%s*%S+%s+(.-)%s*$") or ""
 	P("> " .. line, Theme.Accent)
 	if cmd == "help" or cmd == "?" then
-		if args[2] then
-			for _, c in ipairs(Theme.termCommands) do
-				if c[1]:match("^(%S+)") == string.lower(args[2]) then return P(c[1] .. "   " .. c[2] .. "   (" .. c[3] .. ")") end
-			end
-			return P("Unknown command " .. args[2], E)
+		return Theme.termHelp(args[2])
+	elseif cmd == "targetmarker" then
+		local mode = string.lower(rest)
+		if mode ~= "" and mode ~= "center" and mode ~= "aim" then
+			return P("Use targetmarker aim or targetmarker center.", E)
 		end
-		P("Commands  (type to see suggestions, Tab completes, Up/Down browses, Esc closes the output)", S)
-		for _, group in ipairs(Theme.termGroups) do
-			P(group, Theme.Accent)
-			for _, c in ipairs(Theme.termCommands) do
-				if c[3] == group then P(string.format("  %-38s %s", c[1], c[2]), Theme.Text) end
-			end
-		end
+		if mode ~= "" then A3DGroup.markerFollowsAim = mode == "aim" end
+		P("Target Marker  ·  " .. (A3DGroup.markerFollowsAim and ("Aim At (" .. Config.A3DAimPoint .. ")") or "PartCenter"))
+		if not (Config.A3DMarkers and Config.A3DTargetMarker) then P("Target Marker is hidden. Enable it in Markers to see the diamond.", S) end
 	elseif cmd == "clear" or cmd == "cls" then
 		Theme.termClear()
 	elseif cmd == "find" then
@@ -13893,8 +14071,8 @@ do
 	box:GetPropertyChangedSignal("Text"):Connect(function()
 		local text = box.Text
 		if text:find("\t", 1, true) then
+			Theme.termTab()
 			box.Text = text:gsub("\t", "")
-			Theme.termComplete()
 			return
 		end
 		Theme.termPick = 1
@@ -13903,7 +14081,7 @@ do
 	box.FocusLost:Connect(function(enter)
 		if stroke then stroke.Color = Theme.Border end
 		local text = box.Text
-		if enter and text:match("%S") then
+		if enter and not Theme.termPress and text:match("%S") then
 			local h = Theme.termHistory
 			if h[#h] ~= text then h[#h + 1] = text end
 			if #h > 40 then table.remove(h, 1) end
@@ -13913,10 +14091,19 @@ do
 			if not ok then Theme.termPrint("Error: " .. tostring(err), Theme.DangerText) end
 			task.defer(function() box:CaptureFocus() end)
 		else
-			task.defer(function()
-				if UserInputService:GetFocusedTextBox() ~= box then Theme.termSuggest.Visible = false end
-			end)
+			RunService.Heartbeat:Once(Theme.termBlur)
 		end
+	end)
+	bind(UserInputService.InputEnded, function(input)
+		local pressed = Theme.termPress
+		if not pressed or (pressed ~= input and not (pressed.UserInputType == Enum.UserInputType.MouseButton1
+			and input.UserInputType == Enum.UserInputType.MouseButton1)) then return end
+		-- Allow Activated to run first. Releasing outside a row cancels the click.
+		RunService.Heartbeat:Once(function()
+			if Theme.termPress ~= pressed then return end
+			Theme.termPress = nil
+			Theme.termBlur()
+		end)
 	end)
 	bind(UserInputService.InputBegan, function(input)
 		local key = input.KeyCode
@@ -13927,7 +14114,7 @@ do
 		local matches = Theme.termMatches or {}
 		local browsing = Theme.termSuggest.Visible and #matches > 0 and box.Text:match("%S") ~= nil
 		if key == Enum.KeyCode.Tab then
-			Theme.termComplete()
+			Theme.termTab()
 			return
 		end
 		if browsing and (key == Enum.KeyCode.Up or key == Enum.KeyCode.Down) then
@@ -14760,7 +14947,7 @@ Theme.help = {
 	A3DShowMarker = "Show the calculated aim point so you can compare the predicted position with the target's current position.",
 	A3DMarkerColor = "Pick a color that separates the aim point from the other markers.",
 	A3DSelMarker = "Mark your selection so you can check which objects matched before tracking.",
-	A3DTargetMarker = "Show a diamond at the center of the current target part.",
+	A3DTargetMarker = "Show a diamond at the part center. Use targetmarker aim to follow Aim At or targetmarker center to restore the center.",
 	A3DTargetMarkerColor = "Choose the color of the target diamond.",
 	A3DSelectMode = "Select world parts in 3D or screen elements in 2D. Trigger Bot only works with 3D targets.",
 	A3DSelMarkerMode = "Mark every matching object or keep just the original selection visible.",
@@ -35018,6 +35205,11 @@ local function pointerOverWindow()
 	local mx, my = m.X - inset.X, m.Y - inset.Y
 	local p, s = Window.AbsolutePosition, Window.AbsoluteSize
 	if mx >= p.X and mx <= p.X + s.X and my >= p.Y and my <= p.Y + s.Y then return true end
+	local output = Theme.termPanel
+	if output and output.Visible then
+		p, s = output.AbsolutePosition, output.AbsoluteSize
+		if mx >= p.X and mx <= p.X + s.X and my >= p.Y and my <= p.Y + s.Y then return true end
+	end
 	local panel = WorldState.avatar.viewer and WorldState.avatar.viewer.panel
 	if panel and panel.Visible then
 		p, s = panel.AbsolutePosition, panel.AbsoluteSize
