@@ -291,7 +291,7 @@ local Config = {
 	A3DTrackingMethod = "Mouse Move",
 	A3DTargetSource = "Memory",
 	A3DMemoryPart = "Torso",
-	A3DCursorPart = "Selected Part",
+	A3DCursorPart = "Selected Hitpoint",
 	A3DGlobalMode = false,
 	A3DShowFOV = false,
 	A3DHitboxSelection = false,
@@ -6012,7 +6012,7 @@ local SeedGeneration = 0
 
 local function clear3DPool()
 	for i = 1, Pool3DUsed do
-		Pool3D[i].part = nil
+		Pool3D[i].part, Pool3D[i].bodyPart = nil, nil
 	end
 	Pool3DUsed = 0
 	gCur3D = nil
@@ -6622,7 +6622,7 @@ function A3DGroup.rebuild(signature)
 end
 
 function A3DGroup.begin(part, signature, localOffset, keepScenario)
-	if localOffset and Config.A3DAimPoint == "HitPoint" then
+	if localOffset then
 		local size = part.Size
 		A3DGroup.aimOffsetNormalized = Vector3.new(
 			math.abs(size.X) > 0.0001 and math.clamp(localOffset.X / size.X, -0.5, 0.5) or 0,
@@ -6686,7 +6686,7 @@ function A3DGroup.normalizeOffset(part, offset)
 	return Vector3.new(offset.X / math.max(size.X, 0.001), offset.Y / math.max(size.Y, 0.001), offset.Z / math.max(size.Z, 0.001))
 end
 
-function A3DGroup.selMarker(camera, part, show)
+function A3DGroup.selMarker(camera, part, show, body)
 	if Target3D and Target3D.manual and Target3D.part then
 		A3DGroup.picked, A3DGroup.pickedNorm = Target3D.part, Target3D.selNorm
 	end
@@ -6739,7 +6739,11 @@ function A3DGroup.selMarker(camera, part, show)
 	end
 	local markPoint = Config.A3DTargetMarkerPoint
 	if markPoint ~= "HitPoint" and markPoint ~= "PartCenter" then markPoint = Config.A3DAimPoint == "PartCenter" and "PartCenter" or "HitPoint" end
-	local tp = Config.A3DMarkers and Config.A3DTargetMarker and part and part.Parent and project(part, markPoint == "HitPoint" and A3DGroup.pickedNorm or nil)
+	local norm = markPoint == "HitPoint" and A3DGroup.pickedNorm or nil
+	if body and Config.A3DTargetMarkerPoint == "Follow Select At" then
+		norm = body.bodyChoice == "Selected Hitpoint" and A3DGroup.normalizeOffset(part, A3DGroup.aimOffset(part, true)) or nil
+	end
+	local tp = Config.A3DMarkers and Config.A3DTargetMarker and part and part.Parent and project(part, norm)
 	if tp then
 		H2D.targetMark(tp.X, tp.Y, true, Config.A3DTargetMarkerColor)
 	else
@@ -6747,8 +6751,8 @@ function A3DGroup.selMarker(camera, part, show)
 	end
 end
 
-function A3DGroup.aimOffset(part)
-	if Config.A3DAimPoint ~= "HitPoint" or not A3DGroup.aimOffsetNormalized then return nil end
+function A3DGroup.aimOffset(part, explicitHit)
+	if (not explicitHit and Config.A3DAimPoint ~= "HitPoint") or not A3DGroup.aimOffsetNormalized then return nil end
 	local normalized = A3DGroup.aimOffsetNormalized
 	local own = A3DGroup.sigOf[part]
 	if own and own ~= A3DGroup.activeSignature then
@@ -7204,9 +7208,9 @@ local function get3DViewportCursor()
 	return x + Config.CursorOffsetX, y + Config.CursorOffsetY
 end
 
-local function get3DAimWorldPos(part, localOffset)
+local function get3DAimWorldPos(part, localOffset, explicitHit)
 	local position
-	if (Config.A3DAimPoint == "HitPoint" or Config.A3DAimPoint == "Random Point") and localOffset then
+	if (explicitHit or Config.A3DAimPoint == "HitPoint" or Config.A3DAimPoint == "Random Point") and localOffset then
 		position = part.CFrame:PointToWorldSpace(localOffset)
 	else
 		position = part.Position
@@ -7560,7 +7564,7 @@ function A3DGroup.candidateObstructed(candidate, cx, cy)
 	local state = candidate.wallState
 	if state == 1 then return false end
 	if state == 2 then return true end
-	local part = candidate.part
+	local part = candidate.bodyPart or candidate.part
 	local clear = true
 	if part and part.Parent and candidate.aimWorld then
 		clear = A3DGroup.rawLineOfSight(part, candidate.aimWorld, cx, cy)
@@ -8056,15 +8060,72 @@ function A3DGroup.refinePick(job)
 	return best
 end
 
-local function make3DCandidate(part, now, cx, cy, matchedSelectedGroup, reuse)
+-- A family is identified by the clicked part. Its tracking point can be on another part.
+function A3DGroup.cursorRig(part)
+	if Config.A3DTargetSource ~= "Select With Cursor" or not A3DGroup.activeSignature then return nil end
+	local model = part:FindFirstAncestorOfClass("Model")
+	while model and model ~= workspace do
+		if model:FindFirstChildOfClass("Humanoid") or model:FindFirstChild("UpperTorso")
+			or model:FindFirstChild("Torso") or model:FindFirstChild("LowerTorso")
+			or model:FindFirstChildOfClass("AnimationController") or model:FindFirstChild("Head") then
+			return model
+		end
+		model = model:FindFirstAncestorOfClass("Model")
+	end
+end
+
+function A3DGroup.cursorOptions()
+	local key = Config.A3DCursorPart
+	if key ~= A3DGroup.cursorKey or not A3DGroup.cursorNames then
+		A3DGroup.cursorKey = key
+		A3DGroup.cursorNames = A3DGroup.partNames(key)
+	end
+	return A3DGroup.cursorNames
+end
+
+function A3DGroup.cursorBody(model, name)
+	if name == "Torso" then
+		return model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("LowerTorso")
+	end
+	if name == "Head" then return model:FindFirstChild("Head") end
+	if A3DGroup.memParts[name] then return A3DGroup.memResolve(model, name) end
+end
+
+local function make3DCandidate(part, now, cx, cy, matchedSelectedGroup, reuse, bodyChoice)
+	local rig = matchedSelectedGroup and not bodyChoice and A3DGroup.cursorRig(part)
+	if rig then
+		local names = A3DGroup.cursorOptions()
+		local winner, bestDistance
+		for _, name in ipairs(names) do
+			local option = name == "Selected Hitpoint" and part or A3DGroup.cursorBody(rig, name)
+			if option and option.Parent and option:IsA("BasePart") then
+				local c = make3DCandidate(option, now, cx, cy, true, reuse, name)
+				if c and ((Config.A3DHitboxSelection and c.inHitbox) or
+					(not Config.A3DHitboxSelection and (Config.A3DGlobalMode or not Config.A3DOnlyInFOV or c.inFOV))) then
+					if not winner or c.dCursor < bestDistance then
+						winner, bestDistance = c, c.dCursor
+						if not Config.A3DFreeDynamic then break end
+						reuse = nil
+					end
+				end
+			end
+		end
+		if winner then
+			winner.part = part
+			local rec = T3DRec[part]
+			if rec then winner.firstSeen = rec.firstSeen end
+		end
+		return winner
+	end
 	local valid = validate3DPart(part, now, false, matchedSelectedGroup)
 	if not valid then return nil end
 	if not A3DGroup.inRange(part) then
 		return nil
 	end
 
-	local familyOffset = matchedSelectedGroup and A3DGroup.aimOffset(part) or nil
-	local world = get3DAimWorldPos(part, familyOffset)
+	local explicitHit = bodyChoice == "Selected Hitpoint"
+	local familyOffset = matchedSelectedGroup and (not bodyChoice or explicitHit) and A3DGroup.aimOffset(part, explicitHit) or nil
+	local world = get3DAimWorldPos(part, familyOffset, explicitHit)
 
 	local worldFallback = A3DGroup.worldFallback()
 	local projectedX, projectedY, onScreen
@@ -8117,6 +8178,8 @@ local function make3DCandidate(part, now, cx, cy, matchedSelectedGroup, reuse)
 	local size = math.max(partSize.X, partSize.Y, partSize.Z)
 	local candidate = reuse or {}
 	candidate.part = part
+	candidate.bodyPart = part
+	candidate.bodyChoice = bodyChoice or false
 	local source = A3DGroup.mem.owner[part] or T3DRec[part]
 	candidate.firstSeen = source and source.firstSeen or 0
 	candidate.x = projectedX
@@ -8219,10 +8282,10 @@ function A3DGroup.pickBest(cx, cy, now, currentPart, list, count)
 					end
 				end
 			else
-				if cached then cached.part = nil end
+				if cached then cached.part, cached.bodyPart = nil, nil end
 			end
 		else
-			if cached then cached.part = nil end
+			if cached then cached.part, cached.bodyPart = nil, nil end
 		end
 	end
 
@@ -8231,7 +8294,7 @@ function A3DGroup.pickBest(cx, cy, now, currentPart, list, count)
 	end
 	for i = familyCount + 1, A3DFamilyPoolUsed do
 		local cached = A3DFamilyCandidatePool[i]
-		if cached then cached.part = nil end
+		if cached then cached.part, cached.bodyPart = nil, nil end
 		A3DFamilyCandidatePool[i] = nil
 	end
 	A3DFamilyPoolUsed = familyCount
@@ -8597,7 +8660,7 @@ function A3DGroup.memSwitchSource()
 	A3DGroup.clear()
 	for i = 1, A3DFamilyPoolUsed do
 		local candidate = A3DFamilyCandidatePool[i]
-		if candidate then candidate.part = nil end
+		if candidate then candidate.part, candidate.bodyPart = nil, nil end
 		A3DFamilyCandidatePool[i] = nil
 	end
 	A3DFamilyPoolUsed = 0
@@ -8708,7 +8771,7 @@ local function gather3DTargets()
 		end
 	end
 	for i = count + 1, Pool3DUsed do
-		Pool3D[i].part = nil
+		Pool3D[i].part, Pool3D[i].bodyPart = nil, nil
 	end
 	Pool3DUsed = count
 	return count, cx, cy
@@ -9160,7 +9223,7 @@ local function releaseTarget3D()
 	A3DGroup.clear()
 	for i = 1, A3DFamilyPoolUsed do
 		local candidate = A3DFamilyCandidatePool[i]
-		if candidate then candidate.part = nil end
+		if candidate then candidate.part, candidate.bodyPart = nil, nil end
 		A3DFamilyCandidatePool[i] = nil
 	end
 	A3DFamilyPoolUsed = 0
@@ -9250,7 +9313,7 @@ local function finishPick(job)
 			groupSignature = groupSignature,
 			selNorm = A3DGroup.normalizeOffset(best.part, selOffset),
 		}
-		if groupSignature then A3DGroup.begin(best.part, groupSignature, localOffset) end
+		if groupSignature then A3DGroup.begin(best.part, groupSignature, selOffset) end
 		onSelected3D()
 	end
 end
@@ -12021,12 +12084,16 @@ local function aim3DStep(dt)
 	local rmbHeld = Config.A3DRightClickStop == true and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
 	local currentPart = Target3D and Target3D.part
 	local currentValid, currentInvalidReason = false, nil
+	local currentBody
 	if currentPart and currentPart.Parent then
 		local matchedSelectedGroup = (Target3D and Target3D.groupSignature ~= nil) or memoryMode
-		currentValid, currentInvalidReason = validate3DPart(
-			currentPart, now, Target3D and Target3D.manual, matchedSelectedGroup
-		)
-		if currentValid and Config.A3DWallCheck then
+		if matchedSelectedGroup and A3DGroup.cursorRig(currentPart) then
+			currentBody = make3DCandidate(currentPart, now, cx, cy, true)
+			currentValid = currentBody ~= nil
+		else
+			currentValid, currentInvalidReason = validate3DPart(currentPart, now, Target3D and Target3D.manual, matchedSelectedGroup)
+		end
+		if currentValid and not currentBody and Config.A3DWallCheck then
 			local currentOffset = Target3D.groupSignature
 				and A3DGroup.aimOffset(currentPart) or Target3D.localOffset
 			local currentAimWorld = get3DAimWorldPos(currentPart, currentOffset)
@@ -12213,8 +12280,16 @@ local function aim3DStep(dt)
 		return trackingActive
 	end
 	local matchedSelectedGroup = (Target3D and Target3D.groupSignature ~= nil) or memoryMode
+	local body = currentBody and currentBody.part == part and currentBody or nil
+	if not body and matchedSelectedGroup and A3DGroup.cursorRig(part) then
+		body = make3DCandidate(part, now, cx, cy, true)
+		if not body then
+			setA3DMarker(false)
+			return trackingActive
+		end
+	end
 	local partValid, partInvalidReason = validate3DPart(
-		part, now, Target3D and Target3D.manual, matchedSelectedGroup
+		body and body.bodyPart or part, now, Target3D and Target3D.manual, matchedSelectedGroup
 	)
 	if not partValid then
 		if Flick3DState.flick3DPending and Flick3DState.flick3DTarget == part then
@@ -12236,12 +12311,12 @@ local function aim3DStep(dt)
 		return trackingActive
 	end
 
-	if A3DGroup.tpGuard(camera, part, now, rawDt) then
+	if A3DGroup.tpGuard(camera, body and body.bodyPart or part, now, rawDt) then
 		setA3DMarker(false)
 		return trackingActive
 	end
 
-	if Config.A3DFreeDynamic and not Flick3DState.flick3DPending then
+	if not body and Config.A3DFreeDynamic and not Flick3DState.flick3DPending then
 		if trackingActive and not rmbHeld then
 			local switched = Dyn.step(cx, cy, now)
 			if switched then part = switched end
@@ -12250,29 +12325,7 @@ local function aim3DStep(dt)
 		Dyn.clear()
 	end
 
-	local partRemapped = false
-	if not memoryMode and not Config.A3DFreeDynamic and Config.A3DCursorPart ~= "Selected Part" then
-		local model = part:FindFirstAncestorOfClass("Model")
-		local names = A3DGroup.partNames(Config.A3DCursorPart)
-		local chosen, fallback
-		for _, name in ipairs(names) do
-			local option = name == "Selected Part" and part or (model and A3DGroup.memResolve(model, name))
-			if option and option.Parent then
-				fallback = fallback or option
-				if #names == 1 or make3DCandidate(option, now, cx, cy, true) then
-					chosen = option
-					break
-				end
-			end
-		end
-		local mapped = chosen or fallback
-		if mapped and mapped ~= part and mapped.Parent then
-			part = mapped
-			partRemapped = true
-		end
-	end
-
-	if not A3DGroup.inRange(part) then
+	if not A3DGroup.inRange(body and body.bodyPart or part) then
 		if Flick3DState.flick3DPending and Flick3DState.flick3DTarget == part then
 			Flick3DState.finishFlick3D()
 		end
@@ -12287,18 +12340,19 @@ local function aim3DStep(dt)
 		return false
 	end
 
+	if body then part = body.bodyPart end
 	local familyAimOffset = nil
-	if Config.A3DAimPoint == "Random Point" and not memoryMode then
+	if not body and Config.A3DAimPoint == "Random Point" and not memoryMode then
 		if A3DGroup.randLast ~= part or (trackingActive and not A3DGroup.randWasTracking) then
 			A3DGroup.randPts[part] = nil
 			A3DGroup.randLast = part
 		end
 		A3DGroup.randWasTracking = trackingActive
 		familyAimOffset = A3DGroup.randomOffset(camera, part)
-	elseif not partRemapped then
+	elseif not body then
 		familyAimOffset = Target3D.groupSignature and A3DGroup.aimOffset(part) or Target3D.localOffset
 	end
-	local worldPosition = get3DAimWorldPos(part, familyAimOffset)
+	local worldPosition = body and body.aimWorld or get3DAimWorldPos(part, familyAimOffset)
 	local blend = Dyn.blend
 	if blend then
 		local a = (now - blend.start) / blend.dur
@@ -12369,7 +12423,7 @@ local function aim3DStep(dt)
 	local trackDistance = sqrt(trackDX * trackDX + trackDY * trackDY)
 	local markerX, markerY = aimX, aimY
 	setA3DMarker(Config.A3DMarkers and Config.A3DShowMarker and trackingActive and not behindCamera, markerX, markerY)
-	A3DGroup.selMarker(camera, part, not trackingActive and not behindCamera)
+	A3DGroup.selMarker(camera, part, not trackingActive and not behindCamera, body)
 
 	if Config.A3DOnlyInFOV and not Config.A3DGlobalMode then
 		local originX, originY = getA3DFOVOrigin(cx, cy)
@@ -14690,8 +14744,8 @@ Theme.help = {
 	A3DTrackingMethod = "Mouse Move steers the cursor. Camera turns the view directly, which suits a fixed center crosshair.",
 	A3DTargetSource = "Memory finds players automatically. Select With Cursor uses a sample to find similar parts, bots or screen elements.",
 	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
-	A3DCursorPart = "Choose fallback parts in order. Selected Part keeps the original pick. Closest Part favors the nearest eligible part.",
-	A3DAimPoint = "Use HitPoint to repeat your selection offset, PartCenter for a stable point or Random Point to vary it.",
+	A3DCursorPart = "Named parts use their centers regardless of Select At. Selected Hitpoint uses your exact pick. Numbered choices run in order. Dynamic Closest Part picks the nearest enabled choice.",
+	A3DAimPoint = "Select At sets the scene selection point. For NPCs, Body Parts controls tracking. Named parts use their centers and Selected Hitpoint uses the original click.",
 	A3DRandomPrecision = "Set the size of the area available to Random Point. A smaller area keeps points near the center.",
 	A3DRandomSpread = "Control how widely points vary within the chosen area. Raise it to use more of the available space.",
 	A3DLimitNoTrack = "Steady your aim only while the cursor overlaps the target. Moving off the silhouette releases assistance.",
@@ -14700,7 +14754,7 @@ Theme.help = {
 	A3DSilhouetteShow = "Show the area that counts as on target. Blue means assistance is active and gray means paused.",
 	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
 	A3DRightClickStop = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
-	A3DFreeDynamic = "Switch to the body part nearest your cursor as you move across the target.",
+	A3DFreeDynamic = "Follow the closest eligible point. For a character selected with the cursor, only the enabled Body Parts compete.",
 	A3DDynamicEase = "Raise this to switch parts sooner and glide faster. Lower it if tracking jumps between nearby parts.",
 	A3DMaxStuds = "Ignore targets beyond this distance in studs. Set 0 to remove the distance limit.",
 	A3DMarkers = "Main switch for every marker. Turn it on to choose which markers are drawn; turn it off to hide all of them at once.",
@@ -31563,10 +31617,10 @@ do
 		})
 	end)
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" and A3DGroup.selectionIsCharacter() end, function()
-		Theme.multiCycle(p, "Body Parts", "A3DCursorPart", { "Selected Part", "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }, {
+		Theme.multiCycle(p, "Body Parts", "A3DCursorPart", { "Selected Hitpoint", "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }, {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
 			marks = true,
-			desc = "Pick one or more parts. They are tried in the order you picked them, falling back to the next one when a part is hidden. Selected Part is exactly where you selected. Shown while your selection is a character (NPC or player-like).",
+			desc = "Choose body parts in order. Selected Hitpoint includes the original point. Torso alone uses only the torso center.",
 		})
 	end)
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" and not A3DGroup.selectionIsCharacter() end, function()
@@ -33390,6 +33444,7 @@ do
 			local v = decode(encoded)
 			if k == "A3DMode" and (v == "Click" or v == "Flick") then v = "Toggle" end
 			if k == "AimMode" and v == "Click" then v = "Toggle" end
+			if k == "A3DCursorPart" and type(v) == "string" then v = string.gsub(v, "Selected Part", "Selected Hitpoint") end
 			if k == "A3DTargetSource" and v == "Select With Cursor (Recommended for Bots)" then v = "Select With Cursor" end
 			if Theme.skipProfileKey(k, type(profile.game) == "table" and profile.game.gameId ~= nil) then
 			elseif compatible(k, v) then pending[k] = v else table.insert(skipped, tostring(k)) end
