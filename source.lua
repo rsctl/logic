@@ -23489,6 +23489,20 @@ function WorldState.avatarPanel(page)
 	title.Text = "Avatar View"
 	Theme.label(title, 16, Theme.TitleText)
 	title.Parent = body
+	local close = Instance.new("TextButton")
+	close.Name = "Close"
+	close.Position = UDim2.fromOffset(4, 3)
+	close.Size = UDim2.fromOffset(20, 20)
+	close.BackgroundTransparency = 1
+	close.BorderSizePixel = 0
+	close.AutoButtonColor = false
+	close.Text = "×"
+	close.Visible = false
+	Theme.label(close, 18, Theme.Sub)
+	close.Parent = body
+	close.MouseEnter:Connect(function() close.TextColor3 = Theme.Text end)
+	close.MouseLeave:Connect(function() close.TextColor3 = Theme.Sub end)
+	close.MouseButton1Click:Connect(function() A.peekOpen = false end)
 	local rig = Instance.new("TextButton")
 	rig.AnchorPoint = Vector2.new(1, 0)
 	rig.Position = UDim2.new(1, -6, 0, 4)
@@ -23613,7 +23627,14 @@ function WorldState.avatarPanel(page)
 	end)
 	local last = {}
 	bind(RunService.RenderStepped, function()
-		local show = Window.Visible and not Theme.winAnim and Theme.shownOnScreen(page.frame) and Screen.Enabled ~= false
+		local onPage = Theme.shownOnScreen(page.frame)
+		local peek = not onPage and A.peekOpen == true and A.peekFrame ~= nil and Theme.shownOnScreen(A.peekFrame)
+		local show = Window.Visible and not Theme.winAnim and (onPage or peek) and Screen.Enabled ~= false
+		if close.Visible ~= (peek == true) then
+			close.Visible = peek == true
+			title.Position = UDim2.fromOffset(peek and 28 or 8, 3)
+			title.Size = UDim2.new(1, peek and -84 or -64, 0, 20)
+		end
 		if panel.Visible ~= show then
 			panel.Visible = show
 			if not show then
@@ -27738,13 +27759,10 @@ do
 		end
 		local function avatar(wear)
 			Theme.closeContextMenu()
-			if not wear then
-				WorldState.peekShow(player.UserId, player.Name, player.DisplayName)
-				return
-			end
 			Config.AvatarUsername = player.Name
-			WorldState.avatarCopy(true)
-			Theme.notify("Players", "Loading " .. player.DisplayName .. "'s avatar.")
+			if not wear then WorldState.avatar.peekOpen = true end
+			WorldState.avatarCopy(wear)
+			if wear then Theme.notify("Players", "Loading " .. player.DisplayName .. "'s avatar.") end
 			refreshAll()
 		end
 		local specs = {
@@ -27891,172 +27909,7 @@ do
 	end
 end
 
-function WorldState.peekClose()
-	local K = WorldState.peek
-	WorldState.peek = nil
-	if not K then return end
-	if K.conn then K.conn:Disconnect() end
-	if K.inputs then for _, c in ipairs(K.inputs) do c:Disconnect() end end
-	pcall(function() K.panel:Destroy() end)
-end
-
-function WorldState.peekShow(userId, name, display)
-	WorldState.peekClose()
-	local win = Theme.windowRef
-	if not win then return end
-	local W, HEAD, VH, FOOT = 250, 29, 300, 30
-	local K = { angle = 0, spin = true, token = {}, inputs = {} }
-	WorldState.peek = K
-	local panel = Instance.new("Frame")
-	panel.Name = "AvatarPeek"
-	panel.Position = UDim2.new(1, 4, 0, 0)
-	panel.Size = UDim2.fromOffset(W + 12, HEAD + VH + FOOT + 6)
-	panel.BackgroundColor3 = Theme.Window
-	panel.BorderSizePixel = 0
-	panel.Active = true
-	panel.ZIndex = 5
-	panel.Parent = win
-	Instance.new("UICorner", panel).CornerRadius = Theme.Corner
-	pcall(Theme.glow, panel, 8, 2, 0.45, 4)
-	K.panel = panel
-	for _, spec in ipairs({ { "AccentBorder", 1, Theme.Title }, { "Body", 2, Theme.Body } }) do
-		local f = Instance.new("Frame")
-		f.Name = spec[1]
-		f.Position = UDim2.fromOffset(spec[2], spec[2])
-		f.Size = UDim2.new(1, -spec[2] * 2, 1, -spec[2] * 2)
-		f.BackgroundColor3 = spec[3]
-		f.BorderSizePixel = 0
-		f.ZIndex = 5
-		f.Parent = panel
-	end
-	local close = Instance.new("TextButton")
-	close.Name = "Close"
-	close.Position = UDim2.fromOffset(6, 4)
-	close.Size = UDim2.fromOffset(20, 20)
-	close.BackgroundTransparency = 1
-	close.BorderSizePixel = 0
-	close.AutoButtonColor = false
-	close.Text = "×"
-	Theme.label(close, 18, Theme.Sub)
-	close.ZIndex = 7
-	close.Parent = panel
-	Instance.new("UICorner", close).CornerRadius = Theme.Round
-	close.MouseEnter:Connect(function() close.TextColor3 = Theme.Text end)
-	close.MouseLeave:Connect(function() close.TextColor3 = Theme.Sub end)
-	close.MouseButton1Click:Connect(WorldState.peekClose)
-	local title = Instance.new("TextLabel")
-	title.BackgroundTransparency = 1
-	title.Position = UDim2.fromOffset(30, 2)
-	title.Size = UDim2.new(1, -40, 0, 24)
-	title.Text = (display or name) .. "  @" .. name
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.TextTruncate = Enum.TextTruncate.AtEnd
-	Theme.label(title, 15, Theme.TitleText)
-	title.ZIndex = 6
-	title.Parent = panel
-	local well = Instance.new("Frame")
-	well.Position = UDim2.fromOffset(6, HEAD)
-	well.Size = UDim2.fromOffset(W, VH)
-	well.BackgroundColor3 = Theme.Well
-	well.BorderSizePixel = 0
-	well.ZIndex = 5
-	well.Parent = panel
-	Theme.border(well, Theme.WellLine)
-	local vp = Instance.new("ViewportFrame")
-	vp.Position = well.Position
-	vp.Size = well.Size
-	vp.BackgroundTransparency = 1
-	vp.BorderSizePixel = 0
-	vp.Ambient = Color3.fromRGB(150, 150, 158)
-	vp.LightColor = Color3.new(1, 1, 1)
-	vp.LightDirection = Vector3.new(-0.5, -1, -0.7)
-	vp.ZIndex = 6
-	vp.Parent = panel
-	local cam = Instance.new("Camera")
-	cam.FieldOfView = 40
-	cam.Parent = vp
-	vp.CurrentCamera = cam
-	local status = Instance.new("TextLabel")
-	status.BackgroundTransparency = 1
-	status.Position = well.Position
-	status.Size = well.Size
-	status.Text = "Loading " .. (display or name) .. "..."
-	Theme.label(status, 14, Theme.Sub)
-	status.ZIndex = 7
-	status.Parent = panel
-	local load = Instance.new("TextButton")
-	load.Position = UDim2.fromOffset(6, HEAD + VH + 6)
-	load.Size = UDim2.fromOffset(W, FOOT - 8)
-	load.BackgroundColor3 = Theme.Elem
-	load.BorderSizePixel = 0
-	load.AutoButtonColor = false
-	load.Text = "Load Avatar"
-	Theme.label(load, 14, Theme.Text)
-	load.ZIndex = 6
-	load.Parent = panel
-	Instance.new("UICorner", load).CornerRadius = Theme.Round
-	local loadStroke = Theme.border(load, Theme.Border)
-	load.MouseEnter:Connect(function() loadStroke.Color = Theme.Hover end)
-	load.MouseLeave:Connect(function() loadStroke.Color = Theme.Border end)
-	load.MouseButton1Click:Connect(function()
-		Config.AvatarUsername = name
-		WorldState.avatarCopy(true)
-		Theme.notify("Players", "Loading " .. (display or name) .. "'s avatar.")
-		refreshAll()
-	end)
-	local function over()
-		if not panel.Parent then return false end
-		local m = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
-		local p, sz = well.AbsolutePosition, well.AbsoluteSize
-		return m.X >= p.X and m.X <= p.X + sz.X and m.Y >= p.Y and m.Y <= p.Y + sz.Y
-	end
-	table.insert(K.inputs, UserInputService.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 and over() then
-			K.drag = { x = input.Position.X, angle = K.angle }
-		end
-	end))
-	table.insert(K.inputs, UserInputService.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement and K.drag then
-			K.angle = K.drag.angle + (input.Position.X - K.drag.x) * 0.012
-			K.spin = false
-		end
-	end))
-	table.insert(K.inputs, UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then K.drag = nil end
-	end))
-	task.spawn(function()
-		local token = K.token
-		local ok, look = pcall(WorldState.avatarFetch, userId, name)
-		if WorldState.peek ~= K or K.token ~= token then
-			if ok and look then pcall(function() look:Destroy() end) end
-			return
-		end
-		if not (ok and look) then
-			status.Text = "Could not load the avatar of " .. (display or name) .. "."
-			return
-		end
-		for _, d in ipairs(look:GetDescendants()) do
-			if d:IsA("BasePart") then d.Anchored = true end
-		end
-		look.Parent = vp
-		local okBox, box, size = pcall(look.GetBoundingBox, look)
-		local root = look:FindFirstChild("HumanoidRootPart") or look:FindFirstChild("UpperTorso") or look:FindFirstChild("Torso")
-		if not okBox then box, size = (root and root.CFrame or CFrame.new()), Vector3.new(4, 5, 2) end
-		local center = box.Position
-		local facing = root and root.CFrame.Rotation or CFrame.new()
-		local dist = (math.max(size.Y, size.X * 1.2) * 0.5) / math.tan(math.rad(cam.FieldOfView) * 0.5) * 1.15
-		status.Visible = false
-		K.conn = RunService.RenderStepped:Connect(function(dt)
-			if not panel.Parent then WorldState.peekClose() return end
-			if K.spin and not K.drag then K.angle = K.angle + dt * 0.5 end
-			local dir = (facing * CFrame.Angles(0, K.angle, 0)).LookVector
-			cam.CFrame = CFrame.lookAt(center + dir * dist + Vector3.new(0, size.Y * 0.05, 0), center)
-		end)
-	end)
-end
-
 function WorldState.sessionCleanup()
-	pcall(WorldState.peekClose)
 	WorldState.avatar.closed = true
 	pcall(WorldState.playerAlias.stopAll)
 	pcall(WorldState.avatarPreviewStop)
@@ -31591,8 +31444,9 @@ do
 	local alias = WorldState.playerAlias
 	local p = newPage(WORLD, "Players General")
 	createSection(p, "Server Players")
-	Theme.explain(p, "Everyone in this server. Click a player for options. Avatar: Preview Avatar opens it in a panel beside the menu, Load Avatar puts it on you. Larp Tool: change how they appear to you (name, username, character, badges). Copy: their username or user ID.")
+	Theme.explain(p, "Everyone in this server. Click a player for options. Avatar: Preview Avatar shows it in the Avatar View beside the menu (close it with the × in its corner), Load Avatar puts it on you. Larp Tool: change how they appear to you (name, username, character, badges). Copy: their username or user ID.")
 	alias.buildList(p)
+	WorldState.avatar.peekFrame = p.frame
 
 	createSection(p, "Larp Tool")
 	createToggle(p, "Enabled", "PlayerAliasEnabled", { onChange = function(enabled)
