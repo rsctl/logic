@@ -24893,6 +24893,214 @@ do
 	Alias.looks = {}
 	Alias.pending = {}
 
+	-- One source per roster. A fake, a popup and Logic's own player picker are never donors.
+	local UI = { views = {}, inputs = {}, signals = {}, drop = {}, mounts = {}, paths = {}, pathCount = 0 }
+	local myId = tostring(LocalPlayer.UserId)
+	local entryName = "playerentry_" .. myId
+	local labelName = "playerlabel" .. LocalPlayer.Name:lower()
+
+	function UI.ours(node)
+		while node and node ~= Gui do
+			if node == Screen or node == Theme.notifyGui or UI.mounts[node] then return true end
+			local n = node.Name
+			if n == "LocalFakePlayer" or n == "LocalFakeLabel" or n == "LogicFakeDropDown" or n == "LogicFakeDrop" then return true end
+			node = node.Parent
+		end
+		return false
+	end
+
+	function UI.me()
+		local session = Alias.sessions["p" .. myId]
+		local user = session and session.username or LocalPlayer.Name
+		local display = session and session.display or LocalPlayer.DisplayName
+		local entry = Alias.entries[LocalPlayer.UserId]
+		local aliasId = session and entry and entry.thumbs and entry.userId
+		local names = { [LocalPlayer.Name:lower()] = true, [user:lower()] = true }
+		local displays = { [LocalPlayer.DisplayName:lower()] = true, [(display:gsub(utf8.char(0xE000), "")):lower()] = true }
+		local ambiguous, handles = {}, {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LocalPlayer then
+				local other = Alias.sessions["p" .. p.UserId]
+				handles[p.Name:lower()] = true
+				ambiguous[p.DisplayName:lower()], ambiguous[p.Name:lower()] = true, true
+				if other then
+					handles[other.username:lower()] = true
+					ambiguous[other.display:lower()], ambiguous[other.username:lower()] = true, true
+				end
+			end
+		end
+		return { names = names, displays = displays, ambiguous = ambiguous, handles = handles, aliasId = aliasId and tostring(aliasId), user = user, display = display }
+	end
+
+	function UI.text(d)
+		local t = d.Text
+		if d.RichText then t = t:gsub("<[^>]+>", "") end
+		return (t:gsub(utf8.char(0xE000), ""):match("^%s*(.-)%s*$")):lower()
+	end
+
+	function UI.handle(t, me)
+		local full = t:match("^@([%w_]+)$") or t:match("%(@([%w_]+)%)$")
+		if full then
+			if not me.names[full] then return "other" end
+			return me.handles[full] and "weak" or "exact"
+		end
+		local prefix = t:match("^@([%w_]+)%.%.%.$") or t:match("^@([%w_]+)…$")
+		if prefix then
+			for name in pairs(me.names) do
+				if name:sub(1, #prefix) == prefix then
+					if #prefix < 3 then return "weak" end
+					for other in pairs(me.handles) do
+						if other:sub(1, #prefix) == prefix then return "weak" end
+					end
+					return "prefix"
+				end
+			end
+			return "other"
+		end
+	end
+
+	function UI.shortName(d, text, me)
+		local name = d.Name:lower()
+		if name ~= "playername" and name ~= "displaynamelabel" and name ~= "namelabel" then return false end
+		local cut = text:match("^(.+)%.%.%.$") or text:match("^(.+)…$")
+		if cut and #cut >= 2 then
+			for display in pairs(me.displays) do
+				if display:sub(1, #cut) == cut then return true end
+			end
+		end
+		return false
+	end
+
+	function UI.avatarId(image)
+		local url = image:lower()
+		local kind = url:match("type=([%a]+)")
+		if kind == "avatar" or kind == "avatarheadshot" or kind == "avatarbust" then
+			return url:match("[?&]id=(%d+)") or url:match("^rbxthumb://id=(%d+)")
+		end
+		return url:match("[?&]userid=(%d+)")
+	end
+
+	-- player_<n> can be a row index. Never treat it as proof of identity.
+	function UI.owner(row)
+		local name = row.Name:lower()
+		local id = row:GetAttribute("UserId") or row:GetAttribute("PlayerId")
+		if id and tostring(id) ~= myId then return false end
+		if name:match("^playerentry_%-?%d+$") then return name == entryName end
+		if name:match("^playerlabel[%w_]+$") and name ~= "playerlabelv2" then
+			return name == labelName or name == "playerlabel" .. myId
+		end
+		if id or name == myId then return true end
+	end
+
+	function UI.inspect(row, area, me)
+		local own = UI.owner(row)
+		if own == false then return end
+		local nodes = row:GetDescendants()
+		local display, unique, handle, avatar, count = false, false, nil, false, 0
+		local sig = { area, row.ClassName, tostring(row.Size), tostring(#nodes), me.user, me.display }
+		table.insert(nodes, 1, row)
+		for _, d in ipairs(nodes) do
+			if d ~= row and (d.Name == "LocalFakePlayer" or d.Name == "LocalFakeLabel" or d.Name == "PlayerDropDown"
+				or d.Name:match("^PlayerEntry_") or d:IsA("TextBox")
+				or (area ~= "drop" and (d:IsA("ScrollingFrame") or d:IsA("UIGridLayout")))) then return end
+			if d:IsA("TextLabel") or d:IsA("TextButton") then
+				local text = UI.text(d)
+				local match = UI.handle(text, me)
+				if match == "other" then return end
+				if match then
+					count = count + 1
+					if match == "exact" or not handle then handle = match end
+				elseif me.displays[text] or me.names[text] then
+					display = true
+					if not me.ambiguous[text] then unique = true end
+				elseif UI.shortName(d, text, me) and own then
+					display = true
+				end
+				if match or me.displays[text] or me.names[text] then
+					table.insert(sig, d.Name .. "=" .. text)
+				end
+			elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
+				local id = UI.avatarId(d.Image)
+				if id == myId then avatar = true end
+				if id and id ~= myId and id ~= me.aliasId then return end
+				if id or d.Name == "Icon" then table.insert(sig, d.Image) end
+			end
+		end
+		if count > 1 or not (display or handle) then return end
+		if area == "auto" and not (display and (handle == "exact" or avatar)) then return end
+		if not (own or avatar or handle == "exact" or (unique and (area == "list" or handle == "prefix"))) then return end
+		local score = (own and 80 or 0) + (avatar and 16 or 0) + (handle and 8 or 0) + (display and 4 or 0)
+		return score, table.concat(sig, "|")
+	end
+
+	-- Accept repeated player surfaces only. Ignore mentions, settings prompts and single-user actions.
+	function UI.scope(item)
+		local area, boundary, fixed, shell
+		local node = item
+		while node and node ~= Gui do
+			local n = node.Name:lower()
+			if n == "robloxgui" or n == "ingamemenu" or n:find("sidesheet", 1, true) then shell = node end
+			if node == Screen or node == Theme.notifyGui or UI.mounts[node] or n == "localfakeplayer"
+				or n == "localfakelabel" or n == "logicfakedrop" or n == "logicfakedropdown" then return end
+			if n == entryName or n == labelName or n == "playerlabel" .. myId then
+				fixed = node
+			elseif n:find("chat", 1, true)
+				or n:find("report", 1, true) or n:find("invite", 1, true) or n:find("prompt", 1, true)
+				or n:find("notification", 1, true) or n:find("inspect", 1, true) or n:find("dropdown", 1, true)
+				or n:find("developerconsole", 1, true) or n:find("playercontext", 1, true)
+				or n:find("friend", 1, true) or n:find("profile", 1, true) or n:find("purchase", 1, true)
+				or n:find("block", 1, true) or n:find("dialog", 1, true) then return
+			elseif n == "players" or n == "playerspage" or n == "serverplayers" or n == "inthisserver"
+				or n == "people" or n:find("peoplepage", 1, true) or n == "peoplelist" or n == "peoplegrid"
+				or n == "playergrid" or n == "playercards" or n == "playerlistcontent" or n == "playerslist" then
+				area, boundary = "menu", node
+			elseif not area and (n == "playerlist" or n == "playerlistmaster" or n == "leaderboard") then
+				area, boundary = "list", node
+			end
+			node = node.Parent
+		end
+		if node ~= Gui then return end
+		if fixed then return fixed.Name:lower() == entryName and "list" or "menu", boundary, fixed end
+		if not area and shell and (item.Text:find("@", 1, true) or item.Name:lower():find("username", 1, true) or item.Text == "") then
+			return "auto", shell
+		end
+		return area, boundary
+	end
+
+	function UI.candidate(item, me, memo)
+		local text = UI.text(item)
+		local match = UI.handle(text, me)
+		if not (me.displays[text] or me.names[text] or (match and match ~= "other") or UI.shortName(item, text, me)) then return end
+		local area, boundary, fixed = UI.scope(item)
+		if not area or not Alias.onScreen(item) then return end
+		if area == "auto" and not GuiService.MenuIsOpen then return end
+		local best, node = nil, fixed or item
+		while node and node ~= boundary and node ~= Gui do
+			local parent = node.Parent
+			if not parent or parent == Gui then break end
+			if node:IsA("GuiObject") and not node:IsA("ScrollingFrame") and not node:IsA("TextLabel") then
+				local layout = parent:FindFirstChildWhichIsA("UIGridLayout") or parent:FindFirstChildWhichIsA("UIListLayout")
+				local marker = UI.owner(node)
+				if marker == false then return end
+				local card = marker or node.Name:match("^player_%d+$") or node.Name == "PlayerCard" or node.Name == "PlayerRow"
+				if fixed or layout or parent:IsA("ScrollingFrame") or (card and area ~= "auto") then
+					if memo[node] == nil then
+						local score, sig = UI.inspect(node, area, me)
+						if layout and score then score = score + (layout:IsA("UIGridLayout") and 3 or 1) end
+						memo[node] = score and { row = node, area = area == "auto" and "menu" or area, score = score, sig = sig, layout = layout } or false
+					end
+					local pick = memo[node]
+					if pick and (not best or pick.score > best.score) then best = pick end
+					if card or (layout and layout:IsA("UIGridLayout")) then return pick or nil end
+				end
+			end
+			if fixed or parent:IsA("ScrollingFrame") then break end
+			node = parent
+		end
+		return best
+	end
+
+
 	function Alias.stop(key)
 		key = key or "__config"
 		local session = Alias.sessions[key]
@@ -24909,6 +25117,7 @@ do
 	end
 
 	function Alias.stopAll()
+		pcall(UI.stop)
 		for _, fake in ipairs(table.clone(Alias.fakes or {})) do pcall(Alias.fakeRemove, fake) end
 		table.clear(Alias.pending)
 		for key in pairs(Alias.sessions) do Alias.stop(key) end
@@ -25725,7 +25934,7 @@ do
 		end
 
 		local function registerItem(item)
-			if texts[item] or images[item] then return end
+			if texts[item] or images[item] or (UI.active and UI.ours(item)) then return end
 			if item:IsDescendantOf(Screen) or (Theme.notifyGui and item:IsDescendantOf(Theme.notifyGui)) or item.Name == "LocalAliasBadge" then return end
 			if item:IsA("TextLabel") or item:IsA("TextButton") then
 				texts[item] = true
@@ -26574,9 +26783,8 @@ do
 	end
 
 	Alias.snapProps = { "BackgroundColor3", "BackgroundTransparency", "ImageColor3", "ImageTransparency", "TextColor3", "TextTransparency" }
-	Alias.hoverDiff, Alias.selectDiff = {}, {}
+	Alias.selectDiff = {}
 	Alias.rowRest = setmetatable({}, { __mode = "k" })
-	Alias.learned = setmetatable({}, { __mode = "k" })
 	Alias.cloneRest = setmetatable({}, { __mode = "k" })
 
 	function Alias.pathOf(root, d)
@@ -26633,44 +26841,25 @@ do
 		end
 	end
 
-	function Alias.learnRow(row, key)
-		if Alias.learned[row] then return end
-		Alias.learned[row] = true
+	function Alias.learnRow(row, view)
 		Alias.rowRest[row] = Alias.snap(row)
-		row.MouseEnter:Connect(function()
+		view.enter = row.MouseEnter:Connect(function()
 			task.delay(0.15, function()
-				if not row.Parent or not Alias.rowRest[row] then return end
-				local found = Alias.diff(Alias.rowRest[row], Alias.snap(row))
-				if found then Alias.hoverDiff[key] = found end
+				if row.Parent and UI.views[row.Parent] == view and Alias.rowRest[row] then
+					view.hover = Alias.diff(Alias.rowRest[row], Alias.snap(row)) or view.hover
+				end
 			end)
 		end)
-		row.MouseLeave:Connect(function()
+		view.leave = row.MouseLeave:Connect(function()
 			task.delay(0.35, function()
-				if row.Parent then Alias.rowRest[row] = Alias.snap(row) end
+				if row.Parent and UI.views[row.Parent] == view then Alias.rowRest[row] = Alias.snap(row) end
 			end)
 		end)
-	end
-
-	function Alias.learnRows()
-		local now = clock()
-		if Alias.learnNext and now < Alias.learnNext then return end
-		Alias.learnNext = now + 2
-		local root = Gui:FindFirstChild("PlayerList")
-		if not root then return end
-		local seen = 0
-		for _, p in ipairs(Players:GetPlayers()) do
-			local row = root:FindFirstChild("PlayerEntry_" .. tostring(p.UserId), true)
-			if row and row:IsA("GuiObject") then
-				pcall(Alias.learnRow, row, "list")
-				seen += 1
-				if seen >= 12 then break end
-			end
-		end
 	end
 
 	function Alias.hover(clone, key, on)
 		if not (clone and clone.Parent) then return end
-		local diff = Alias.hoverDiff[key]
+		local diff = key.hover
 		local overlay = clone:FindFirstChild("LogicHover")
 		if diff then
 			if overlay then overlay.Visible = false end
@@ -26678,6 +26867,7 @@ do
 			return
 		end
 		if not overlay then
+			if clone:FindFirstChildWhichIsA("UIGridStyleLayout") then return end
 			overlay = Instance.new("Frame")
 			overlay.Name = "LogicHover"
 			overlay.Size = UDim2.fromScale(1, 1)
@@ -26759,7 +26949,6 @@ do
 		Alias.fakeDropFrame = root
 		if anchor and Alias.selectDiff.list then Alias.applyDiff(anchor, Alias.selectDiff.list, false) end
 		Alias.dropState.slideConn = Alias.slide(inner, 1, 0)
-		pcall(Alias.hideReal)
 		if not Alias.dropInput then
 			Alias.dropInput = UserInputService.InputBegan:Connect(function(input)
 				local st = Alias.dropState
@@ -26777,30 +26966,9 @@ do
 					return at.X >= p.X and at.X <= p.X + sz.X and at.Y >= p.Y and at.Y <= p.Y + sz.Y
 				end
 				if inside(st.inner) then return end
-				for _, f in ipairs(Alias.fakes) do
-					if inside(f.row) or inside(f.menuRow) then return end
-				end
+				for row in pairs(UI.mounts) do if inside(row) then return end end
 				Alias.fakeDropClose()
 			end)
-		end
-	end
-
-	function Alias.hideReal()
-		local list = Gui:FindFirstChild("PlayerList")
-		local real = list and list:FindFirstChild("PlayerDropDown", true)
-		local inner = real and real:FindFirstChild("InnerFrame")
-		if not (inner and inner:IsA("GuiObject") and inner.Visible) then return end
-		Alias.slide(inner, inner.Position.X.Scale, 1)
-		if not Alias.realWatch or Alias.realWatch.inner ~= inner then
-			if Alias.realWatch then Alias.realWatch.conn:Disconnect() end
-			local conn = inner:GetPropertyChangedSignal("Visible"):Connect(function()
-				if inner.Visible and Alias.dropState and inner.Position.X.Scale > 0.5 then
-					task.defer(function()
-						if inner.Visible then Alias.fakeDropClose() end
-					end)
-				end
-			end)
-			Alias.realWatch = { inner = inner, conn = conn }
 		end
 	end
 
@@ -26870,104 +27038,41 @@ do
 		end
 	end
 
-	function Alias.dropWatch()
-		if Alias.dropWatching then return end
-		local root = Gui:FindFirstChild("PlayerList")
-		if not root then return end
-		Alias.dropWatching = true
-		root.DescendantAdded:Connect(function(d)
-			if d.Name == "PlayerDropDown" then
-				if Alias.dropState then task.defer(Alias.fakeDropClose) end
-				task.delay(0.6, function() pcall(Alias.dropGrab, d) end)
-			elseif d.Name == "HoverBackground" and d:IsA("GuiObject") then
-				d:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
-					local t = d.BackgroundTransparency
-					if t < 0.999 then
-						if not Alias.dropHoverT or t > (Alias.dropPressT or 0) then Alias.dropHoverT = math.max(t, Alias.dropHoverT or 0) end
-						Alias.dropHoverColor = d.BackgroundColor3
-					end
-				end)
-			end
-		end)
-		local open = root:FindFirstChild("PlayerDropDown", true)
-		if open then task.spawn(pcall, Alias.dropGrab, open) end
+	-- Capture only a populated, visible self popover. Never synthesize a click to open it.
+	function UI.clearDrop()
+		if Alias.dropTemplate then Alias.dropTemplate:Destroy() end
+		Alias.dropTemplate, Alias.dropParent, Alias.dropItemH, Alias.selectDiff.list = nil, nil, nil, nil
+		UI.lastDrop, UI.dropSig = nil, nil
 	end
 
-	function Alias.dropGrab(drop)
-		if not (drop.Parent and drop:IsA("GuiObject")) or drop.AbsoluteSize.X < 20 then return end
+	function Alias.dropGrab(drop, me)
+		if not Alias.onScreen(drop) or drop.AbsoluteSize.X < 20 then return end
 		local inner = drop:FindFirstChild("InnerFrame")
-		if inner and inner:IsA("GuiObject") and inner.Position.X.Scale > 0.05 then return end
-		local source
-		for _, d in ipairs(drop:GetDescendants()) do
-			if d:IsA("TextLabel") and d.Text:sub(1, 1) == "@" then
-				local name = d.Text:sub(2):lower()
-				for _, p in ipairs(Players:GetPlayers()) do
-					if p.Name:lower() == name then source = p end
-				end
-			end
+		if not inner or not Alias.onScreen(inner) or inner.Position.X.Scale > 0.05 then return end
+		local score, sig = UI.inspect(drop, "drop", me)
+		if not score then return end
+		local row
+		for _, view in pairs(UI.views) do
+			if view.area == "list" and view.row.Parent then row = view.row break end
 		end
-		if not source and Alias.probing then source = LocalPlayer end
-		if not source then return end
-		if source == LocalPlayer and Alias.dropTemplate and Alias.dropSource ~= LocalPlayer then return end
-		local root = Gui:FindFirstChild("PlayerList")
-		local row = root and root:FindFirstChild("PlayerEntry_" .. tostring(source.UserId), true)
-		for _, d in ipairs(drop:GetDescendants()) do
-			if d:IsA("GuiButton") and d.AbsoluteSize.Y > 20 then
-				Alias.dropItemH = d.AbsoluteSize.Y
+		if UI.lastDrop == drop and UI.dropSig == sig and Alias.dropParent == drop.Parent then return end
+		local copy = WorldState.avatarKeep(drop)
+		if not copy then return end
+		UI.clearDrop()
+		UI.lastDrop, UI.dropSig = drop, sig
+		UI.record("Menu", drop)
+		for _, button in ipairs(drop:GetDescendants()) do
+			if button:IsA("GuiButton") and button.AbsoluteSize.Y > 20 then
+				Alias.dropItemH = button.AbsoluteSize.Y
 				break
 			end
 		end
-		local copy = WorldState.avatarKeep(drop)
-		if not copy then return end
-		for _, d in ipairs(copy:GetDescendants()) do
-			if d.Name == "HoverBackground" and d:IsA("GuiObject") then
-				d.BackgroundTransparency = 1
-				if d:IsA("ImageLabel") and d.Image ~= "" then d.ImageTransparency = 1 end
-			end
-		end
-		local old = Alias.dropTemplate
-		Alias.dropTemplate, Alias.dropSource, Alias.dropParent = copy, source, drop.Parent
-		Alias.dropSize = drop.AbsoluteSize
-		if row and row:IsA("GuiObject") then
+		Alias.dropTemplate, Alias.dropParent, Alias.dropSize = copy, drop.Parent, drop.AbsoluteSize
+		Alias.dropShift = Vector2.new(-drop.AbsoluteSize.X, 0)
+		if row then
 			Alias.dropShift = drop.AbsolutePosition - row.AbsolutePosition
-			if Alias.rowRest[row] then
-				local found = Alias.diff(Alias.rowRest[row], Alias.snap(row))
-				if found then Alias.selectDiff.list = found end
-			end
-		else
-			Alias.dropShift = Vector2.new(-drop.AbsoluteSize.X, 0)
+			if Alias.rowRest[row] then Alias.selectDiff.list = Alias.diff(Alias.rowRest[row], Alias.snap(row)) end
 		end
-		if old then pcall(function() old:Destroy() end) end
-	end
-
-	function Alias.dropSelfProbe()
-		if Alias.dropTemplate or Alias.probing then return end
-		local root = Gui:FindFirstChild("PlayerList")
-		if not root then return end
-		local okV, vim = pcall(function() return game:GetService("VirtualInputManager") end)
-		if not (okV and vim) then return end
-		local row = root:FindFirstChild("PlayerEntry_" .. tostring(LocalPlayer.UserId), true)
-		local shown = row and row:IsA("GuiObject") and row.AbsoluteSize.X > 0
-		local node = row
-		while shown and node and node ~= Gui do
-			if (node:IsA("GuiObject") and not node.Visible) or (node:IsA("LayerCollector") and not node.Enabled) then shown = false end
-			node = node.Parent
-		end
-		if not shown then return end
-		local at = row.AbsolutePosition + row.AbsoluteSize / 2 + GuiService:GetGuiInset()
-		local function click()
-			pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, true, game, 0)
-			task.wait(0.03)
-			pcall(vim.SendMouseButtonEvent, vim, at.X, at.Y, 0, false, game, 0)
-		end
-		Alias.probing = true
-		click()
-		for _ = 1, 30 do
-			if Alias.dropTemplate then break end
-			task.wait(0.05)
-		end
-		if root:FindFirstChild("PlayerDropDown", true) then click() end
-		Alias.probing = false
 	end
 
 	function Alias.dropFill(copy, fake)
@@ -27071,11 +27176,12 @@ do
 
 	function Alias.fakeDropReal(fake, anchor)
 		local template = Alias.dropTemplate
-		if not template then return false end
+		if not template or not Alias.dropParent or not Alias.dropParent:IsDescendantOf(Gui) then return false end
 		Alias.fakeDropClose(true)
 		local copy = template:Clone()
 		copy.Name = "LogicFakeDropDown"
-		pcall(Alias.fakeTexts, copy, fake, Alias.dropSource, "menu")
+		local ok, filled = pcall(Alias.fakeTexts, copy, fake, "drop")
+		if not ok or not filled then copy:Destroy(); return false end
 		local delta = 0
 		pcall(function() delta = Alias.dropFill(copy, fake) or 0 end)
 		local inner = copy:FindFirstChild("InnerFrame")
@@ -27123,23 +27229,15 @@ do
 			copy = holder
 		end
 		Alias.dropButtons(copy, fake)
-		if not inner then
-			inner = Instance.new("Frame")
-		end
+		if not inner then copy:Destroy(); return false end
 		Alias.dropOpened(fake, copy, inner, inList and anchor or nil)
 		return true
 	end
 
 	function Alias.fakeDrop(fake, anchor)
-		pcall(Alias.dropWatch)
 		if Alias.dropState and Alias.dropState.fake == fake then
 			Alias.fakeDropClose()
 			return
-		end
-		if not Alias.dropTemplate then
-			local target = Alias.dropTarget
-			pcall(Alias.dropSelfProbe)
-			Alias.dropTarget = target
 		end
 		if Alias.fakeDropReal(fake, anchor) then return end
 		pcall(Alias.fakeDropCopy, fake, anchor)
@@ -27261,148 +27359,92 @@ do
 		Alias.dropOpened(fake, shield, box, anchor)
 	end
 
-	function Alias.fakeTexts(clone, fake, source, area)
-		source = source or LocalPlayer
-		local session = Alias.sessions["p" .. source.UserId]
-		local shown = session and session.display
-		local display = Alias.fakeShown(fake)
+	function Alias.fakeTexts(clone, fake, area, me)
+		me = me or UI.me()
+		local display, username = Alias.fakeShown(fake), fake.name
 		local thumb = tostring(fake.thumbId or fake.userId)
-		local sid = tostring(source.UserId)
-		local face = "rbxthumb://type=AvatarHeadShot&id=" .. thumb .. "&w=150&h=150"
-		for _, d in ipairs(clone:GetDescendants()) do
-			if d.Parent == nil then
-			elseif d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
-				local text, name = d.Text, d.Name
-				local family = ""
-				pcall(function() family = d.FontFace.Family end)
-				if family:find("BuilderIcons", 1, true) then
-					if area ~= "menu" then d.TextTransparency = 1 end
-				elseif text:sub(1, 1) == "@" and text:lower() == "@" .. source.Name:lower() then
-					d.Text = "@" .. fake.name
-				elseif name == "PlayerName" or name == "DisplayNameLabel" or text == source.DisplayName or (shown and text == shown) then
-					d.Text = display
-				elseif name == "NameLabel" or text == "@" .. source.Name then
-					d.Text = "@" .. fake.name
-				elseif text == source.Name then
-					d.Text = fake.name
-				elseif text:find("@" .. source.Name, 1, true) then
-					local out = Alias.plainReplace(text, "@" .. source.Name, "@" .. fake.name)
-					if shown then out = Alias.plainReplace(out, shown, display) end
-					d.Text = Alias.plainReplace(out, source.DisplayName, display)
-				elseif text:match("^%-?[%d,%.]+[KkMmBb]?$") then
-					d.Text = "0"
-				end
-			elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
-				local image = d.Image
-				if image:find("rbxthumb", 1, true) then
-					d.Image = (image:gsub("id=%d+", "id=" .. thumb))
-				elseif image:find(sid, 1, true) then
-					d.Image = face
-				elseif area ~= "menu" then
-					local size = d.AbsoluteSize
-					if size.X <= 36 and size.Y <= 36 then d.ImageTransparency = 1 end
-				end
-			elseif d:IsA("BaseScript") or d.Name == "LocalAliasBadge" or d.Name == "LocalFakeClick" then
+		local portrait = area == "menu" and "Avatar" or "AvatarHeadShot"
+		local image = "rbxthumb://type=" .. portrait .. "&id=" .. thumb .. "&w=150&h=150"
+		local nodes = clone:GetDescendants()
+		local idKeys = { "UserId", "PlayerId" }
+		table.insert(nodes, 1, clone)
+		local wrote = false
+		for _, d in ipairs(nodes) do
+			local name = d.Name:lower()
+			if d:IsA("LuaSourceContainer") or name == "localaliasbadge" or name == "localfakeclick"
+				or name == "localaliasthumbnail" or name == "logichover" then
 				d:Destroy()
-			end
-		end
-	end
-
-	function Alias.fakeOrder()
-		local list = {}
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= LocalPlayer and #list < 8 then table.insert(list, p) end
-		end
-		table.insert(list, LocalPlayer)
-		return list
-	end
-
-	function Alias.fakeFind(area)
-		if area == "list" then
-			local root = Gui:FindFirstChild("PlayerList")
-			if not root then return nil end
-			for _, p in ipairs(Alias.fakeOrder()) do
-				local row = root:FindFirstChild("PlayerEntry_" .. tostring(p.UserId), true)
-				if row and row:IsA("GuiObject") then return row, p end
-			end
-			local me = LocalPlayer
-			for _, d in ipairs(root:GetDescendants()) do
-				if d:IsA("TextLabel") and (d.Text == me.DisplayName or d.Text == me.Name) then
-					local node = d
-					for _ = 1, 10 do
-						local parent = node.Parent
-						if not parent or parent == root then break end
-						if parent:FindFirstChildWhichIsA("UIListLayout") or parent:IsA("ScrollingFrame") then
-							if node:IsA("GuiObject") and node.Name ~= "LocalFakePlayer" then return node, me end
-							break
+			elseif d == clone or d.Parent then
+				for _, key in ipairs(idKeys) do
+					local old = d:GetAttribute(key)
+					if old and tostring(old) == myId then
+						d:SetAttribute(key, type(old) == "string" and tostring(fake.userId) or fake.userId)
+					end
+				end
+				if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+					local text, value = UI.text(d), nil
+					local family = ""
+					pcall(function() family = d.FontFace.Family end)
+					local handle = UI.handle(text, me)
+					if family:find("BuilderIcons", 1, true) then
+						if area == "list" then d.TextTransparency = 1 end
+					elseif handle and handle ~= "other" and text:find("(@", 1, true) then
+						value = display .. " (@" .. username .. ")"
+					elseif handle and handle ~= "other" then
+						value = "@" .. username
+					elseif name == "namelabel" and (UI.shortName(d, text, me) or (me.displays[text] and not me.names[text])) then
+						value = display
+					elseif name == "usernamelabel" or name == "username" or name == "namelabel" then
+						if text ~= "" then value = me.names[text] and username or "@" .. username end
+					elseif name == "playername" or name == "displaynamelabel" or name == "displayname" or me.displays[text] then
+						value = display
+					elseif me.names[text] then
+						value = username
+					elseif area == "list" and text:match("^%-?[%d,%.]+[kmb]?$") then
+						d.Text = "0"
+					end
+					if value then
+						d.Text = d.RichText and Alias.escape(value) or value
+						wrote = true
+					end
+				elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
+					local src = d.Image
+					if UI.avatarId(src) then
+						if src:lower():sub(1, 11) == "rbxthumb://" and src:lower():match("[?&/]id=%d+") then
+							d.Image = (src:gsub("([&?][Ii][Dd]=)%d+", function(k) return k .. thumb end)
+								:gsub("^(rbxthumb://[Ii][Dd]=)%d+", function(k) return k .. thumb end))
+						else
+							d.Image = image
 						end
-						node = parent
+						d.ImageTransparency = 0
+					elseif name == "avatar" or name == "avatarimage" or name == "avatarthumbnail" or name == "headshot"
+						or (name == "icon" and clone.Name:lower():match("^playerlabel")) then
+						d.Image = image
+					elseif area == "list" and (name == "playericon" or name == "membershipicon" or name == "statusicon") then
+						d.ImageTransparency = 1
+					end
+				elseif d:IsA("ViewportFrame") and area ~= "tag" then
+					d.ImageTransparency = 1
+					local picture = Instance.new("ImageLabel")
+					picture.Name = "LocalFakeAvatar"
+					picture.BackgroundTransparency = 1
+					picture.Size = UDim2.fromScale(1, 1)
+					picture.ScaleType = Enum.ScaleType.Fit
+					picture.Image = image
+					picture.ZIndex = d.ZIndex + 1
+					picture.Parent = d
+				end
+				if d:IsA("GuiObject") then
+					if name == "hoverbackground" or name == "selectionbackground" then
+						d.BackgroundTransparency = 1
+						if d:IsA("ImageLabel") then d.ImageTransparency = 1 end
+					elseif name == "muteselfbutton" or name == "selfindicator" or name == "youlabel" then
+						d.Visible = false
 					end
 				end
 			end
-			return nil
 		end
-		local robloxGui = Gui:FindFirstChild("RobloxGui")
-		local okOpen, open = pcall(function() return game:GetService("GuiService").MenuIsOpen end)
-		if not (okOpen and open) then return nil end
-		if robloxGui then
-			for _, p in ipairs(Alias.fakeOrder()) do
-				local row = robloxGui:FindFirstChild("PlayerLabel" .. p.Name, true)
-				if row and row:IsA("GuiObject") and Alias.onScreen(row) then return row, p end
-			end
-		end
-		local names = {}
-		for _, p in ipairs(Players:GetPlayers()) do names[p.Name:lower()] = p end
-		local function playerOf(label)
-			if not label:IsA("TextLabel") then return nil end
-			local text = label.Text
-			if text:sub(1, 1) ~= "@" then return nil end
-			text = text:sub(2):lower()
-			local exact = names[text]
-			if exact then return exact end
-			local cut = text:match("^(.-)%.%.%.$") or text:match("^(.-)\226\128\166$")
-			if cut and #cut >= 3 then
-				for name, p in pairs(names) do
-					if name:sub(1, #cut) == cut then return p end
-				end
-			end
-			return nil
-		end
-		local list = Gui:FindFirstChild("PlayerList")
-		local labels = {}
-		for _, d in ipairs(Gui:GetDescendants()) do
-			if d:IsA("TextLabel") and not (list and d:IsDescendantOf(list)) and not (Screen and d:IsDescendantOf(Screen)) then
-				local p = playerOf(d)
-				if p and Alias.onScreen(d) then labels[#labels + 1] = { d, p } end
-			end
-		end
-		local function holds(node)
-			for _, d in ipairs(node:GetDescendants()) do
-				if d:IsA("TextLabel") and playerOf(d) then return true end
-			end
-			return false
-		end
-		local best, bestPlayer
-		for _, item in ipairs(labels) do
-			local node, p = item[1], item[2]
-			for _ = 1, 10 do
-				local parent = node.Parent
-				if not parent or parent == Gui then break end
-				local cards = 0
-				for _, sibling in ipairs(parent:GetChildren()) do
-					if sibling:IsA("GuiObject") and sibling.Name ~= "LocalFakeLabel" and holds(sibling) then cards += 1 end
-				end
-				if cards >= 2 or parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
-					if node:IsA("GuiObject") and node.Name ~= "LocalFakeLabel" and node.Name ~= "LocalFakePlayer" then
-						if p ~= LocalPlayer then return node, p end
-						best, bestPlayer = best or node, bestPlayer or p
-					end
-					break
-				end
-				node = parent
-			end
-		end
-		return best, bestPlayer
+		return wrote
 	end
 
 	function Alias.onScreen(g)
@@ -27412,185 +27454,62 @@ do
 			if (node:IsA("GuiObject") and not node.Visible) or (node:IsA("LayerCollector") and not node.Enabled) then return false end
 			node = node.Parent
 		end
-		return true
+		return node == Gui
 	end
 
-	function Alias.rowPlayer(row)
-		if row.Name:sub(1, 11) == "PlayerLabel" then
-			local p = Players:FindFirstChild(row.Name:sub(12))
-			if p and p:IsA("Player") then return p end
+	function Alias.fakeClick(clone, fake, view)
+		local area = view.area
+		local function open()
+			if not UI.mounts[clone] then return end
+			Alias.dropTarget = clone
+			local ok, err = pcall(Alias.fakeDrop, fake, area == "list" and clone or nil)
+			Alias.dropTarget = nil
+			if not ok then UI.problem(err) end
 		end
-		local id = row.Name:match("^PlayerEntry_(%d+)$")
-		if id then return Players:GetPlayerByUserId(tonumber(id)) end
-		for _, d in ipairs(row:GetDescendants()) do
-			if d:IsA("TextLabel") and d.Text:sub(1, 1) == "@" then
-				local p = Players:FindFirstChild(d.Text:sub(2))
-				if p and p:IsA("Player") then return p end
-			end
-		end
-		return nil
-	end
-
-	function Alias.fakeSlot(row, clone, fake)
-		local parent = row.Parent
-		if not parent then return end
-		local layout = parent:FindFirstChildWhichIsA("UIGridStyleLayout")
-		local byOrder = layout and layout.SortOrder == Enum.SortOrder.LayoutOrder
-		if layout and (not byOrder or clone.Name == "LocalFakePlayer") then
-			pcall(function() clone.LayoutOrder = 100000 + (table.find(Alias.fakes, fake) or 1) end)
-			return
-		end
-		local field = byOrder and "LayoutOrder" or "Y"
-		local function read(inst)
-			if byOrder then return inst.LayoutOrder end
-			return inst.Position.Y.Offset
-		end
-		local rows = {}
-		for _, sib in ipairs(parent:GetChildren()) do
-			if sib:IsA("GuiObject") and sib.Name ~= "LocalFakeLabel" and sib.Name ~= "LocalFakePlayer" and sib.ClassName == row.ClassName then
-				local p = Alias.rowPlayer(sib)
-				if p then
-					local now = read(sib)
-					if sib:GetAttribute("Logic" .. field) ~= now then sib:SetAttribute("LogicNat" .. field, now) end
-					rows[#rows + 1] = { inst = sib, player = p, nat = sib:GetAttribute("LogicNat" .. field) or now,
-						name = p.Name:lower(), display = p.DisplayName:lower(), me = p == LocalPlayer }
-				end
-			end
-		end
-		if #rows == 0 then return end
-		table.sort(rows, function(a, b) return a.nat < b.nat end)
-		local mode
-		for _, m in ipairs({ { "name", false }, { "display", false }, { "name", true }, { "display", true } }) do
-			local ok = true
-			for i = 2, #rows do
-				local a, b = rows[i - 1], rows[i]
-				if m[2] and (a.me or b.me) then
-					if b.me then ok = false end
-				elseif a[m[1]] > b[m[1]] then
-					ok = false
-				end
-				if not ok then break end
-			end
-			if ok then mode = m break end
-		end
-		local entries = {}
-		for i, r in ipairs(rows) do
-			r.rank = i
-			entries[#entries + 1] = r
-		end
-		for _, f in ipairs(Alias.fakes) do
-			local c = f.menuRow == clone and clone or (f.row == clone and clone) or f.menuRow or f.row
-			if c and c.Parent == parent then
-				entries[#entries + 1] = { inst = c, fake = true, name = f.name:lower(), display = Alias.fakeShown(f):lower() }
-			end
-		end
-		if mode then
-			local key = mode[1]
-			table.sort(entries, function(a, b)
-				if mode[2] and (a.me or b.me) then return a.me == true and not b.me end
-				if a[key] ~= b[key] then return a[key] < b[key] end
-				return a.name < b.name
-			end)
-		else
-			table.sort(entries, function(a, b)
-				if a.fake ~= b.fake then return not a.fake end
-				if a.fake then return a.name < b.name end
-				return a.rank < b.rank
-			end)
-		end
-		if byOrder then
-			local base = rows[1].nat
-			for i, e in ipairs(entries) do
-				local v = base + (i - 1)
-				if e.inst.LayoutOrder ~= v then pcall(function() e.inst.LayoutOrder = v end) end
-				if not e.fake then e.inst:SetAttribute("LogicLayoutOrder", v) end
-			end
-			return
-		end
-		local step = row.Size.Y.Offset + 4
-		if #rows >= 2 and rows[2].nat - rows[1].nat > 0 then step = rows[2].nat - rows[1].nat end
-		local y0 = rows[1].nat
-		local last = y0
-		for i, e in ipairs(entries) do
-			local y = y0 + step * (i - 1)
-			local pos = e.inst.Position
-			local x = e.fake and row.Position.X or pos.X
-			if pos.Y.Offset ~= y or pos.X ~= x then e.inst.Position = UDim2.new(x.Scale, x.Offset, pos.Y.Scale, y) end
-			if not e.fake then e.inst:SetAttribute("LogicY", y) end
-			last = y
-		end
-		local size = parent.Size
-		local need = last + row.Size.Y.Offset + 5
-		if parent:IsA("GuiObject") and size.Y.Scale == 0 and size.Y.Offset < need then
-			parent.Size = UDim2.new(size.X.Scale, size.X.Offset, 0, need)
-		end
-	end
-
-	function Alias.normalize(clone, row)
-		local parent = row.Parent
-		if not parent then return end
-		local mouse = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
-		local best, bestDist = nil, -1
-		for _, sib in ipairs(parent:GetChildren()) do
-			if sib:IsA("GuiObject") and sib ~= clone and sib.Name ~= "LocalFakeLabel" and sib.Name ~= "LocalFakePlayer"
-				and sib.ClassName == row.ClassName and sib.AbsoluteSize.X > 0 then
-				local center = sib.AbsolutePosition + sib.AbsoluteSize / 2
-				local dist = (center - mouse).Magnitude
-				if dist > bestDist then best, bestDist = sib, dist end
-			end
-		end
-		if not best then return end
-		local index = {}
-		local list = best:GetDescendants()
-		table.insert(list, 1, best)
-		for _, d in ipairs(list) do index[d == best and "" or Alias.pathOf(best, d)] = d end
-		local mine = clone:GetDescendants()
-		table.insert(mine, 1, clone)
-		for _, d in ipairs(mine) do
-			local ref = index[d == clone and "" or Alias.pathOf(clone, d)]
-			if ref and ref.ClassName == d.ClassName then
-				if d:IsA("GuiObject") then
-					for _, prop in ipairs({ "Position", "Size", "AnchorPoint", "Rotation", "BackgroundColor3", "BackgroundTransparency" }) do
-						pcall(function() d[prop] = ref[prop] end)
-					end
-				elseif d:IsA("UIScale") then
-					d.Scale = ref.Scale
-				elseif d:IsA("UIStroke") then
-					pcall(function()
-						d.Transparency, d.Color, d.Thickness = ref.Transparency, ref.Color, ref.Thickness
-					end)
-				end
-			end
-		end
-	end
-
-	function Alias.fakeClick(clone, fake, area)
-		fake.friendButtons = fake.friendButtons or {}
-		local list = clone:GetDescendants()
-		table.insert(list, clone)
-		for _, d in ipairs(list) do
-			if d:IsA("GuiButton") and d.Name ~= "LocalFakeClick" then
-				if area == "menu" and d ~= clone and d:GetAttribute("LogicSmall") then
+		local buttons = clone:GetDescendants()
+		table.insert(buttons, 1, clone)
+		for _, d in ipairs(buttons) do
+			if d:IsA("GuiButton") then
+				if area == "menu" and d ~= clone and d.Name:lower():find("friend", 1, true) then
+					fake.friendButtons = fake.friendButtons or {}
 					table.insert(fake.friendButtons, d)
-					d.MouseButton1Click:Connect(function() pcall(Alias.fakeFriend, fake) end)
+					d.Activated:Connect(function() Alias.fakeFriend(fake) end)
 				else
-					d.MouseButton1Click:Connect(function() Alias.dropTarget = clone; pcall(Alias.fakeDrop, fake, area == "list" and clone or nil) end)
+					d.Activated:Connect(open)
 				end
 			end
 		end
-		local hit = Instance.new("TextButton")
-		hit.Name = "LocalFakeClick"
-		hit.BackgroundTransparency = 1
-		hit.BorderSizePixel = 0
-		hit.Text = ""
-		hit.AutoButtonColor = false
-		hit.Size = UDim2.fromScale(1, 1)
-		hit.ZIndex = 0
-		hit.Parent = clone
-		hit.MouseButton1Click:Connect(function() Alias.dropTarget = clone; pcall(Alias.fakeDrop, fake, area == "list" and clone or nil) end)
+		if not clone:IsA("GuiButton") then
+			-- An extra button directly under a layout would displace the name.
+			if clone:FindFirstChildWhichIsA("UIGridStyleLayout") then
+				clone.InputBegan:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						for _, button in ipairs(buttons) do
+							if button:IsA("GuiButton") and button.Visible then
+								local pos, size = button.AbsolutePosition, button.AbsoluteSize
+								local p = input.Position
+								if p.X >= pos.X and p.X < pos.X + size.X and p.Y >= pos.Y and p.Y < pos.Y + size.Y then return end
+							end
+						end
+						open()
+					end
+				end)
+			else
+				local hit = Instance.new("TextButton")
+				hit.Name = "LocalFakeClick"
+				hit.BackgroundTransparency = 1
+				hit.BorderSizePixel = 0
+				hit.Text = ""
+				hit.AutoButtonColor = false
+				hit.Size = UDim2.fromScale(1, 1)
+				hit.ZIndex = 0
+				hit.Parent = clone
+				hit.Activated:Connect(open)
+			end
+		end
 		Alias.cloneRest[clone] = Alias.snap(clone)
-		clone.MouseEnter:Connect(function() pcall(Alias.hover, clone, area, true) end)
-		clone.MouseLeave:Connect(function() pcall(Alias.hover, clone, area, false) end)
+		clone.MouseEnter:Connect(function() pcall(Alias.hover, clone, view, true) end)
+		clone.MouseLeave:Connect(function() pcall(Alias.hover, clone, view, false) end)
 		Alias.fakeFriendIcons(fake)
 	end
 
@@ -27607,75 +27526,284 @@ do
 		if not label then return end
 		local session = { badge = kind }
 		if not Alias.badgeGlyphs[kind] then session.badgeImage = Alias.badgeImage(kind) end
-		fake.badge = session
 		pcall(Alias.badgeFor, session, label)
 	end
 
-	function Alias.fakeRow(fake)
-		if not Config.PlayerAliasEnabled then return end
-		local now = clock()
-		for _, spec in ipairs({ { "list", "row", "LocalFakePlayer" }, { "menu", "menuRow", "LocalFakeLabel" } }) do
-			local area, slot = spec[1], spec[2]
-			local clone, source = fake[slot], fake[slot .. "Source"]
-			local okOpen, open = pcall(function() return GuiService.MenuIsOpen end)
-			local menuOpen = okOpen and open
-			if area == "menu" and clone and clone.Parent and menuOpen and not Alias.onScreen(clone.Parent) then
-				pcall(function() clone:Destroy() end)
-				clone, fake[slot] = nil, nil
-			end
-			if area == "menu" and clone and clone.Parent then
-				if source and source.Parent == clone.Parent then pcall(Alias.fakeSlot, source, clone, fake) end
-			elseif clone and clone.Parent and source and source.Parent == clone.Parent then
-				pcall(Alias.fakeSlot, source, clone, fake)
-			elseif now >= (fake[slot .. "Next"] or 0) then
-				fake[slot .. "Next"] = now + 1
-				local okFind, row, player = pcall(Alias.fakeFind, area)
-				if okFind and row and row.Parent then
-					if clone then pcall(function() clone:Destroy() end) end
-					clone = WorldState.avatarKeep(row)
-					if clone then
-						local src, dst = row:GetDescendants(), clone:GetDescendants()
-						if #src == #dst then
-							for i, d in ipairs(dst) do
-								if d:IsA("GuiButton") then
-									local size = src[i].AbsoluteSize
-									if size.X > 0 and size.X <= 64 and size.Y <= 64 then d:SetAttribute("LogicSmall", true) end
-								end
-							end
-						end
-						pcall(Alias.fakeTexts, clone, fake, player, area)
-						clone.Name = spec[3]
-						clone.Parent = row.Parent
-						if area == "menu" then pcall(Alias.normalize, clone, row) end
-						pcall(Alias.fakeClick, clone, fake, area)
-						if area == "list" then task.spawn(pcall, Alias.fakeIcon, clone, fake) end
-						fake[slot], fake[slot .. "Source"] = clone, row
-						pcall(Alias.fakeSlot, row, clone, fake)
-					end
+	-- Layout belongs to Roblox. Append local rows and never re-sort or reposition real players.
+	function UI.reserve(view, parent, field, need)
+		local size = parent[field]
+		if size ~= view.written then view.original = size end
+		local base = view.original
+		if not base or base.Y.Scale ~= 0 then return end
+		local nextSize = UDim2.new(base.X.Scale, base.X.Offset, 0, math.max(base.Y.Offset, math.ceil(need)))
+		if size ~= nextSize then parent[field] = nextSize end
+		view.field, view.written = field, nextSize
+	end
+
+	function UI.place(view, parent)
+		local row, layout = view.row, view.layout
+		local order, bottom, positions = row.LayoutOrder, row.Position.Y.Offset, {}
+		for _, other in ipairs(parent:GetChildren()) do
+			if other:IsA("GuiObject") and other.Visible and not UI.mounts[other] then
+				order = math.max(order, other.LayoutOrder)
+				if not layout and other.ClassName == row.ClassName then
+					table.insert(positions, other.Position.Y.Offset)
+					bottom = math.max(bottom, other.Position.Y.Offset)
 				end
 			end
 		end
+		local step = row.Size.Y.Offset > 0 and row.Size.Y.Offset or row.AbsoluteSize.Y
+		if not layout then
+			table.sort(positions)
+			local gap = positions[#positions] and positions[#positions-1] and bottom - positions[#positions-1]
+			step = gap and gap >= step and gap or step + 4
+		end
+		local count = 0
+		for _, fake in ipairs(Alias.fakes) do
+			local clone = view.copies[fake]
+			if clone and clone.Parent == parent then
+				count = count + 1
+				if layout then
+					local rank = math.min(2147483647, order + count)
+					if clone.LayoutOrder ~= rank then clone.LayoutOrder = rank end
+				else
+					local pos = row.Position
+					local target = UDim2.new(pos.X.Scale, pos.X.Offset, pos.Y.Scale, bottom + step * count)
+					if clone.Position ~= target then clone.Position = target end
+				end
+			end
+		end
+		if count == 0 then return end
+		local height = layout and layout.AbsoluteContentSize.Y or bottom + step * (count + 1)
+		if parent:IsA("ScrollingFrame") then
+			if parent.AutomaticCanvasSize == Enum.AutomaticSize.None or parent.AutomaticCanvasSize == Enum.AutomaticSize.X then
+				UI.reserve(view, parent, "CanvasSize", height)
+			end
+		elseif parent:IsA("GuiObject") and parent.AutomaticSize == Enum.AutomaticSize.None then
+			UI.reserve(view, parent, "Size", height)
+		end
+	end
+
+	function UI.unmount(view, fake)
+		local clone = view.copies[fake]
+		if not clone then return end
+		local st = Alias.dropState
+		if st and (st.target == clone or st.anchor == clone) then Alias.fakeDropClose(true) end
+		if Alias.dropTarget == clone then Alias.dropTarget = nil end
+		for i = #(fake.friendButtons or {}), 1, -1 do
+			local button = fake.friendButtons[i]
+			if not button.Parent or button:IsDescendantOf(clone) then table.remove(fake.friendButtons, i) end
+		end
+		view.copies[fake], Alias.cloneRest[clone] = nil, nil
+		pcall(function() clone:Destroy() end)
+		UI.mounts[clone] = nil
+	end
+
+	function UI.release(parent, view)
+		UI.views[parent] = nil
+		if view.enter then view.enter:Disconnect() end
+		if view.leave then view.leave:Disconnect() end
+		Alias.rowRest[view.row] = nil
+		for fake in pairs(view.copies) do UI.unmount(view, fake) end
+		if view.template then view.template:Destroy() end
+		if view.field and parent.Parent and parent[view.field] == view.written then parent[view.field] = view.original end
+	end
+
+	function UI.mount(view, fake, me)
+		local row, area = view.row, view.area
+		local current = view.copies[fake]
+		if current and current.Parent == row.Parent then return end
+		UI.unmount(view, fake)
+		local clone = view.template:Clone()
+		if not clone then return end
+		view.copies[fake], UI.mounts[clone] = clone, true
+		local ok, filled = pcall(function()
+			if not Alias.fakeTexts(clone, fake, area, me) then return false end
+			clone.Name = area == "list" and "LocalFakePlayer" or "LocalFakeLabel"
+			Alias.fakeClick(clone, fake, view)
+			clone.Parent = row.Parent
+			if area == "list" then task.spawn(pcall, Alias.fakeIcon, clone, fake) end
+			return true
+		end)
+		if not ok or not filled then
+			UI.unmount(view, fake)
+			if not ok then error(filled) end
+		end
+	end
+
+	function UI.record(kind, source)
+		local ok, path = pcall(function() return source:GetFullName() end)
+		if ok and not UI.paths[kind .. "  " .. path] and UI.pathCount < 32 then
+			UI.paths[kind .. "  " .. path] = true
+			UI.pathCount = UI.pathCount + 1
+		end
+	end
+
+	function UI.render(parent, pick, me)
+		local view = UI.views[parent]
+		if not view then
+			local template = WorldState.avatarKeep(pick.row)
+			if not template then return end
+			template.Archivable = true
+			view = pick
+			view.template, view.copies = template, {}
+			UI.views[parent] = view
+			Alias.learnRow(pick.row, view)
+			local grid = view.layout and view.layout:IsA("UIGridLayout")
+			UI.record(pick.area == "list" and "Tab" or (grid and "People (grid)" or "People (list)"), pick.row)
+		end
+		for _, fake in ipairs(Alias.fakes) do
+			local ok, err = pcall(UI.mount, view, fake, me)
+			if not ok then UI.problem(err) end
+		end
+		UI.place(view, parent)
+	end
+
+	function UI.problem(err)
+		local message = tostring(err)
+		if UI.warning ~= message then
+			UI.warning = message
+			warn("[Logic / Fake Players] " .. message)
+		end
+	end
+
+	function UI.observe(item)
+		if not (item:IsA("TextLabel") or item:IsA("TextButton") or item.Name == "PlayerDropDown") then return end
+		if UI.ours(item) then return end
+		if item.Name == "PlayerDropDown" and item:IsA("GuiObject") and item:FindFirstAncestor("PlayerList") then
+			UI.drop[item] = true
+		elseif UI.scope(item) then
+			UI.inputs[item] = true
+		else
+			return
+		end
+		UI.queue()
+	end
+
+	function UI.queue()
+		if UI.pending or UI.indexing or not UI.active then return end
+		local token = {}
+		UI.pending = token
+		task.delay(0.08, function()
+			if UI.pending ~= token then return end
+			UI.pending = nil
+			UI.sync()
+		end)
+	end
+
+	function UI.start()
+		UI.active, UI.indexing, UI.pathCount = true, true, 0
+		UI.signals[1] = Gui.DescendantAdded:Connect(function(item)
+			if UI.active then pcall(UI.observe, item) end
+		end)
+		UI.signals[2] = Gui.DescendantRemoving:Connect(function(item)
+			if UI.inputs[item] or UI.drop[item] then
+				UI.inputs[item], UI.drop[item] = nil, nil
+				UI.queue()
+			end
+		end)
+		local ok, items = pcall(Gui.GetDescendants, Gui)
+		if ok then
+			for _, item in ipairs(items) do pcall(UI.observe, item) end
+		else
+			UI.problem(items)
+		end
+		UI.indexing = false
+	end
+
+	function UI.scan()
+		if not UI.active then UI.start() end
+		local me, found, memo = UI.me(), {}, {}
+		for item in pairs(UI.inputs) do
+			if not item.Parent or not item:IsDescendantOf(Gui) then
+				UI.inputs[item] = nil
+			else
+				local ok, pick = pcall(UI.candidate, item, me, memo)
+				if not ok then UI.problem(pick)
+				elseif pick then
+					local parent = pick.row.Parent
+					if not found[parent] or pick.score > found[parent].score then found[parent] = pick end
+				end
+			end
+		end
+		-- The name stack inside a card can have its own list layout.
+		for parent in pairs(found) do
+			local node = parent
+			while node and node ~= Gui do
+				local outer = found[node.Parent]
+				if outer and outer.row == node then found[parent] = nil break end
+				node = node.Parent
+			end
+		end
+		for parent, view in pairs(UI.views) do
+			local pick = found[parent]
+			if not pick or pick.row ~= view.row or pick.sig ~= view.sig or pick.layout ~= view.layout then
+				UI.release(parent, view)
+			end
+		end
+		for parent, pick in pairs(found) do
+			local ok, err = pcall(UI.render, parent, pick, me)
+			if not ok then UI.problem(err) end
+		end
+		if Alias.dropParent and not Alias.dropParent:IsDescendantOf(Gui) then UI.clearDrop() end
+		for drop in pairs(UI.drop) do
+			local ok, err = pcall(Alias.dropGrab, drop, me)
+			if not ok then UI.problem(err) end
+		end
+	end
+
+	function UI.stop()
+		UI.active, UI.pending, UI.indexing = false, nil, false
+		for _, signal in ipairs(UI.signals) do signal:Disconnect() end
+		if Alias.dropInput then Alias.dropInput:Disconnect(); Alias.dropInput = nil end
+		if Alias.dropState then Alias.fakeDropClose(true) end
+		for parent, view in pairs(UI.views) do UI.release(parent, view) end
+		UI.clearDrop()
+		UI.signals, UI.inputs, UI.drop, UI.mounts, UI.paths = {}, {}, {}, {}, {}
+		Alias.dropTarget, UI.warning, UI.tag = nil, nil, nil
+	end
+
+	function UI.sync()
+		if not Config.PlayerAliasEnabled or WorldState.avatar.closed or #Alias.fakes == 0 then
+			if UI.active then UI.stop() end
+			return
+		end
+		local ok, err = pcall(UI.scan)
+		if not ok then UI.problem(err) end
 	end
 
 	function Alias.fakeHome()
 		return workspace.CurrentCamera or workspace
 	end
 
+	-- Custom overhead labels are character children, not CoreGui list rows.
+	function UI.tagSource(char)
+		if not char then return end
+		local cached = UI.tag
+		if cached and cached.char == char and clock() < cached.untilTime
+			and (not cached.gui or cached.gui:IsDescendantOf(char)) then return cached.gui, cached.me end
+		local me = UI.me()
+		UI.tag = { char = char, me = me, untilTime = clock() + 1 }
+		for _, gui in ipairs(char:GetDescendants()) do
+			if gui:IsA("BillboardGui") and gui.Enabled and gui.Parent then
+				for _, d in ipairs(gui:GetDescendants()) do
+					if d:IsA("TextLabel") or d:IsA("TextButton") then
+						local t = UI.text(d)
+						if me.displays[t] or me.names[t] or UI.handle(t, me) == "exact" then
+							UI.tag.gui = gui
+							return gui, me
+						end
+					end
+				end
+			end
+		end
+	end
+
 	function Alias.fakeTag(fake)
 		local hum, model = fake.hum, fake.model
 		if not (hum and model) then return end
-		local refHum, refPlayer
-		for _, p in ipairs(Players:GetPlayers()) do
-			local h = p ~= LocalPlayer and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
-			if h then
-				refHum, refPlayer = h, p
-				break
-			end
-		end
-		if not refHum then
-			refHum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-			refPlayer = LocalPlayer
-		end
+		local char = LocalPlayer.Character
+		local refHum = char and char:FindFirstChildOfClass("Humanoid")
 		local shown = Alias.fakeShown(fake)
 		pcall(function()
 			if hum.DisplayName ~= shown then hum.DisplayName = shown end
@@ -27685,33 +27813,21 @@ do
 			hum.HealthDisplayType = refHum and refHum.HealthDisplayType or Enum.HumanoidHealthDisplayType.DisplayWhenDamaged
 			hum.HealthDisplayDistance = refHum and refHum.HealthDisplayDistance or 100
 		end)
-		if fake.tag and fake.tag.Parent and fake.tagFor == shown then return end
-		if fake.tag then pcall(function() fake.tag:Destroy() end) end
-		fake.tag, fake.tagFor = nil, shown
-		local char = refPlayer and refPlayer.Character
-		if not char then return end
-		for _, gui in ipairs(char:GetDescendants()) do
-			if gui:IsA("BillboardGui") then
-				local named = false
-				for _, d in ipairs(gui:GetDescendants()) do
-					if (d:IsA("TextLabel") or d:IsA("TextButton")) and (d.Text:find(refPlayer.DisplayName, 1, true) or d.Text:find(refPlayer.Name, 1, true)) then
-						named = true
-						break
-					end
-				end
-				local holder = named and gui.Parent and model:FindFirstChild(gui.Parent.Name)
-				if holder then
-					local copy = WorldState.avatarKeep(gui)
-					if copy then
-						pcall(Alias.fakeTexts, copy, fake, refPlayer, "tag")
-						pcall(function() copy.Adornee = nil end)
-						copy.Parent = holder
-						fake.tag = copy
-					end
-					return
-				end
-			end
-		end
+		local gui, me = UI.tagSource(char)
+		if fake.tag and fake.tag.Parent and fake.tagFor == shown and fake.tagModel == model and gui == fake.tagSource then return end
+		if fake.tag then fake.tag:Destroy() end
+		fake.tag, fake.tagFor, fake.tagSource, fake.tagModel = nil, nil, nil, nil
+		if not gui then return end
+		local target = gui.Adornee or gui.Parent
+		local holder = target and model:FindFirstChild(target.Name) or model:FindFirstChild("Head")
+		if not holder then return end
+		local copy = WorldState.avatarKeep(gui)
+		if not copy then return end
+		local ok, filled = pcall(Alias.fakeTexts, copy, fake, "tag", me)
+		if not ok or not filled then copy:Destroy(); return end
+		copy.Adornee = nil
+		copy.Parent = holder
+		fake.tag, fake.tagFor, fake.tagSource, fake.tagModel = copy, shown, gui, model
 	end
 
 	function Alias.fakeRefresh(fake)
@@ -27721,11 +27837,8 @@ do
 			fake.model.Name = fake.name
 		end)
 		pcall(Alias.fakeTag, fake)
-		for _, slot in ipairs({ "row", "menuRow" }) do
-			if fake[slot] then pcall(function() fake[slot]:Destroy() end) end
-			fake[slot], fake[slot .. "Next"] = nil, nil
-		end
-		pcall(Alias.fakeRow, fake)
+		for _, view in pairs(UI.views) do UI.unmount(view, fake) end
+		UI.sync()
 		Alias.fakeRender()
 	end
 
@@ -27738,25 +27851,19 @@ do
 		if fake.model then pcall(function() fake.model:Destroy() end) end
 		if fake.tag then pcall(function() fake.tag:Destroy() end) end
 		fake.tag = nil
-		if fake.row then pcall(function() fake.row:Destroy() end) end
-		if fake.menuRow then pcall(function() fake.menuRow:Destroy() end) end
+		for _, view in pairs(UI.views) do UI.unmount(view, fake) end
+		if #Alias.fakes == 0 then UI.stop() else UI.queue() end
 		Alias.fakeRender()
 	end
 
 	function Alias.fakeShow(on)
 		if not on then
-			if Alias.dropState then Alias.fakeDropClose(true) end
+			if UI.active then UI.stop() end
 			if Alias.placing then Alias.placing.finish(false) end
 		end
 		for _, fake in ipairs(Alias.fakes) do
 			if fake.model then pcall(function() fake.model.Parent = on and Alias.fakeHome() or nil end) end
 			pcall(Alias.fakeTag, fake)
-			if not on then
-				for _, slot in ipairs({ "row", "menuRow" }) do
-					if fake[slot] then pcall(function() fake[slot]:Destroy() end) end
-					fake[slot], fake[slot .. "Next"] = nil, nil
-				end
-			end
 		end
 		if on and #Alias.fakes > 0 then Alias.fakeLoop() end
 	end
@@ -27766,13 +27873,10 @@ do
 		Alias.fakeLooping = true
 		task.spawn(function()
 			while #Alias.fakes > 0 and not WorldState.avatar.closed and Config.PlayerAliasEnabled do
-				pcall(Alias.dropWatch)
-				pcall(Alias.learnRows)
+				UI.sync()
 				for _, fake in ipairs(table.clone(Alias.fakes)) do
 					if fake.model and fake.model.Parent ~= Alias.fakeHome() then fake.model.Parent = Alias.fakeHome() end
 					pcall(Alias.fakeTag, fake)
-					pcall(Alias.fakeRow, fake)
-					if fake.menuRowSource and fake.menuRowSource.Parent then pcall(Alias.learnRow, fake.menuRowSource, "menu") end
 				end
 				task.wait(0.5)
 			end
@@ -27928,12 +28032,10 @@ do
 			Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
 			return
 		end
-		pcall(Alias.dropWatch)
 		local fake = { name = exact, display = display or exact, userId = id, thumbId = id, icons = {} }
 		Alias.fakeModel(fake, look)
 		table.insert(Alias.fakes, fake)
 		Alias.fakePlace(fake)
-		pcall(Alias.fakeRow, fake)
 		Alias.fakeLoop()
 		Alias.fakeRender()
 		if Config.PlayerAliasEnabled then
@@ -28202,6 +28304,17 @@ do
 			end },
 		}
 		if #Alias.fakes > 0 then
+			table.insert(specs, { "Copy Template Paths", function()
+				Theme.closeContextMenu()
+				local paths = {}
+				for path in pairs(UI.paths) do table.insert(paths, path) end
+				if #paths == 0 then
+					Theme.notify("Fake Players", "Enable Larp Tool and open Tab or People to load your own card first.")
+					return
+				end
+				table.sort(paths)
+				Alias.copyText(table.concat(paths, "\n"), "Local template paths", "Fake Players")
+			end })
 			table.insert(specs, { "Bring All to Me", function()
 				Theme.closeContextMenu()
 				for _, fake in ipairs(Alias.fakes) do Alias.fakePlace(fake) end
@@ -32542,7 +32655,7 @@ do
 	Theme.explain(p, "Changes how other players look to you only. Click a player in Server Players to replace their name, username or character. Players you replaced are marked Replaced in that list, or Paused while Larp Tool is off.")
 
 	createSection(p, "Fake Players")
-	Theme.explain(p, "Adds a player that only you see: their avatar stands in front of you with their name above the head, and they show up in the player list (Tab) and in the In this server list of the Roblox menu (Esc). Fake players are part of Larp Tool and are hidden while it is off. Click a fake player for options: preview its avatar, rename, change character, move it, and make it say something in the chat.")
+	Theme.explain(p, "Adds a local character. Open the player list (Tab) or People (Esc) to show a copy of your own row or card with their details. If your row is unavailable, Logic waits for it. Click your own name in Tab once to load your menu style. Right-click a character here to edit it. Turning off Larp Tool hides the copies.")
 	alias.fakePanel(p)
 	createButton(p, "Add Fake Player", Theme.Elem, function() alias.fakeAddPrompt() end)
 
