@@ -174,7 +174,6 @@ local Config = {
 	Sticky = false,
 	LimitNoTrack = false,
 	LimitHold = 80,
-	LimitRadius = 60,
 	AdjustFlick = false,
 	AdjustFlickRadius = 150,
 	AdjustFlickSpeed = 54,
@@ -388,7 +387,6 @@ local Config = {
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
 	A3DLimitHold = 80,
-	A3DLimitRadius = 60,
 	A3DAdjustFlick = false,
 	A3DAdjustFlickRadius = 150,
 	A3DAdjustFlickSpeed = 54,
@@ -9947,7 +9945,7 @@ function H2D.unifiedSync()
 	C.FlickSmoothnessEnabled, C.FlickSmoothnessX, C.FlickSmoothnessY, C.FlickSmoothnessXY = C.A3DFlickSmoothnessEnabled, C.A3DFlickSmoothnessX, C.A3DFlickSmoothnessY, C.A3DFlickSmoothnessXY
 	C.FlickStrength, C.FlickJitter = C.A3DFlickStrength, C.A3DFlickJitter
 	C.AdjustFlick, C.AdjustFlickRadius, C.AdjustFlickSpeed = C.A3DAdjustFlick, C.A3DAdjustFlickRadius, C.A3DAdjustFlickSpeed
-	C.LimitNoTrack, C.LimitHold, C.LimitRadius, C.LimitShow = C.A3DLimitNoTrack, C.A3DLimitHold, C.A3DLimitNoTrack and C.A3DLimitRadius or 100, false
+	C.LimitNoTrack, C.LimitHold, C.LimitShow = C.A3DLimitNoTrack, C.A3DLimitHold, false
 	C.Sticky = C.A3DSticky
 	C.ShowFOV, C.FOVRadius, C.OnlyInFOV = false, C.A3DFOVRadius, C.A3DOnlyInFOV
 	C.Priority = C.A3DPriority
@@ -11475,17 +11473,6 @@ function H2D.lim.release(st, rem)
 	return "pause"
 end
 
--- Keep the inner circle free. Only the excess beyond its edge is corrected.
-function H2D.lim.hold(x, y, cx, cy, diameter, percent)
-	if percent <= 0 then return "track" end
-	local r = math.max(0.5, diameter * math.clamp(percent, 0, 200) / 200)
-	local ox, oy = x - cx, y - cy
-	local d = sqrt(ox * ox + oy * oy)
-	if d <= r then return "free" end
-	local k = r / d
-	return "hold", cx + ox * k, cy + oy * k, x, y
-end
-
 function H2D.lim.adjusting(st, deep, beyond, busy)
 	if busy then return false end
 	if deep then
@@ -11538,17 +11525,26 @@ function H2D.lim.mouseStep(st, dx, dy, dt, value)
 	if ix ~= 0 or iy ~= 0 then moveCursor(ix, iy, "Aim limit") end
 end
 
-function H2D.lim.inside2D(target, x, y)
-	if not Camera or not H2D.lim.inView(Camera, x, y) then return false end
-	local w, h = target.width, target.height
-	if w <= 0 or h <= 0 then return false end
-	local obj = target.obj
-	local corner = obj:FindFirstChildOfClass("UICorner")
-	if not corner then return Flick.inside2D(target, x, y) end
-	local size, radius = math.min(w, h), corner.CornerRadius
-	local r = math.clamp(radius.Scale * size + radius.Offset, 0, size * 0.5)
-	return H2D.areaHit(target.left + r, target.top + r, w - 2 * r, h - 2 * r,
-		obj.AbsoluteRotation, x, y, true, r, r)
+-- Project onto the rotated GUI boundary, including UICorner arcs.
+function H2D.lim.edge2D(target, x, y)
+	local hw, hh = target.width * 0.5, target.height * 0.5
+	if hw <= 0 or hh <= 0 then return "pause" end
+	local mx, my = target.left + hw, target.top + hh
+	local a = math.rad(target.obj.AbsoluteRotation)
+	local c, sn = math.cos(a), math.sin(a)
+	local u, v = (x - mx) * c + (y - my) * sn, (y - my) * c - (x - mx) * sn
+	local corner = target.obj:FindFirstChildOfClass("UICorner")
+	local r = 0
+	if corner then
+		local size, radius = math.min(hw, hh), corner.CornerRadius
+		r = math.clamp(radius.Scale * size * 2 + radius.Offset, 0, size)
+	end
+	local bx, by = math.clamp(u, r - hw, hw - r), math.clamp(v, r - hh, hh - r)
+	local dx, dy = u - bx, v - by
+	local d = sqrt(dx * dx + dy * dy)
+	if d <= r + 0.00001 then return "free" end
+	u, v = bx + dx * r / d, by + dy * r / d
+	return "hold", mx + u * c - v * sn, my + u * sn + v * c
 end
 
 function H2D.lim.step2D(target, cx, cy, busy)
@@ -11562,15 +11558,11 @@ function H2D.lim.step2D(target, cx, cy, busy)
 		if not camera then return lim.release(st, Rem[""]) end
 		local x, y = lim.pointer(camera)
 		if not lim.inView(camera, x, y) then return lim.release(st, Rem[""]) end
-		if Config.LimitRadius <= 0 then
-			if not lim.inside2D(target, x, y) then return lim.release(st, Rem[""]) end
-			return "track"
+		local mode, tx, ty = lim.edge2D(target, x, y)
+		if mode == "pause" or (tx and not lim.inView(camera, tx, ty)) then
+			return lim.release(st, Rem[""])
 		end
-		local vs = camera.ViewportSize
-		local w = math.min(vs.X, target.left + target.width) - math.max(0, target.left)
-		local h = math.min(vs.Y, target.top + target.height) - math.max(0, target.top)
-		if w <= 0 or h <= 0 then return lim.release(st, Rem[""]) end
-		return lim.hold(x, y, target.x, target.y, math.min(w, h), Config.LimitRadius)
+		return mode, tx, ty, x, y
 	end
 	if not camera then return "track" end
 	local vs = camera.ViewportSize
@@ -11580,7 +11572,7 @@ function H2D.lim.step2D(target, cx, cy, busy)
 	local bottom = math.min(vs.Y, (target.top or target.y) + (target.height or 0))
 	local vw, vh = math.max(1, right - left), math.max(1, bottom - top)
 	local innerR = math.min(vw, vh) * 0.5
-	local r = math.max(0.5, innerR * math.clamp(Config.LimitRadius, 1, 200) / 100)
+	local r = math.max(0.5, innerR)
 	local centerX = math.clamp(target.x, left, left + vw)
 	local centerY = math.clamp(target.y, top, top + vh)
 	local ox, oy = cx - centerX, cy - centerY
@@ -11874,6 +11866,54 @@ function H2D.lim.showGhost(camera, list, inside)
 	lim.drawn.ghost3D = FrameId
 end
 
+-- Projected centers only seed the search. Each endpoint must actually
+-- intersect the current model, so gaps between limbs remain outside.
+function H2D.lim.edge3D(camera, list, x, y)
+	local lim, vs = H2D.lim, camera.ViewportSize
+	local candidates = lim.edgeCandidates
+	if not candidates then candidates = {} lim.edgeCandidates = candidates end
+	local count = 0
+	for _, p in ipairs(list) do
+		if p.Parent and get3DTransparency(p) < 1 then
+			local point = camera:WorldToViewportPoint(p.Position)
+			if point.Z > 0 then
+				local px = math.clamp(point.X, 0, vs.X - 1)
+				local py = math.clamp(point.Y, 0, vs.Y - 1)
+				local d = (px - x)^2 + (py - y)^2
+				local i = count + 1
+				while i > 1 and candidates[i - 1].d > d do i = i - 1 end
+				if i <= 6 then
+					count = math.min(6, count + 1)
+					local entry = candidates[count] or {}
+					for j = count, i + 1, -1 do candidates[j] = candidates[j - 1] end
+					entry.d, entry.x, entry.y = d, px, py
+					candidates[i] = entry
+				end
+			end
+		end
+	end
+	local best, tx, ty, hits = math.huge, nil, nil, 0
+	for i = 1, count do
+		local entry = candidates[i]
+		if lim.hitAt(camera, entry.x, entry.y, true) then
+			local dx, dy = entry.x - x, entry.y - y
+			local lo, hi = 0, 1
+			for _ = 1, 14 do
+				if (hi - lo)^2 * entry.d <= 0.0625 then break end
+				local t = (lo + hi) * 0.5
+				if lim.hitAt(camera, x + dx * t, y + dy * t, true) then hi = t else lo = t end
+			end
+			local distance = hi * hi * entry.d
+			if distance < best then
+				best, tx, ty = distance, x + dx * hi, y + dy * hi
+			end
+			hits = hits + 1
+			if hits >= 2 or best <= 0.0625 then break end
+		end
+	end
+	return tx, ty
+end
+
 function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
 	local noTrack, adjustOn = Config.A3DLimitNoTrack, Config.A3DAdjustFlick
 	if not (noTrack or adjustOn) then return "track" end
@@ -11890,24 +11930,15 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
 		if Config.A3DSilhouetteShow then lim.showGhost(camera, list, contact) end
 		if contact then
 			st.armed = true
-		elseif Config.A3DStartOnTarget and not st.armed then
+			return "free", nil, nil, x, y, true
+		end
+		if Config.A3DStartOnTarget and not st.armed then
 			if gate and clock() - gate <= 0.35 then A3DGroup.rejectStart() end
 			return lim.release(st, Rem.A3D)
 		end
-		if Config.A3DLimitRadius <= 0 then
-			if not contact then return lim.release(st, Rem.A3D) end
-			return "track", nil, nil, x, y, true
-		end
-		local visual = A3DGroup.visualPart(part)
-		if not visual.Parent or get3DTransparency(visual) >= 1 then return lim.release(st, Rem.A3D) end
-		local distance, left, top, right, bottom = lim.outline(camera, { visual }, x, y)
-		if not distance then return "free" end
-		local vs = camera.ViewportSize
-		local w = math.min(vs.X, right) - math.max(0, left)
-		local h = math.min(vs.Y, bottom) - math.max(0, top)
-		if w <= 0 or h <= 0 then return "free" end
-		local mode, tx, ty = lim.hold(x, y, aimX, aimY, math.min(w, h), Config.A3DLimitRadius)
-		return mode, tx, ty, x, y, contact
+		local tx, ty = lim.edge3D(camera, list, x, y)
+		if not tx then return lim.release(st, Rem.A3D) end
+		return "hold", tx, ty, x, y, false
 	end
 	if inside == nil then inside = lim.hitAt(camera, ax, ay) end
 	local beyond = false
@@ -15308,9 +15339,8 @@ Theme.help = {
 	A3DSelectAt = "Place the selection marker at the original click or the center. In General, Aim At controls object tracking and Body Parts controls character tracking.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
-	A3DLimitNoTrack = "Move freely inside the limit circle. Outside it, return to the nearest edge even after leaving the silhouette. A zero radius restores silhouette-only tracking.",
-	A3DLimitRadius = "100% uses half the shorter side of the target. Above 100% the circle may extend past it. At 0% tracking stops outside the silhouette.",
-	A3DLimitHold = "0% uses normal smoothing to return to the edge. 100% corrects the full excess each frame. Requires a nonzero Limit Radius.",
+	A3DLimitNoTrack = "Move freely inside the target silhouette. Limit Hold returns the cursor to its edge when you move outside.",
+	A3DLimitHold = "Return to the silhouette edge using normal smoothing at 0% or the full correction in one step at 100%.",
 	A3DStartOnTarget = "Require initial contact before Limit Hold can pull back. Starting outside in Toggle or Flick mode cancels activation.",
 	A3DSilhouetteShow = "Show the area that counts as on target. Blue means assistance is active and gray means paused.",
 	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
@@ -32224,10 +32254,6 @@ do
 		desc = Theme.help.A3DLimitNoTrack,
 	})
 	Theme.conditional(p, function() return Config.A3DLimitNoTrack end, function()
-		createSlider(p, "Limit Radius (%)", "A3DLimitRadius", 0, 200, 1, {
-			lock = a3dLocked,
-			desc = Theme.help.A3DLimitRadius,
-		})
 		createSlider(p, "Limit Hold (%)", "A3DLimitHold", 0, 100, 1, {
 			lock = a3dLocked,
 			desc = Theme.help.A3DLimitHold,
@@ -34005,6 +34031,7 @@ do
 				if profile.values[key] == nil and legacy[old] ~= nil then profile.values[key] = legacy[old] end
 			end
 		end
+		profile.values.A3DLimitRadius, profile.values.LimitRadius = nil, nil -- Retired silhouette radius.
 		profile.values.A3DTargetMarkerPoint = nil -- Retired marker setting in older profiles.
 		for k, encoded in pairs(profile.values) do
 			local v = decode(encoded)
@@ -34017,9 +34044,6 @@ do
 		end
 		if pending.A3DSelectAt == nil and pending.A3DAimPoint ~= nil and (tonumber(profile.version) or 0) < 6 then
 			pending.A3DSelectAt = Defaults.A3DSelectAt
-		end
-		if pending.A3DLimitNoTrack ~= nil and pending.A3DLimitRadius == nil then
-			pending.A3DLimitRadius = Defaults.A3DLimitRadius
 		end
 		if pending.A3DPriority ~= nil and pending.A3DTargetAge == nil then
 			pending.A3DTargetAge = Defaults.A3DTargetAge
