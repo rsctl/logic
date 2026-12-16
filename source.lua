@@ -7749,6 +7749,28 @@ function A3DGroup.sceneOf(part)
 	return scene
 end
 
+A3DGroup.bodyNames = { "Head", "Torso", "UpperTorso", "LowerTorso", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg" }
+
+function A3DGroup.selectionIsCharacter()
+	local sig = A3DGroup.activeSignature
+	local part = (Target3D and Target3D.part) or A3DGroup.picked or A3DGroup.scn.anchor or (A3DGroup.count and A3DGroup.count > 0 and A3DGroup.list[1])
+	if not (sig and part and part.Parent) then return true end
+	if A3DGroup.charSig == sig and A3DGroup.charPart == part then return A3DGroup.charIs end
+	local ok, unit = pcall(A3DGroup.unitModel, part)
+	local model = (ok and unit) or part:FindFirstAncestorOfClass("Model")
+	local is = false
+	if model then
+		if model:FindFirstChildOfClass("Humanoid") or model:FindFirstChildOfClass("AnimationController") then is = true end
+		if not is then
+			for _, name in ipairs(A3DGroup.bodyNames) do
+				if model:FindFirstChild(name) then is = true break end
+			end
+		end
+	end
+	A3DGroup.charSig, A3DGroup.charPart, A3DGroup.charIs = sig, part, is
+	return is
+end
+
 function A3DGroup.currentScene()
 	local sig = A3DGroup.activeSignature
 	if not sig then
@@ -31540,12 +31562,38 @@ do
 			desc = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 		})
 	end)
-	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" end, function()
+	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" and A3DGroup.selectionIsCharacter() end, function()
 		Theme.multiCycle(p, "Body Parts", "A3DCursorPart", { "Selected Part", "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }, {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
 			marks = true,
-			desc = "Pick one or more parts. They are tried in the order you picked them, falling back to the next one when a part is hidden. Selected Part is exactly where you selected.",
+			desc = "Pick one or more parts. They are tried in the order you picked them, falling back to the next one when a part is hidden. Selected Part is exactly where you selected. Shown while your selection is a character (NPC or player-like).",
 		})
+	end)
+	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" and not A3DGroup.selectionIsCharacter() end, function()
+		createCycle(p, "Aim At", "A3DAimPoint", { "HitPoint", "Random Point", "PartCenter" }, {
+			desc = "Your selection has no body parts, so it is a scene target (an object, prop or part of the map). HitPoint: aims at the exact spot you selected, on every similar target. Random Point: every new target gets its own random spot inside the part. PartCenter: aims at the middle of the part.",
+		})
+		Theme.conditional(p, function() return Config.A3DAimPoint == "Random Point" end, function()
+			createSlider(p, "Precision Area (%)", "A3DRandomPrecision", 0, 100, 1, {
+				desc = "Size of the area where the random spot is picked: the target's silhouette exactly as you see it on screen, shrunk toward the center of the part. Small = random spots stay close to the center for consistent hits; 100% = any visible spot of the target for maximum variety.",
+			})
+			createSlider(p, "Randomness (%)", "A3DRandomSpread", 0, 100, 1, {
+				desc = "How freely the spot can land inside the Precision Area. Low = spots gather near the center with only small variations; 100% = completely random. A new spot is picked every time you start tracking a target.",
+			})
+		end)
+	end)
+	task.spawn(function()
+		local last = A3DGroup.selectionIsCharacter()
+		while p.frame.Parent and Screen.Parent do
+			if p.frame.Visible and WindowShown and Config.A3DTargetSource == "Select With Cursor" then
+				local now = A3DGroup.selectionIsCharacter()
+				if now ~= last then
+					last = now
+					refreshAll()
+				end
+			end
+			task.wait(0.4)
+		end
 	end)
 
 
@@ -31660,11 +31708,11 @@ do
 		desc = "Point at a 3D part or a 2D screen element and press it to select it: the script detects which kind it is, and every similar target is found automatically. Press it again to clear the selection (with Multi-Select on, pressing it on a selected target releases only that kind). With Wall Check on, only 3D targets in the same area as your selection count.",
 	})
 	createCycle(p, "Select At", "A3DAimPoint", { "HitPoint", "PartCenter" }, {
-		desc = "What the Select Key takes from the spot under your cursor. HitPoint: the exact spot you pointed at, repeated on every similar target. PartCenter: the center of the part detected at that spot, the most stable point. The selection marker sits on the same point. You can change it after selecting; the aim follows the new choice right away. Press the Select Key again to clear the selection.",
+		desc = "What the Select Key takes from the spot under your cursor. HitPoint: the exact spot you pointed at, repeated on every similar target. PartCenter: the center of the part detected at that spot, the most stable point. For scene targets (no body parts), General > Aim At also offers Random Point. The selection marker sits on the same point. You can change it after selecting; the aim follows the new choice right away. Press the Select Key again to clear the selection.",
 	})
 	register(function()
 		local changed = false
-		if Config.A3DAimPoint ~= "HitPoint" and Config.A3DAimPoint ~= "PartCenter" then Config.A3DAimPoint = "HitPoint"; changed = true end
+		if Config.A3DAimPoint ~= "HitPoint" and Config.A3DAimPoint ~= "PartCenter" and Config.A3DAimPoint ~= "Random Point" then Config.A3DAimPoint = "HitPoint"; changed = true end
 		if Config.A3DOnlySelected then Config.A3DOnlySelected = false; changed = true end
 		if Config.A3DSelMarkerMode ~= "All Targets" then Config.A3DSelMarkerMode = "All Targets"; changed = true end
 		if changed then refreshAll() end
