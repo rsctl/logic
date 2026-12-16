@@ -173,7 +173,7 @@ local Config = {
 	StaleTime = 0.5,
 	Sticky = false,
 	LimitNoTrack = false,
-	LimitHold = 0,
+	LimitHold = 80,
 	LimitRadius = 60,
 	AdjustFlick = false,
 	AdjustFlickRadius = 150,
@@ -387,7 +387,8 @@ local Config = {
 	A3DPredArm = false,
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
-	A3DLimitHold = 0,
+	A3DLimitHold = 80,
+	A3DLimitRadius = 60,
 	A3DAdjustFlick = false,
 	A3DAdjustFlickRadius = 150,
 	A3DAdjustFlickSpeed = 54,
@@ -1520,6 +1521,7 @@ function Dyn.clear()
 	table.clear(Dyn.index)
 	Dyn.count = 0
 	Dyn.root = nil
+	Dyn.reset()
 end
 
 function Dyn.setRoot(root)
@@ -7812,18 +7814,38 @@ function A3DGroup.sceneOf(part)
 	return scene
 end
 
-A3DGroup.bodyNames = { "Head", "Torso", "UpperTorso", "LowerTorso", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg" }
+A3DGroup.bodyNames = {
+	"Head", "Torso", "UpperTorso", "LowerTorso",
+	"Left Arm", "Right Arm", "Left Leg", "Right Leg",
+	"LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg",
+	"LeftLowerArm", "RightLowerArm", "LeftLowerLeg", "RightLowerLeg",
+	"LeftHand", "RightHand", "LeftFoot", "RightFoot",
+}
+
+-- A controller alone can belong to a prop. Require an actual body part.
+function A3DGroup.bodyModel(part)
+	local model = part and part:FindFirstAncestorOfClass("Model")
+	while model and model ~= workspace do
+		for i, name in ipairs(A3DGroup.bodyNames) do
+			if i == 5 and not model:FindFirstChildOfClass("Humanoid")
+				and not model:FindFirstChildOfClass("AnimationController") then break end
+			local child = model:FindFirstChild(name)
+			if child and child:IsA("BasePart") then return model end
+		end
+		model = model:FindFirstAncestorOfClass("Model")
+	end
+end
 
 function A3DGroup.selectionIsCharacter()
 	if A3DGroup.only2D() then return false end
-	if not A3DGroup.activeSignature then return Config.A3DSelectMode ~= "2D" end
-
-	-- Use the same rig test as tracking. A removed selection must not hide Aim At.
 	local part = Target3D and Target3D.part
-	if not (part and part.Parent) then part = A3DGroup.scn.anchor end
+	if part and part.Parent then return A3DGroup.bodyModel(part) ~= nil end
+	-- Memory can be configured before acquiring a player.
+	if Config.A3DTargetSource == "Memory" then return true end
+	if not A3DGroup.activeSignature then return false end
+	part = A3DGroup.scn.anchor
 	if not (part and part.Parent) then part = A3DGroup.list[1] end
-	if not (part and part.Parent) then return false end
-	return A3DGroup.cursorRig(part) ~= nil
+	return part ~= nil and part.Parent ~= nil and A3DGroup.bodyModel(part) ~= nil
 end
 
 function A3DGroup.currentScene()
@@ -8114,18 +8136,7 @@ end
 -- A family is identified by the clicked part. Its tracking point can be on another part.
 function A3DGroup.cursorRig(part)
 	if Config.A3DTargetSource ~= "Select With Cursor" or not A3DGroup.activeSignature then return nil end
-	local model = part:FindFirstAncestorOfClass("Model")
-	while model and model ~= workspace do
-		if model:FindFirstChildOfClass("Humanoid") then return model end
-		-- Animated props can have an AnimationController without a character rig.
-		for i, name in ipairs(A3DGroup.bodyNames) do
-			-- Check limbs only on animated models. Head and torso work on static dummies too.
-			if i == 5 and not model:FindFirstChildOfClass("AnimationController") then break end
-			local child = model:FindFirstChild(name)
-			if child and child:IsA("BasePart") then return model end
-		end
-		model = model:FindFirstAncestorOfClass("Model")
-	end
+	return A3DGroup.bodyModel(part)
 end
 
 function A3DGroup.cursorOptions()
@@ -8145,10 +8156,11 @@ function A3DGroup.cursorBody(model, name)
 	if A3DGroup.memParts[name] then return A3DGroup.memResolve(model, name) end
 end
 
-local function make3DCandidate(part, now, cx, cy, matchedSelectedGroup, reuse, bodyChoice)
+local function make3DCandidate(part, now, cx, cy, matchedSelectedGroup, reuse, bodyChoice, collectOptions)
 	local rig = matchedSelectedGroup and not bodyChoice and A3DGroup.cursorRig(part)
 	if rig then
 		local names = A3DGroup.cursorOptions()
+		local options = collectOptions and Config.A3DFreeDynamic and #names > 1 and {} or nil
 		local winner, bestDistance
 		for _, name in ipairs(names) do
 			local option = name == "Selected Hitpoint" and part or A3DGroup.cursorBody(rig, name)
@@ -8156,6 +8168,7 @@ local function make3DCandidate(part, now, cx, cy, matchedSelectedGroup, reuse, b
 				local c = make3DCandidate(option, now, cx, cy, true, reuse, name)
 				if c and ((Config.A3DHitboxSelection and c.inHitbox) or
 					(not Config.A3DHitboxSelection and (Config.A3DGlobalMode or not Config.A3DOnlyInFOV or c.inFOV))) then
+					if options then options[#options + 1] = c end
 					if not winner or c.dCursor < bestDistance then
 						winner, bestDistance = c, c.dCursor
 						if not Config.A3DFreeDynamic then break end
@@ -8165,6 +8178,7 @@ local function make3DCandidate(part, now, cx, cy, matchedSelectedGroup, reuse, b
 			end
 		end
 		if winner then
+			winner.bodyOptions = options
 			winner.part = part
 			local rec = T3DRec[part]
 			if rec then winner.firstSeen = rec.firstSeen end
@@ -8233,6 +8247,7 @@ local function make3DCandidate(part, now, cx, cy, matchedSelectedGroup, reuse, b
 	local candidate = reuse or {}
 	candidate.part = part
 	candidate.bodyPart = part
+	candidate.bodyOptions = nil
 	candidate.bodyChoice = bodyChoice or false
 	local source = A3DGroup.mem.owner[part] or T3DRec[part]
 	candidate.firstSeen = source and source.firstSeen or 0
@@ -9932,7 +9947,7 @@ function H2D.unifiedSync()
 	C.FlickSmoothnessEnabled, C.FlickSmoothnessX, C.FlickSmoothnessY, C.FlickSmoothnessXY = C.A3DFlickSmoothnessEnabled, C.A3DFlickSmoothnessX, C.A3DFlickSmoothnessY, C.A3DFlickSmoothnessXY
 	C.FlickStrength, C.FlickJitter = C.A3DFlickStrength, C.A3DFlickJitter
 	C.AdjustFlick, C.AdjustFlickRadius, C.AdjustFlickSpeed = C.A3DAdjustFlick, C.A3DAdjustFlickRadius, C.A3DAdjustFlickSpeed
-	C.LimitNoTrack, C.LimitHold, C.LimitRadius, C.LimitShow = C.A3DLimitNoTrack, C.A3DLimitHold, 100, false
+	C.LimitNoTrack, C.LimitHold, C.LimitRadius, C.LimitShow = C.A3DLimitNoTrack, C.A3DLimitHold, C.A3DLimitNoTrack and C.A3DLimitRadius or 100, false
 	C.Sticky = C.A3DSticky
 	C.ShowFOV, C.FOVRadius, C.OnlyInFOV = false, C.A3DFOVRadius, C.A3DOnlyInFOV
 	C.Priority = C.A3DPriority
@@ -9972,6 +9987,157 @@ function A3DGroup.rejectStart()
 	UIDirty = true
 end
 
+function Dyn.reset()
+	Dyn.motion, Dyn.blend, Dyn.body = nil, nil, nil
+	Dyn.lastSwitch = -math.huge
+end
+
+-- The switch probe follows manual input relative to the current part.
+-- Exclude the previous tracking step so Instant cannot erase accumulated motion.
+function Dyn.probe(part, world, cx, cy, now)
+	local camera = Camera
+	local mode = UserInputService.MouseBehavior
+	local locked = mode ~= Enum.MouseBehavior.Default
+	local view = camera.ViewportSize
+	local m = Dyn.motion
+	if not m or m.part ~= part or m.frame ~= FrameId - 1 or m.mode ~= mode
+		or m.camera ~= camera or m.view ~= view or m.method ~= Config.A3DTrackingMethod then
+		m = { part = part, mode = mode, camera = camera, view = view, method = Config.A3DTrackingMethod, x = 0, y = 0 }
+		Dyn.motion = m
+	else
+		local dx, dy = cx - m.cx, cy - m.cy
+		if m.ray then
+			local p = camera:WorldToViewportPoint(camera.CFrame.Position + m.ray * 100)
+			if p.Z > 0 then dx, dy = cx - p.X, cy - p.Y end
+		end
+		-- Equal and opposite input can leave the observed cursor stationary.
+		-- A zero net delta still includes the previous correction.
+		dx, dy = dx - (m.outputX or 0), dy - (m.outputY or 0)
+		m.outputX, m.outputY = nil, nil
+		local elapsed = math.max(0, now - m.time)
+		local decay = math.exp(-elapsed / 0.18)
+		m.x, m.y = m.x * decay + dx, m.y * decay + dy
+		if math.abs(m.x) > view.X or math.abs(m.y) > view.Y then m.x, m.y = 0, 0 end
+	end
+	m.frame, m.time, m.cx, m.cy = FrameId, now, cx, cy
+	m.ray = locked and camera:ViewportPointToRay(cx, cy).Direction or nil
+	local point = camera:WorldToViewportPoint(world)
+	if point.Z <= 0 or not m.ready then
+		m.ready = true
+		return cx, cy
+	end
+	return point.X + m.x, point.Y + m.y
+end
+
+function Dyn.output(x, y)
+	local m = Dyn.motion
+	if m and m.frame == FrameId then
+		m.outputX, m.outputY = (m.outputX or 0) + x, (m.outputY or 0) + y
+	end
+end
+
+function Dyn.afterCamera(camera)
+	local m = Dyn.motion
+	if m and m.frame == FrameId and m.ray then
+		m.ray = camera:ViewportPointToRay(m.cx, m.cy).Direction
+	end
+end
+
+function Dyn.ease()
+	return math.clamp(Config.A3DDynamicEase or 0, 0, 100) / 100
+end
+
+function Dyn.score(distance, radius)
+	return math.max(0, distance - radius) + distance * 0.05
+end
+
+function Dyn.ready(now, distance, radius)
+	if not distance then return true end
+	local ease = Dyn.ease()
+	local interval = math.max(Config.A3DDynamicInterval, 0.04 + 0.22 * (1 - ease))
+	return now - Dyn.lastSwitch >= interval and distance > radius * (0.95 - 0.4 * ease)
+end
+
+function Dyn.canSwitch(now, currentDistance, currentRadius, score)
+	if not currentDistance then return true end
+	if not Dyn.ready(now, currentDistance, currentRadius) then return false end
+	local ease = Dyn.ease()
+	local margin = (1 - ease) * (currentRadius * 0.6 + 6) + Config.A3DDynamicThreshold
+	return score + margin < Dyn.score(currentDistance, currentRadius)
+end
+
+function Dyn.switch(best, now)
+	Dyn.lastSwitch = now
+	Dyn.blend = { to = best, start = now, dur = 0.05 + 0.2 * (1 - Dyn.ease()), progress = 0 }
+	local m = Dyn.motion
+	if m then m.part, m.x, m.y = best, 0, 0 end
+	if Flick.s3D.id ~= nil then Flick.s3D.id = best end
+	Rem.A3D[1], Rem.A3D[2] = 0, 0
+end
+
+-- Apply a single time-based smoothstep to the remaining distance. Feeding a
+-- lerped point through the tracking profile again made the duration vary.
+function Dyn.alpha(part, now)
+	local b = Dyn.blend
+	if not b then return nil end
+	if b.to ~= part or not Config.A3DFreeDynamic then Dyn.blend = nil return nil end
+	local flick = Flick.s3D
+	flick.id, flick.lastFrame, flick.active, flick.blendStart = part, FrameId, false, nil
+	local t = math.clamp((now - b.start) / b.dur, 0, 1)
+	local u = t * t * (3 - 2 * t)
+	if u >= 1 then Dyn.blend = nil return 1 end
+	local alpha = (u - b.progress) / (1 - b.progress)
+	b.progress = u
+	return math.clamp(alpha, 0, 1)
+end
+
+function Dyn.radius(part, depth)
+	local size = part.Size
+	local focal = Camera.ViewportSize.Y * 0.5 / math.tan(math.rad(Camera.FieldOfView) * 0.5)
+	return math.min(size.X, size.Y, size.Z) * 0.5 * focal / math.max(0.1, depth)
+end
+
+-- Only the selected rig participates. Ranking other targets never changes
+-- the switch state or adds options outside the Body Parts selection.
+function Dyn.bodyStep(body, cx, cy, now)
+	local options, previous = body.bodyOptions, Dyn.body
+	body.bodyOptions = nil
+	local current
+	if options and previous and previous.anchor == body.part then
+		for _, option in ipairs(options) do
+			if option.bodyPart == previous.part and option.bodyChoice == previous.choice then current = option break end
+		end
+	end
+	if not options then
+		if previous or Dyn.motion then Dyn.reset() end
+		return body
+	end
+	if not current then
+		Dyn.reset()
+		current = body
+		Dyn.body = { anchor = body.part, part = body.bodyPart, choice = body.bodyChoice }
+	end
+	local x, y = Dyn.probe(current.bodyPart, current.aimWorld, cx, cy, now)
+	local winner, bestScore, distance, radius = nil, math.huge
+	for _, option in ipairs(options) do
+		local dx, dy = option.x - x, option.y - y
+		local d = sqrt(dx * dx + dy * dy)
+		local r = Dyn.radius(option.bodyPart, Camera:WorldToViewportPoint(option.aimWorld).Z)
+		if option == current then
+			distance, radius = d, r
+		elseif Config.A3DDynamicRadius <= 0 or d <= Config.A3DDynamicRadius then
+			local score = Dyn.score(d, r)
+			if score < bestScore then winner, bestScore = option, score end
+		end
+	end
+	if winner and Dyn.canSwitch(now, distance, radius, bestScore) then
+		Dyn.switch(winner.bodyPart, now)
+		Dyn.body.part, Dyn.body.choice = winner.bodyPart, winner.bodyChoice
+		return winner
+	end
+	return current
+end
+
 function Dyn.measure(part, cx, cy, now)
 	if not part.Parent then return nil end
 	if not validate3DPart(part, now, false, true) then return nil end
@@ -9981,47 +10147,39 @@ function Dyn.measure(part, cx, cy, now)
 	local point = Camera:WorldToViewportPoint(get3DAimWorldPos(part, nil))
 	if point.Z <= 0 then return nil end
 	local dx, dy = point.X - cx, point.Y - cy
-	local size = part.Size
-	local focal = Camera.ViewportSize.Y * 0.5 / math.tan(math.rad(Camera.FieldOfView) * 0.5)
-	local radius = math.min(size.X, size.Y, size.Z) * 0.5 * focal / math.max(0.1, point.Z)
-	return sqrt(dx * dx + dy * dy), radius
+	return sqrt(dx * dx + dy * dy), Dyn.radius(part, point.Z)
 end
 
 function Dyn.step(cx, cy, now)
 	local old = Target3D
 	local current = old and old.part
 	if not current or not current.Parent then return nil end
-	if now - Dyn.lastSwitch < Config.A3DDynamicInterval then return nil end
 	local root = current:FindFirstAncestorOfClass("Model")
-	if not root then return nil end
+	if not root then
+		if Dyn.root or Dyn.motion then Dyn.clear() end
+		return nil
+	end
 	if Dyn.root ~= root then Dyn.setRoot(root) end
 
-	local ease = math.clamp(Config.A3DDynamicEase or 0, 0, 100) / 100
-	if now - Dyn.lastSwitch < 0.04 + 0.22 * (1 - ease) then return nil end
+	cx, cy = Dyn.probe(current, get3DAimWorldPos(current, nil), cx, cy, now)
 	local currentDistance, currentRadius = Dyn.measure(current, cx, cy, now)
-	currentRadius = currentRadius or 0
-	if currentDistance and currentDistance <= currentRadius * (0.55 + 0.4 * ease) then return nil end
-	local best, bestDistance, bestScore = nil, math.huge, math.huge
+	if not Dyn.ready(now, currentDistance, currentRadius) then return nil end
+	local best, bestScore = nil, math.huge
 	local radius = Config.A3DDynamicRadius
 	for i = 1, Dyn.count do
 		local part = Dyn.list[i]
 		if part ~= current then
 			local distance, partRadius = Dyn.measure(part, cx, cy, now)
 			if distance and (radius <= 0 or distance <= radius) then
-				local score = math.max(0, distance - (partRadius or 0)) + distance * 0.05
+				local score = Dyn.score(distance, partRadius)
 				if score < bestScore then
-					best, bestDistance, bestScore = part, distance, score
+					best, bestScore = part, score
 				end
 			end
 		end
 	end
-	if not best then return nil end
-	if currentDistance then
-		local currentScore = math.max(0, currentDistance - currentRadius) + currentDistance * 0.05
-		local margin = (1 - ease) * (currentRadius * 0.6 + 6) + Config.A3DDynamicThreshold
-		if bestScore + margin >= currentScore then return nil end
-	end
-	Dyn.blend = { from = current, to = best, start = now, dur = 0.05 + 0.2 * (1 - ease) }
+	if not best or not Dyn.canSwitch(now, currentDistance, currentRadius, bestScore) then return nil end
+	Dyn.switch(best, now)
 
 	local newTarget = {
 		part = best,
@@ -10040,9 +10198,6 @@ function Dyn.step(cx, cy, now)
 	else
 		Target3D = newTarget
 	end
-	Dyn.lastSwitch = now
-
-	if Flick.s3D.id ~= nil then Flick.s3D.id = best end
 	return best
 end
 
@@ -11303,17 +11458,16 @@ function H2D.lim.begin(st, identity, legit, flick)
 		flick.active, flick.blendStart, flick.lastFrame = false, nil, -1
 	end
 	if st.frame ~= FrameId - 1 or st.id ~= identity or st.legit ~= legit then
-		st.id, st.legit = identity, legit
-		st.adj, st.holdX, st.holdY = false, nil, nil
+		st.id, st.legit, st.armed = identity, legit, false
+		st.adj = false
 		st.rx, st.ry = 0, 0
 	end
 	st.frame = FrameId
 end
 
--- A missed frame of contact always releases control, even on acquisition
--- and during a flick. Never carry a correction or fractional step across it.
+-- Clear fractional corrections when the current target cannot be tracked.
 function H2D.lim.release(st, rem)
-	st.adj, st.holdX, st.holdY = false, nil, nil
+	st.adj = false
 	st.rx, st.ry = 0, 0
 	rem[1], rem[2] = 0, 0
 	Flick3DState.freeRem[1], Flick3DState.freeRem[2] = 0, 0
@@ -11321,19 +11475,15 @@ function H2D.lim.release(st, rem)
 	return "pause"
 end
 
--- Limit Hold resists outward drift only between consecutive inside samples.
--- The caller also checks that the previous relative point is still inside.
-function H2D.lim.hold(st, cx, cy, refX, refY, value)
-	if (value or 0) <= 0 then
-		st.holdX, st.holdY = nil, nil
-		return
-	end
-	local x, y = cx - refX, cy - refY
-	local px, py = st.holdX, st.holdY
-	st.holdX, st.holdY = x, y
-	if px and x * x + y * y > px * px + py * py and x * px + y * py >= 0 then
-		return refX + px, refY + py
-	end
+-- Keep the inner circle free. Only the excess beyond its edge is corrected.
+function H2D.lim.hold(x, y, cx, cy, diameter, percent)
+	if percent <= 0 then return "track" end
+	local r = math.max(0.5, diameter * math.clamp(percent, 0, 200) / 200)
+	local ox, oy = x - cx, y - cy
+	local d = sqrt(ox * ox + oy * oy)
+	if d <= r then return "free" end
+	local k = r / d
+	return "hold", cx + ox * k, cy + oy * k, x, y
 end
 
 function H2D.lim.adjusting(st, deep, beyond, busy)
@@ -11346,18 +11496,33 @@ function H2D.lim.adjusting(st, deep, beyond, busy)
 	return st.adj
 end
 
+-- Hydrogen measures strength per 16 ms. Interpolate before rounding,
+-- using the normal profile's step as the lower endpoint.
 function H2D.lim.holdAlpha(value, dt)
-	local h = math.clamp((value or 0) / 100, 0, 1)
-	if h >= 1 then return 1 end
-	return 1 - (1 - h) ^ (dt * 60)
+	local strength = math.clamp(value / 100, 0, 1)
+	if strength >= 1 then return 1 end
+	return 1 - (1 - strength) ^ (math.clamp(dt, 0.0005, 0.05) / 0.016)
 end
 
-function H2D.lim.holdStep(st, dx, dy, alpha)
-	if Perf.uiBlock then return end
-	local sx, sy = dx * alpha + st.rx, dy * alpha + st.ry
-	local ix, iy = math.round(sx), math.round(sy)
-	st.rx, st.ry = sx - ix, sy - iy
-	if ix ~= 0 or iy ~= 0 then moveCursor(ix, iy, "Aim limit hold") end
+function H2D.lim.holdStep(dx, dy, value, dt, profile, switchAlpha)
+	local a = H2D.lim.holdAlpha(value, dt)
+	if a == 1 then return dx, dy end
+	local sx, sy
+	if switchAlpha then
+		sx, sy = dx * switchAlpha, dy * switchAlpha
+	else
+		sx, sy = computeStep(dx, dy, dt, profile, true)
+	end
+	sx, sy = sx or 0, sy or 0
+	return sx + (dx - sx) * a, sy + (dy - sy) * a
+end
+
+function H2D.lim.holdMouse(camera, dx, dy, is3D)
+	if Perf.uiBlock or (dx == 0 and dy == 0) then return end
+	local x, y, appliedX, appliedY = Flick3DState.lockedCounts(camera, dx, dy, true)
+	if (x ~= 0 or y ~= 0) and moveCursor(x, y, "Aim limit hold") and is3D then
+		Dyn.output(appliedX or dx, appliedY or dy)
+	end
 end
 
 function H2D.lim.speed(value)
@@ -11396,10 +11561,16 @@ function H2D.lim.step2D(target, cx, cy, busy)
 	if noTrack then
 		if not camera then return lim.release(st, Rem[""]) end
 		local x, y = lim.pointer(camera)
-		if not lim.inside2D(target, x, y) then return lim.release(st, Rem[""]) end
-		local hx, hy = lim.hold(st, x, y, target.x, target.y, Config.LimitHold)
-		if hx and lim.inside2D(target, hx, hy) then return "hold", hx, hy, x, y end
-		return "track"
+		if not lim.inView(camera, x, y) then return lim.release(st, Rem[""]) end
+		if Config.LimitRadius <= 0 then
+			if not lim.inside2D(target, x, y) then return lim.release(st, Rem[""]) end
+			return "track"
+		end
+		local vs = camera.ViewportSize
+		local w = math.min(vs.X, target.left + target.width) - math.max(0, target.left)
+		local h = math.min(vs.Y, target.top + target.height) - math.max(0, target.top)
+		if w <= 0 or h <= 0 then return lim.release(st, Rem[""]) end
+		return lim.hold(x, y, target.x, target.y, math.min(w, h), Config.LimitRadius)
 	end
 	if not camera then return "track" end
 	local vs = camera.ViewportSize
@@ -11709,22 +11880,34 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
 	local lim = H2D.lim
 	local list, unit = lim.silhouette(part, clock())
 	local st = lim.s3D
-	lim.begin(st, noTrack and part or unit or part, noTrack, Flick.s3D)
+	lim.begin(st, unit or part, noTrack, Flick.s3D)
 	local gate = st.gate
 	st.gate = nil
 	if noTrack then
 		local x, y = lim.pointer(camera)
-		local contact = lim.inView(camera, x, y) and lim.hitAt(camera, x, y, true)
+		if not lim.inView(camera, x, y) then return lim.release(st, Rem.A3D) end
+		local contact = lim.hitAt(camera, x, y, true)
 		if Config.A3DSilhouetteShow then lim.showGhost(camera, list, contact) end
-		if not contact then
-			if gate and Config.A3DStartOnTarget and clock() - gate <= 0.35 then A3DGroup.rejectStart() end
+		if contact then
+			st.armed = true
+		elseif Config.A3DStartOnTarget and not st.armed then
+			if gate and clock() - gate <= 0.35 then A3DGroup.rejectStart() end
 			return lim.release(st, Rem.A3D)
 		end
-		local hx, hy = lim.hold(st, x, y, aimX, aimY, Config.A3DLimitHold)
-		if hx and lim.inView(camera, hx, hy) and lim.hitAt(camera, hx, hy, true) then
-			return "hold", hx, hy, x, y
+		if Config.A3DLimitRadius <= 0 then
+			if not contact then return lim.release(st, Rem.A3D) end
+			return "track", nil, nil, x, y, true
 		end
-		return "track"
+		local visual = A3DGroup.visualPart(part)
+		if not visual.Parent or get3DTransparency(visual) >= 1 then return lim.release(st, Rem.A3D) end
+		local distance, left, top, right, bottom = lim.outline(camera, { visual }, x, y)
+		if not distance then return "free" end
+		local vs = camera.ViewportSize
+		local w = math.min(vs.X, right) - math.max(0, left)
+		local h = math.min(vs.Y, bottom) - math.max(0, top)
+		if w <= 0 or h <= 0 then return "free" end
+		local mode, tx, ty = lim.hold(x, y, aimX, aimY, math.min(w, h), Config.A3DLimitRadius)
+		return mode, tx, ty, x, y, contact
 	end
 	if inside == nil then inside = lim.hitAt(camera, ax, ay) end
 	local beyond = false
@@ -11751,18 +11934,18 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
 	return "track"
 end
 
-function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holdAlpha)
+function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holding)
 	local value = Config.A3DAdjustFlickSpeed
 	if Config.A3DTrackingMethod ~= "Camera" then
-		if holdAlpha then
-			H2D.lim.holdStep(H2D.lim.s3D, tx - ax, ty - ay, holdAlpha)
+		if holding then
+			H2D.lim.holdMouse(camera, tx - ax, ty - ay, true)
 		else
 			H2D.lim.mouseStep(H2D.lim.s3D, tx - ax, ty - ay, dt, value)
 		end
 		return
 	end
 	if Perf.uiBlock then return end
-	local alpha = holdAlpha or (1 - math.exp(-H2D.lim.speed(value) * dt))
+	local alpha = holding and 1 or (1 - math.exp(-H2D.lim.speed(value) * dt))
 	local ok, ray = pcall(camera.ViewportPointToRay, camera, tx, ty)
 	if not ok or not ray then return end
 	local current = camera.CFrame
@@ -11771,7 +11954,7 @@ function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holdAlpha)
 	if direction.Magnitude < 0.0001 then return end
 	local look = position + direction
 	local desired
-	if holdAlpha and UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+	if holding and UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
 		desired = Flick3DState.cursorAim(camera, current, position, look, ax, ay)
 		if not desired then return end
 	else
@@ -11783,6 +11966,7 @@ function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holdAlpha)
 	local updated = current * CFrame.fromOrientation(pitch * alpha, yaw * alpha, roll * alpha)
 	if updated.X == updated.X and updated.LookVector.X == updated.LookVector.X then
 		camera.CFrame = updated
+		Dyn.afterCamera(camera)
 	end
 end
 
@@ -11905,7 +12089,7 @@ function Flick3DState.freeCursor()
 	return UserInputService.MouseBehavior == Enum.MouseBehavior.Default
 end
 
-function Flick3DState.freeCounts(sx, sy)
+function Flick3DState.freeCounts(sx, sy, accumulate)
 	local L = Flick3DState
 	local mouse = UserInputService:GetMouseLocation()
 	local sent = L.freeSent
@@ -11931,7 +12115,7 @@ function Flick3DState.freeCounts(sx, sy)
 		sy = math.clamp(mouse.Y + sy, 3, vs.Y - 4) - mouse.Y
 	end
 	local mag = math.sqrt(sx * sx + sy * sy)
-	if mag < 0.5 then return sx, sy end
+	if mag < 0.5 and not accumulate then return sx, sy end
 	local b = mag < 12 and 1 or (mag < 60 and 2 or 3)
 	local g = L.freeGain[b]
 	local px, py = sx / g + L.freeRem[1], sy / g + L.freeRem[2]
@@ -11944,7 +12128,8 @@ function Flick3DState.freeCounts(sx, sy)
 			L.freeSent = { ix, iy, mouse.X, mouse.Y, FrameId, b }
 		end
 	end
-	return ix, iy
+	-- Report the rounded screen displacement separately from mouse counts.
+	return ix, iy, ix * g, iy * g
 end
 
 function Flick3DState.cursorAim(camera, current, origin, lookPosition, ax, ay)
@@ -11987,9 +12172,9 @@ function Flick3DState.viewWatch(camera)
 	Flick3DState.lockSent, Flick3DState.freeSent, Flick3DState.lockLook, Flick3DState.lastAim = nil, nil, nil, nil
 end
 
-function Flick3DState.lockedCounts(camera, sx, sy)
+function Flick3DState.lockedCounts(camera, sx, sy, accumulate)
 	if not camera then return sx, sy end
-	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then return Flick3DState.freeCounts(sx, sy) end
+	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then return Flick3DState.freeCounts(sx, sy, accumulate) end
 	local L = Flick3DState
 	local look = camera.CFrame.LookVector
 	if L.lockFrame == FrameId - 1 and L.lockLook and look:Dot(L.lockLook) > 0.99999999 and (L.lockWait or 0) < 2 then
@@ -12252,7 +12437,7 @@ local function aim3DStep(dt)
 	if currentPart and currentPart.Parent then
 		local matchedSelectedGroup = (Target3D and Target3D.groupSignature ~= nil) or memoryMode
 		if matchedSelectedGroup and A3DGroup.cursorRig(currentPart) then
-			currentBody = make3DCandidate(currentPart, now, cx, cy, true)
+			currentBody = make3DCandidate(currentPart, now, cx, cy, true, nil, nil, true)
 			currentValid = currentBody ~= nil
 		else
 			currentValid, currentInvalidReason = validate3DPart(currentPart, now, Target3D and Target3D.manual, matchedSelectedGroup)
@@ -12379,7 +12564,7 @@ local function aim3DStep(dt)
 			bestFamily = currentFamily
 		end
 		local sameDynamicMemoryModel = false
-		if memoryMode and Config.A3DFreeDynamic and Target3D and Target3D.dynamicPart
+		if memoryMode and Config.A3DFreeDynamic and trackingActive and currentValid and Target3D
 			and currentPart and currentPart.Parent and bestFamily and bestFamily.part then
 			sameDynamicMemoryModel = bestFamily.part:FindFirstAncestorOfClass("Model")
 				== currentPart:FindFirstAncestorOfClass("Model")
@@ -12439,6 +12624,7 @@ local function aim3DStep(dt)
 
 	local part = Target3D and Target3D.part
 	if not part or not part.Parent then
+		if Dyn.root or Dyn.motion or Dyn.body then Dyn.clear() end
 		if A3DGroup.pp.root then A3DGroup.clearPrediction() end
 		setA3DMarker(false)
 		return trackingActive
@@ -12446,7 +12632,7 @@ local function aim3DStep(dt)
 	local matchedSelectedGroup = (Target3D and Target3D.groupSignature ~= nil) or memoryMode
 	local body = currentBody and currentBody.part == part and currentBody or nil
 	if not body and matchedSelectedGroup and A3DGroup.cursorRig(part) then
-		body = make3DCandidate(part, now, cx, cy, true)
+		body = make3DCandidate(part, now, cx, cy, true, nil, nil, true)
 		if not body then
 			setA3DMarker(false)
 			return trackingActive
@@ -12480,12 +12666,17 @@ local function aim3DStep(dt)
 		return trackingActive
 	end
 
-	if not body and (memoryMode or not Target3D.groupSignature) and Config.A3DFreeDynamic and not Flick3DState.flick3DPending then
-		if trackingActive and not rmbHeld then
+	if Config.A3DFreeDynamic and trackingActive and not rmbHeld and not Perf.uiBlock and not Flick3DState.flick3DPending then
+		if body then
+			if Dyn.root then Dyn.clear() end
+			body = Dyn.bodyStep(body, cx, cy, now)
+		elseif memoryMode or not Target3D.groupSignature then
 			local switched = Dyn.step(cx, cy, now)
 			if switched then part = switched end
+		elseif Dyn.root or Dyn.motion then
+			Dyn.clear()
 		end
-	elseif Dyn.root then
+	elseif Dyn.root or Dyn.motion or Dyn.body then
 		Dyn.clear()
 	end
 
@@ -12515,16 +12706,6 @@ local function aim3DStep(dt)
 		end
 	end
 	local worldPosition = body and body.aimWorld or get3DAimWorldPos(part, familyAimOffset)
-	local blend = Dyn.blend
-	if blend then
-		local a = (now - blend.start) / blend.dur
-		if blend.to ~= part or a >= 1 or not blend.from.Parent then
-			Dyn.blend = nil
-		else
-			a = a * a * (3 - 2 * a)
-			worldPosition = get3DAimWorldPos(blend.from, nil):Lerp(worldPosition, a)
-		end
-	end
 	Flick3DState.predBase = worldPosition
 	if Config.A3DPredictionEnabled and Config.A3DPredictionPing then
 		worldPosition += A3DGroup.pingPredict(camera, part, now, 0)
@@ -12611,29 +12792,35 @@ local function aim3DStep(dt)
 	end
 	if now - Target3D.acquired < Config.A3DReactionDelay then return true end
 
-	-- Legit Aim has priority over all approach and return movement, including
-	-- world fallback. Check the actual silhouette on every tracking frame.
+	-- Limit Hold can return from outside the silhouette. Contact remains
+	-- a separate condition for actions that require the pointer on target.
+	local limitMode, limitX, limitY, pointerX, pointerY, contact
 	if Config.A3DLimitNoTrack then
-		local mode, tx, ty, x, y = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, false, aimX, aimY)
-		if mode == "pause" then return true end
-		if mode == "hold" then
-			A3DGroup.lim.adjust3D(camera, tx, ty, x, y, dt, A3DGroup.lim.holdAlpha(Config.A3DLimitHold, rawDt > 0 and rawDt or dt))
-			return true
-		end
+		limitMode, limitX, limitY, pointerX, pointerY, contact = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, false, aimX, aimY)
+		if limitMode == "pause" then return true end
 	end
 
 	local shotPending = Flick3DState.flick3DPending and Flick3DState.flick3DTarget == part
 	local flickProfile = shotPending and "A3DShot" or "A3DFlick"
-	if shotPending and not rmbHeld then
+	if shotPending and not rmbHeld and (not Config.A3DLimitNoTrack or contact) then
 		if Flick3DState.commitFlick3D(camera, part, trackAnchorX, trackAnchorY,
 			trackDistance <= math.max(1, Config.A3DShotFinishRadius)) then
 			return true
 		end
 	end
 
+	local switchAlpha = Dyn.alpha(part, now)
+	if limitMode == "free" then return true end
+	if limitMode == "hold" then
+		local sx, sy = A3DGroup.lim.holdStep(limitX - pointerX, limitY - pointerY, Config.A3DLimitHold, dt, "A3D", switchAlpha)
+		if sx ~= 0 or sy ~= 0 then
+			A3DGroup.lim.adjust3D(camera, pointerX + sx, pointerY + sy, pointerX, pointerY, dt, true)
+		end
+		return true
+	end
 	local flicking, insideTarget = false, nil
 	local forceOneShotFlick = shotPending and not Config.A3DLimitNoTrack
-	if (Config.A3DFlickEnabled or forceOneShotFlick) and not Config.A3DLimitNoTrack then
+	if not switchAlpha and (Config.A3DFlickEnabled or forceOneShotFlick) and not Config.A3DLimitNoTrack then
 		local insideFOV = Config.A3DGlobalMode
 		if not insideFOV then
 			if Config.A3DOnlyInFOV then
@@ -12654,7 +12841,7 @@ local function aim3DStep(dt)
 		if forceOneShotFlick then flicking = true end
 	end
 
-	if not Config.A3DLimitNoTrack and not worldFallback and Config.A3DAdjustFlick then
+	if not switchAlpha and not Config.A3DLimitNoTrack and not worldFallback and Config.A3DAdjustFlick then
 		local mode, tx, ty = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, flicking, aimX, aimY, insideTarget)
 		if mode == "adjust" then
 			A3DGroup.lim.adjust3D(camera, tx, ty, trackAnchorX, trackAnchorY, dt)
@@ -12665,7 +12852,7 @@ local function aim3DStep(dt)
 	if Config.A3DTrackingMethod == "Camera" then
 
 		local blendW = flicking and 0 or Flick.trackWeight(Flick.s3D, flickProfile, now)
-		local deadzone = Config.A3DDeadzone
+		local deadzone = switchAlpha and 0 or Config.A3DDeadzone
 		if flicking then
 			deadzone = forceOneShotFlick
 				and math.min(Config[flickProfile .. "Deadzone"], math.max(1, Config[flickProfile .. "FinishRadius"]))
@@ -12676,8 +12863,10 @@ local function aim3DStep(dt)
 		if flicking and trackDistance <= deadzone then Flick.stop(Flick.s3D, now) end
 		if trackDistance > deadzone and trackDistance >= 0.001 then
 			local alpha
-			local instant = not flicking and Config.A3DSmoothMode == "Instant"
-			if flicking then
+			local instant = switchAlpha ~= nil or (not flicking and Config.A3DSmoothMode == "Instant")
+			if switchAlpha then
+				alpha = switchAlpha
+			elseif flicking then
 				alpha = Flick.alpha(flickProfile, trackDistance, dt)
 			elseif instant then
 				alpha = 1
@@ -12731,6 +12920,7 @@ local function aim3DStep(dt)
 
 					if newCFrame.X == newCFrame.X and newCFrame.LookVector.X == newCFrame.LookVector.X then
 						camera.CFrame = newCFrame
+						Dyn.afterCamera(camera)
 					end
 				end
 			end
@@ -12738,7 +12928,9 @@ local function aim3DStep(dt)
 	else
 
 		local sx, sy
-		if flicking then
+		if switchAlpha then
+			sx, sy = trackDX * switchAlpha, trackDY * switchAlpha
+		elseif flicking then
 			sx, sy = computeStep(trackDX, trackDY, dt, flickProfile, false, forceOneShotFlick)
 			if not sx then
 				Flick.stop(Flick.s3D, now)
@@ -12756,9 +12948,13 @@ local function aim3DStep(dt)
 			end
 		end
 		if sx and (sx ~= 0 or sy ~= 0) then
-			sx, sy = Flick3DState.lockedCounts(camera, sx, sy)
+			local stepX, stepY = sx, sy
+			local appliedX, appliedY
+			sx, sy, appliedX, appliedY = Flick3DState.lockedCounts(camera, sx, sy, Config.A3DFreeDynamic)
 			if sx ~= 0 or sy ~= 0 then
-				moveCursor(sx, sy, flicking and "3D flick" or "3D tracking")
+				if moveCursor(sx, sy, flicking and "3D flick" or "3D tracking") then
+					Dyn.output(appliedX or stepX, appliedY or stepY)
+				end
 				if shotPending then Flick3DState.noteMove(camera, sx, sy) end
 			end
 		end
@@ -15112,14 +15308,15 @@ Theme.help = {
 	A3DSelectAt = "Place the selection marker at the original click or the center. In General, Aim At controls object tracking and Body Parts controls character tracking.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
-	A3DLimitNoTrack = "Track only while your cursor touches the target. Leaving its silhouette pauses movement immediately, even with Initial Flick, Flick Adjustment or Track Offscreen enabled.",
-	A3DLimitHold = "Resist outward movement while the cursor is still inside the target. At the edge, moving outside always releases tracking.",
-	A3DStartOnTarget = "Prioritize the target under the cursor. In Toggle and Flick modes, starting outside the target cancels activation.",
+	A3DLimitNoTrack = "Move freely inside the limit circle. Outside it, return to the nearest edge even after leaving the silhouette. A zero radius restores silhouette-only tracking.",
+	A3DLimitRadius = "100% uses half the shorter side of the target. Above 100% the circle may extend past it. At 0% tracking stops outside the silhouette.",
+	A3DLimitHold = "0% uses normal smoothing to return to the edge. 100% corrects the full excess each frame. Requires a nonzero Limit Radius.",
+	A3DStartOnTarget = "Require initial contact before Limit Hold can pull back. Starting outside in Toggle or Flick mode cancels activation.",
 	A3DSilhouetteShow = "Show the area that counts as on target. Blue means assistance is active and gray means paused.",
 	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
 	A3DRightClickStop = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
 	A3DFreeDynamic = "Follow the closest eligible point. For a character selected with the cursor, only the enabled Body Parts compete.",
-	A3DDynamicEase = "Raise this to switch parts sooner and glide faster. Lower it if tracking jumps between nearby parts.",
+	A3DDynamicEase = "Higher values require less manual movement to change parts and shorten the transition. Tracking speed and smoothing resume after the switch.",
 	A3DMaxStuds = "Ignore targets beyond this distance in studs. Set 0 to remove the distance limit.",
 	A3DMarkers = "Main switch for every marker. Turn it on to choose which markers are drawn; turn it off to hide all of them at once.",
 	A3DShowMarker = "Show the calculated aim point so you can compare the predicted position with the target's current position.",
@@ -31992,7 +32189,7 @@ do
 			desc = Theme.help.A3DRandomSpread,
 		})
 	end)
-	Theme.conditional(p, function() return Config.A3DTargetSource == "Memory" end, function()
+	Theme.conditional(p, function() return Config.A3DTargetSource == "Memory" and A3DGroup.selectionIsCharacter() end, function()
 		Theme.multiCycle(p, "Body Parts", "A3DMemoryPart", { "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg", "Closest Part" }, {
 			lock = a3dLocked,
 			marks = true,
@@ -32009,7 +32206,7 @@ do
 	task.spawn(function()
 		local last = A3DGroup.selectionIsCharacter()
 		while p.frame.Parent and Screen.Parent do
-			if p.frame.Visible and WindowShown and Config.A3DTargetSource == "Select With Cursor" then
+			if p.frame.Visible and WindowShown then
 				local now = A3DGroup.selectionIsCharacter()
 				if now ~= last then
 					last = now
@@ -32027,6 +32224,10 @@ do
 		desc = Theme.help.A3DLimitNoTrack,
 	})
 	Theme.conditional(p, function() return Config.A3DLimitNoTrack end, function()
+		createSlider(p, "Limit Radius (%)", "A3DLimitRadius", 0, 200, 1, {
+			lock = a3dLocked,
+			desc = Theme.help.A3DLimitRadius,
+		})
 		createSlider(p, "Limit Hold (%)", "A3DLimitHold", 0, 100, 1, {
 			lock = a3dLocked,
 			desc = Theme.help.A3DLimitHold,
@@ -32037,7 +32238,7 @@ do
 		})
 		createToggle(p, "Show Silhouette", "A3DSilhouetteShow", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = "Shows the target's shape that counts as on target: blue while you're on it (helping) and grey while you're off it (paused).",
+			desc = "Show the target silhouette in blue on contact and gray outside. Limit Hold can still pull back from the gray area.",
 		})
 	end)
 	createToggle(p, "Sticky Target", "A3DSticky", {
@@ -32055,7 +32256,7 @@ do
 	Theme.conditional(p, function() return Config.A3DFreeDynamic end, function()
 		createSlider(p, "Switch Ease (%)", "A3DDynamicEase", 0, 100, 1, {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = "How easily it switches between body parts. It compares how close your cursor is to the edge of each part, not its center, and never switches while the cursor is on the current part. Higher = switches as soon as another part is closer and glides there faster; lower = holds the current part until you clearly move to another one and glides more softly.",
+			desc = Theme.help.A3DDynamicEase,
 		})
 	end)
 
@@ -33816,6 +34017,9 @@ do
 		end
 		if pending.A3DSelectAt == nil and pending.A3DAimPoint ~= nil and (tonumber(profile.version) or 0) < 6 then
 			pending.A3DSelectAt = Defaults.A3DSelectAt
+		end
+		if pending.A3DLimitNoTrack ~= nil and pending.A3DLimitRadius == nil then
+			pending.A3DLimitRadius = Defaults.A3DLimitRadius
 		end
 		if pending.A3DPriority ~= nil and pending.A3DTargetAge == nil then
 			pending.A3DTargetAge = Defaults.A3DTargetAge
@@ -35887,13 +36091,14 @@ bind(RunService.RenderStepped, function(dt)
 	end
 	if Config.LimitNoTrack or Config.AdjustFlick then
 		local limitMode, limitX, limitY, x, y = H2D.lim.step2D(target, cx, cy, flicking)
-		if limitMode == "pause" then
+		if limitMode == "pause" or limitMode == "free" then
 			return
 		elseif limitMode == "adjust" then
 			H2D.lim.mouseStep(H2D.lim.s2D, limitX - cx, limitY - cy, dt, Config.AdjustFlickSpeed)
 			return
 		elseif limitMode == "hold" then
-			H2D.lim.holdStep(H2D.lim.s2D, limitX - x, limitY - y, H2D.lim.holdAlpha(Config.LimitHold, dt))
+			local sx, sy = H2D.lim.holdStep(limitX - x, limitY - y, Config.LimitHold, dt, "")
+			H2D.lim.holdMouse(Camera, sx, sy, false)
 			return
 		end
 	end
