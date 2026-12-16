@@ -6710,10 +6710,8 @@ function A3DGroup.selMarker(camera, part, show)
 	local picked = A3DGroup.picked
 	if picked and (not picked.Parent or (A3DGroup.count > 0 and not A3DGroup.index[picked])) then picked = nil end
 	if Config.A3DMarkers and Config.A3DSelMarker then
-		local norm = Config.A3DSelMarkerPoint == "Selected Point" and A3DGroup.pickedNorm or nil
-		if Config.A3DSelMarkerMode == "Selected Only" then
-			H2D.selAllHide()
-		else
+		local norm = Config.A3DAimPoint ~= "PartCenter" and A3DGroup.pickedNorm or nil
+		do
 			local points = {}
 			for i = 1, A3DGroup.count do
 				local other = A3DGroup.list[i]
@@ -9747,7 +9745,7 @@ function H2D.unifiedSync()
 	C.RandomPrecision, C.RandomSpread = C.A3DRandomPrecision, C.A3DRandomSpread
 	C.ShowMarker, C.MarkerColor = C.A3DMarkers and C.A3DShowMarker, C.A3DMarkerColor
 	C.SelMarker, C.SelMarkerColor = C.A3DMarkers and C.A3DSelMarker, C.A3DSelMarkerColor
-	C.SelMarkerPoint = C.A3DSelMarkerPoint == "Part Center" and "Center" or "Selected Point"
+	C.SelMarkerPoint = C.A3DAimPoint == "PartCenter" and "Center" or "Selected Point"
 	C.HoverHighlight = C.A3DHoverHighlight
 	C.HitboxSelection, C.HitboxArea = C.A3DHitboxSelection, C.A3DHitboxSelection
 	C.HitboxShape, C.HitboxWidth, C.HitboxHeight, C.HitboxAreaColor = C.A3DHitboxShape, C.A3DHitboxWidth, C.A3DHitboxHeight, C.A3DHitboxColor
@@ -31548,14 +31546,6 @@ do
 			desc = "Shows which target you selected with the Select Key, for both 2D and 3D targets. It never changes or clears your selection.",
 		})
 		Theme.conditional(p, function() return Config.A3DSelMarker end, function()
-			createCycle(p, "Mark", "A3DSelMarkerMode", { "All Targets", "Selected Only" }, {
-				desc = "All Targets: every instance in Selection > Current Selection gets a ring and the one you selected stays solid. Selected Only: just the target you picked.",
-			})
-			Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" end, function()
-				createCycle(p, "Marker Point", "A3DSelMarkerPoint", { "Selected Point", "Part Center" }, {
-					desc = "Selected Point: the marker sits exactly where you pressed the Select Key. Part Center: the marker sits in the middle of the part.",
-				})
-			end)
 			Visuals2D.createColorButton(p, "Selection Color", "A3DSelMarkerColor")
 		end)
 		createToggle(p, "Target Marker", "A3DTargetMarker", {
@@ -31586,18 +31576,17 @@ do
 	createSection(p, "Selection")
 	createKeybind(p, "Select Key", "A3DKey", {
 		lock = a3dLocked,
-		desc = "Point at a 3D part or a 2D screen element and press it to select it: the script detects which kind it is, and every similar target is found automatically. Press it again on a selected target to release it. With Wall Check on, only 3D targets in the same area as your selection count.",
+		desc = "Point at a 3D part or a 2D screen element and press it to select it: the script detects which kind it is, and every similar target is found automatically. Press it again to clear the selection (with Multi-Select on, pressing it on a selected target releases only that kind). With Wall Check on, only 3D targets in the same area as your selection count.",
 	})
-	createCycle(p, "Select At", "A3DAimPoint", { "HitPoint", "PartCenter", "Random Point" }, {
-		desc = "What the Select Key takes from the spot under your cursor. HitPoint: the exact spot you pointed at, repeated on every similar target. PartCenter: the center of the part detected at that spot, the most stable point. Random Point: every new target gets its own random spot inside the part. You can change it after selecting; the aim follows the new choice right away.",
+	createCycle(p, "Select At", "A3DAimPoint", { "HitPoint", "PartCenter" }, {
+		desc = "What the Select Key takes from the spot under your cursor. HitPoint: the exact spot you pointed at, repeated on every similar target. PartCenter: the center of the part detected at that spot, the most stable point. The selection marker sits on the same point. You can change it after selecting; the aim follows the new choice right away. Press the Select Key again to clear the selection.",
 	})
-	Theme.conditional(p, function() return Config.A3DAimPoint == "Random Point" end, function()
-		createSlider(p, "Precision Area (%)", "A3DRandomPrecision", 0, 100, 1, {
-			desc = "Size of the area where the random spot is picked: the target's silhouette exactly as you see it on screen, shrunk toward the center of the part. Small = random spots stay close to the center for consistent hits; 100% = any visible spot of the target (head, limbs, accessories...) for maximum variety.",
-		})
-		createSlider(p, "Randomness (%)", "A3DRandomSpread", 0, 100, 1, {
-			desc = "How freely the spot can land inside the Precision Area. Low = spots gather near the center with only small variations; 100% = completely random: any spot in the area is equally likely. A new spot is picked every time you start tracking a target.",
-		})
+	register(function()
+		local changed = false
+		if Config.A3DAimPoint ~= "HitPoint" and Config.A3DAimPoint ~= "PartCenter" then Config.A3DAimPoint = "HitPoint"; changed = true end
+		if Config.A3DOnlySelected then Config.A3DOnlySelected = false; changed = true end
+		if Config.A3DSelMarkerMode ~= "All Targets" then Config.A3DSelMarkerMode = "All Targets"; changed = true end
+		if changed then refreshAll() end
 	end)
 	do
 		table.insert(p.keys, "A3DSelectMode")
@@ -31684,10 +31673,6 @@ do
 	createToggle(p, "Multi-Select", "A3DMulti", {
 		lock = a3dLocked,
 		desc = "Lets you select several different kinds of target of the same type at once: several 3D kinds together, or several 2D kinds together (up to 8), and the assist tracks whichever selected target fits best. 2D and 3D can't be mixed: selecting a 2D target releases the 3D selection and vice versa. Press the Select Key on a selected target to release only that kind. OFF: each new selection replaces the previous one.",
-	})
-	createToggle(p, "Only Selected", "A3DOnlySelected", {
-		lock = a3dLocked,
-		desc = "ON: only what you selected (and the targets similar to it) is tracked; nothing else is picked up automatically. OFF: when nothing is selected, other valid targets can be tracked too.",
 	})
 
 	createSection(p, "Filters")
@@ -34814,7 +34799,20 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 	end
 
 	local consumed2D = false
-	if Config.AimMaster and Config.A3DSelectMode == "2D" and Config.HitboxKey ~= Enum.KeyCode.Unknown
+	Flick3DState.selectCleared = false
+	local selectHit = (Config.HitboxKey ~= Enum.KeyCode.Unknown and inputIs(input, Config.HitboxKey))
+		or (Config.A3DKey ~= Enum.KeyCode.Unknown and inputIs(input, Config.A3DKey))
+	if selectHit and not Config.A3DMulti and (Config.AimMaster or Config.A3DMaster) and not mouseBlocked and not pointerOverWindow()
+		and (Target3D or A3DGroup.activeSignature or (H2D.count or 0) > 0) then
+		PickJob = nil
+		releaseTarget3D()
+		H2D.clearAll()
+		H2D.lastMsg = "Selection cleared"
+		consumed2D = true
+		Flick3DState.selectCleared = true
+		refreshAll()
+	end
+	if not Flick3DState.selectCleared and Config.AimMaster and Config.A3DSelectMode == "2D" and Config.HitboxKey ~= Enum.KeyCode.Unknown
 		and inputIs(input, Config.HitboxKey) and not mouseBlocked and not pointerOverWindow() then
 		local previousSel = H2D.lastSel
 		local okP, resP = pcall(H2D.press)
@@ -34854,7 +34852,7 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 
 		local cursorSource = Config.A3DTargetSource ~= "Memory"
 		if cursorSource and Config.A3DKey ~= Enum.KeyCode.Unknown and kc == Config.A3DKey then
-			if not consumed2D and Config.A3DSelectMode ~= "2D" then toggleTarget3D() end
+			if not consumed2D and not Flick3DState.selectCleared and Config.A3DSelectMode ~= "2D" then toggleTarget3D() end
 		elseif (Config.A3DTrackKey ~= Config.A3DKey or not cursorSource)
 			and not mouseBlocked and inputIs(input, Config.A3DTrackKey) then
 			toggleA3DTracking()
