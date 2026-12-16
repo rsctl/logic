@@ -14750,7 +14750,7 @@ Theme.help = {
 	A3DTargetSource = "Memory finds players automatically. Select With Cursor uses a sample to find similar parts, bots or screen elements.",
 	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 	A3DCursorPart = "Named parts use their centers regardless of Select At. Selected Hitpoint uses your exact pick. Numbered choices run in order. Dynamic Closest Part picks the nearest enabled choice.",
-	A3DAimPoint = "HitPoint follows the spot you clicked. Random Point picks one spot per target and holds it. PartCenter follows the center of the selected object.",
+	A3DAimPoint = "For objects in Select With Cursor. HitPoint follows your click, Random Point holds one spot per target and PartCenter follows the center. Memory and NPCs use Body Parts.",
 	A3DSelectAt = "Place the selection marker at the original click or the center. In General, Aim At controls object tracking and Body Parts controls character tracking.",
 	A3DRandomPrecision = "Set how much of the object Random Point can use. At 0% it uses the center. At 100% it can use the full outline.",
 	A3DRandomSpread = "Set how points are distributed within Precision Area. Low values favor the center. At 100% all available positions are equally likely.",
@@ -31615,6 +31615,18 @@ do
 		onChange = function() Theme.keyClash() end,
 		desc = "Memory: follows other players automatically. Select With Cursor: point at a bot or NPC and press the select key to train on it and every target like it. In this mode the Aim Assist key and the Select key can't be the same.",
 	})
+	-- Object preferences stay configurable before selection and across source changes.
+	createCycle(p, "Aim At", "A3DAimPoint", { "HitPoint", "Random Point", "PartCenter" }, {
+		desc = Theme.help.A3DAimPoint,
+	})
+	Theme.conditional(p, function() return Config.A3DAimPoint == "Random Point" end, function()
+		createSlider(p, "Precision Area (%)", "A3DRandomPrecision", 0, 100, 1, {
+			desc = Theme.help.A3DRandomPrecision,
+		})
+		createSlider(p, "Randomness (%)", "A3DRandomSpread", 0, 100, 1, {
+			desc = Theme.help.A3DRandomSpread,
+		})
+	end)
 	Theme.conditional(p, function() return Config.A3DTargetSource == "Memory" end, function()
 		Theme.multiCycle(p, "Body Parts", "A3DMemoryPart", { "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg", "Closest Part" }, {
 			lock = a3dLocked,
@@ -31628,19 +31640,6 @@ do
 			marks = true,
 			desc = "Choose body parts in order. Selected Hitpoint includes the original point. Torso alone uses only the torso center.",
 		})
-	end)
-	Theme.conditional(p, function() return Config.A3DTargetSource == "Select With Cursor" and not A3DGroup.selectionIsCharacter() end, function()
-		createCycle(p, "Aim At", "A3DAimPoint", { "HitPoint", "Random Point", "PartCenter" }, {
-			desc = Theme.help.A3DAimPoint,
-		})
-		Theme.conditional(p, function() return Config.A3DAimPoint == "Random Point" end, function()
-			createSlider(p, "Precision Area (%)", "A3DRandomPrecision", 0, 100, 1, {
-				desc = Theme.help.A3DRandomPrecision,
-			})
-			createSlider(p, "Randomness (%)", "A3DRandomSpread", 0, 100, 1, {
-				desc = Theme.help.A3DRandomSpread,
-			})
-		end)
 	end)
 	task.spawn(function()
 		local last = A3DGroup.selectionIsCharacter()
