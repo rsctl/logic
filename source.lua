@@ -15212,12 +15212,37 @@ function Theme.shrinkText(label, minSize)
 	fit()
 end
 
+function Theme.layoutGate(state)
+	local now = clock()
+	if state.frozen and now < state.frozen then return false end
+	if now - (state.since or 0) > 1 then
+		state.since, state.changes = now, 0
+	end
+	state.changes = (state.changes or 0) + 1
+	if state.changes > 6 then
+		state.frozen = now + 1
+		return false
+	end
+	return true
+end
+
+function Theme.layoutSettle(state, relayout)
+	task.defer(function()
+		state.busy = false
+		if state.pending then
+			state.pending = false
+			relayout()
+		end
+	end)
+end
+
 function Theme.fitButton(btn, row)
-	local last, busy, pending
+	local last
+	local gate = {}
 	local relayout
 	relayout = function()
-		if busy then
-			pending = true
+		if gate.busy then
+			gate.pending = true
 			return
 		end
 		local scale = math.max(WindowScale.Scale, 0.01)
@@ -15227,8 +15252,9 @@ function Theme.fitButton(btn, row)
 		local wide = need > width
 		if last == true then wide = need + 8 > width end
 		if wide == last then return end
+		if not Theme.layoutGate(gate) then return end
 		last = wide
-		busy = true
+		gate.busy = true
 		if wide then
 			btn.AutomaticSize = Enum.AutomaticSize.Y
 			btn.Size = UDim2.new(1, 0, 0, 18)
@@ -15238,11 +15264,7 @@ function Theme.fitButton(btn, row)
 			btn.AutomaticSize = Enum.AutomaticSize.X
 			btn.Size = UDim2.fromOffset(0, 18)
 		end
-		busy = false
-		if pending then
-			pending = false
-			task.defer(relayout)
-		end
+		Theme.layoutSettle(gate, relayout)
 	end
 	row:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
 	btn:GetPropertyChangedSignal("Text"):Connect(relayout)
@@ -15274,11 +15296,12 @@ function Theme.textSize(label, maxWidth)
 end
 
 function Theme.fitRow(row, label, indent, ctrlWidth, layout, watch)
-	local last, busy, pending
+	local last
+	local gate = {}
 	local relayout
 	relayout = function()
-		if busy then
-			pending = true
+		if gate.busy then
+			gate.pending = true
 			return
 		end
 		local scale = math.max(WindowScale.Scale, 0.01)
@@ -15290,14 +15313,11 @@ function Theme.fitRow(row, label, indent, ctrlWidth, layout, watch)
 		if not inline then h = math.max(16, math.ceil(Theme.textSize(label, math.max(1, width - indent)).Y)) end
 		local stamp = (inline and "i" or "s") .. width .. ":" .. cw .. ":" .. h
 		if stamp == last then return end
+		if not Theme.layoutGate(gate) then return end
 		last = stamp
-		busy = true
+		gate.busy = true
 		pcall(layout, inline, h, cw, width)
-		busy = false
-		if pending then
-			pending = false
-			task.defer(relayout)
-		end
+		Theme.layoutSettle(gate, relayout)
 	end
 	label.TextTruncate = Enum.TextTruncate.None
 	label.TextWrapped = true
