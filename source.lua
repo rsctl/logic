@@ -31730,164 +31730,19 @@ do
 		info.TextWrapped = true
 		info.BorderSizePixel = 0
 		info.BackgroundColor3 = Theme.Elem
+		info.TextXAlignment = Enum.TextXAlignment.Left
 		Theme.label(info, 14)
 		info.LayoutOrder = nextOrder(p)
 		info.Parent = p.frame
 		Instance.new("UICorner", info).CornerRadius = UDim.new(0, 5)
 		Theme.border(info, Theme.Border)
+		local infoPad = Instance.new("UIPadding")
+		infoPad.PaddingLeft, infoPad.PaddingRight = UDim.new(0, 6), UDim.new(0, 6)
+		infoPad.PaddingTop, infoPad.PaddingBottom = UDim.new(0, 2), UDim.new(0, 2)
+		infoPad.Parent = info
 		local holder = Instance.new("Frame")
-		holder.Name = "SelectionKinds"
-		holder.Size = UDim2.new(1, 0, 0, 96)
-		holder.BackgroundTransparency = 1
-		holder.LayoutOrder = nextOrder(p)
-		holder.Visible = false
-		holder.Parent = p.frame
-		local list = Instance.new("ScrollingFrame")
-		list.Size = UDim2.fromScale(1, 1)
-		list.BackgroundColor3 = Theme.Well
-		list.BorderSizePixel = 0
-		list.ScrollBarThickness = 3
-		list.ScrollBarImageColor3 = Theme.Accent
-		list.ScrollingDirection = Enum.ScrollingDirection.Y
-		list.CanvasSize = UDim2.new()
-		list.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		list.Parent = holder
-		Theme.border(list, Theme.WellLine)
-		local layout = Instance.new("UIListLayout")
-		layout.SortOrder = Enum.SortOrder.LayoutOrder
-		layout.Padding = UDim.new(0, 2)
-		layout.Parent = list
-		local pad = Instance.new("UIPadding")
-		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
-		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 3), UDim.new(0, 6)
-		pad.Parent = list
-		local lastKey
-		local function kinds()
-			local out = {}
-			local function members3D(sig)
-				local n = 0
-				for i = 1, A3DGroup.count or 0 do
-					local part = A3DGroup.list[i]
-					if part and (A3DGroup.sigOf[part] or A3DGroup.activeSignature) == sig then n = n + 1 end
-				end
-				return n
-			end
-			if A3DGroup.activeSignature then
-				out[#out + 1] = { kind = "3D", sig = A3DGroup.activeSignature, name = A3DGroup.activeSignature.partName or "?", class = A3DGroup.activeSignature.className, n = members3D(A3DGroup.activeSignature) }
-				for _, extra in ipairs(A3DGroup.extra) do
-					out[#out + 1] = { kind = "3D", sig = extra.sig, name = extra.sig.partName or "?", class = extra.sig.className, n = members3D(extra.sig) }
-				end
-			end
-			for i = 1, H2D.count do
-				local sig = H2D.sigs[i]
-				out[#out + 1] = { kind = "2D", sig = sig, name = sig.name or "?", class = sig.className, n = sig.members or 0 }
-			end
-			return out
-		end
-		local function release(item)
-			if item.kind == "2D" then
-				H2D.removeSig(item.sig)
-			elseif A3DGroup.releaseFamily(item.sig) then
-				Target3D = nil
-				onSelected3D()
-			else
-				releaseTarget3D()
-			end
-			lastKey = nil
-			refreshAll()
-		end
-		local function renderKinds()
-			local show = Config.A3DMulti == true
-			if holder.Visible ~= show then holder.Visible = show end
-			if not show then return end
-			local items = kinds()
-			local parts = {}
-			for i, item in ipairs(items) do parts[i] = item.kind .. tostring(item.sig) .. ":" .. item.n end
-			local key = table.concat(parts, "|")
-			if key == lastKey then return end
-			lastKey = key
-			for _, c in ipairs(list:GetChildren()) do
-				if c:IsA("GuiObject") then c:Destroy() end
-			end
-			if #items == 0 then
-				local empty = Instance.new("TextLabel")
-				empty.Size = UDim2.new(1, 0, 0, 20)
-				empty.BackgroundTransparency = 1
-				empty.TextXAlignment = Enum.TextXAlignment.Left
-				empty.Text = "  No target kinds selected yet."
-				Theme.label(empty, 14, Theme.Sub)
-				empty.Parent = list
-				return
-			end
-			for i, item in ipairs(items) do
-				local row = Instance.new("Frame")
-				row.Size = UDim2.new(1, 0, 0, 22)
-				row.BackgroundColor3 = Theme.Elem
-				row.BorderSizePixel = 0
-				row.LayoutOrder = i
-				row.Parent = list
-				Instance.new("UICorner", row).CornerRadius = Theme.Corner
-				local tag = Instance.new("TextLabel")
-				tag.Position = UDim2.fromOffset(6, 0)
-				tag.Size = UDim2.new(0, 24, 1, 0)
-				tag.BackgroundTransparency = 1
-				tag.Text = item.kind
-				Theme.label(tag, 13, Theme.Accent)
-				tag.Parent = row
-				local name = Instance.new("TextLabel")
-				name.Position = UDim2.fromOffset(34, 0)
-				name.Size = UDim2.new(1, -60, 1, 0)
-				name.BackgroundTransparency = 1
-				name.TextXAlignment = Enum.TextXAlignment.Left
-				name.TextTruncate = Enum.TextTruncate.AtEnd
-				name.Text = item.name .. (item.class and ("  ·  " .. item.class) or "") .. "  ·  " .. item.n .. (item.n == 1 and " target" or " targets") .. (i == 1 and item.kind == "3D" and "  ·  main" or "")
-				Theme.label(name, 14, Theme.Text)
-				name.Parent = row
-				local x = Instance.new("TextButton")
-				x.AnchorPoint = Vector2.new(1, 0.5)
-				x.Position = UDim2.new(1, -4, 0.5, 0)
-				x.Size = UDim2.fromOffset(18, 18)
-				x.BackgroundTransparency = 1
-				x.AutoButtonColor = false
-				x.Text = "×"
-				Theme.label(x, 16, Theme.Sub)
-				x.Parent = row
-				x.MouseEnter:Connect(function() x.TextColor3 = Theme.DangerText end)
-				x.MouseLeave:Connect(function() x.TextColor3 = Theme.Sub end)
-				x.MouseButton1Click:Connect(function() release(item) end)
-			end
-		end
-		local function update()
-			info.Text = A3DGroup.describeSelection()
-			pcall(renderKinds)
-		end
-		register(update, p)
-		task.spawn(function()
-			while info.Parent and Screen.Parent do
-				if p.frame.Visible and WindowShown then update() end
-				task.wait(0.5)
-			end
-		end)
-	end
-	createButton(p, "Clear Selection", Theme.Off, function()
-		releaseTarget3D()
-		H2D.clearAll()
-		refreshAll()
-	end)
-
-	createSection(p, "Scene")
-	do
-		local info = Instance.new("TextLabel")
-		info.Size = UDim2.new(1, 0, 0, 18)
-		info.AutomaticSize = Enum.AutomaticSize.Y
-		info.TextWrapped = true
-		info.BackgroundTransparency = 1
-		info.TextXAlignment = Enum.TextXAlignment.Left
-		Theme.label(info, 14, Theme.Sub)
-		info.LayoutOrder = nextOrder(p)
-		info.Parent = p.frame
-		local holder = Instance.new("Frame")
-		holder.Size = UDim2.new(1, 0, 0, 130)
+		holder.Name = "SelectionTree"
+		holder.Size = UDim2.new(1, 0, 0, 150)
 		holder.BackgroundTransparency = 1
 		holder.LayoutOrder = nextOrder(p)
 		holder.Visible = false
@@ -31909,70 +31764,166 @@ do
 		layout.Parent = list
 		local pad = Instance.new("UIPadding")
 		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
-		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 4), UDim.new(0, 6)
+		pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 3), UDim.new(0, 6)
 		pad.Parent = list
 		local rows = {}
 		local function row(i)
 			local r = rows[i]
 			if r then return r end
-			local l = Instance.new("TextLabel")
-			l.Size = UDim2.new(1, 0, 0, 17)
-			l.BackgroundTransparency = 1
-			l.TextXAlignment = Enum.TextXAlignment.Left
-			l.TextTruncate = Enum.TextTruncate.AtEnd
-			l.LayoutOrder = i
-			Theme.label(l, 13, Theme.Text)
-			l.Parent = list
-			rows[i] = l
-			return l
+			local f = Instance.new("Frame")
+			f.Size = UDim2.new(1, 0, 0, 18)
+			f.BackgroundColor3 = Theme.Elem
+			f.BorderSizePixel = 0
+			f.LayoutOrder = i
+			f.Parent = list
+			Instance.new("UICorner", f).CornerRadius = Theme.Corner
+			local tag = Instance.new("TextLabel")
+			tag.Position = UDim2.fromOffset(5, 0)
+			tag.Size = UDim2.new(0, 22, 1, 0)
+			tag.BackgroundTransparency = 1
+			Theme.label(tag, 12, Theme.Accent)
+			tag.Parent = f
+			local text = Instance.new("TextLabel")
+			text.Position = UDim2.fromOffset(30, 0)
+			text.Size = UDim2.new(1, -54, 1, 0)
+			text.BackgroundTransparency = 1
+			text.TextXAlignment = Enum.TextXAlignment.Left
+			text.TextTruncate = Enum.TextTruncate.AtEnd
+			Theme.label(text, 13, Theme.Text)
+			text.Parent = f
+			local x = Instance.new("TextButton")
+			x.AnchorPoint = Vector2.new(1, 0.5)
+			x.Position = UDim2.new(1, -3, 0.5, 0)
+			x.Size = UDim2.fromOffset(18, 16)
+			x.BackgroundTransparency = 1
+			x.AutoButtonColor = false
+			x.Text = "×"
+			Theme.label(x, 15, Theme.Sub)
+			x.Parent = f
+			r = { frame = f, tag = tag, text = text, x = x }
+			x.MouseEnter:Connect(function() x.TextColor3 = Theme.DangerText end)
+			x.MouseLeave:Connect(function() x.TextColor3 = Theme.Sub end)
+			x.MouseButton1Click:Connect(function() if r.release then r.release() end end)
+			rows[i] = r
+			return r
+		end
+		local function release(item)
+			if item.kind == "2D" then
+				H2D.removeSig(item.sig)
+			elseif A3DGroup.releaseFamily(item.sig) then
+				Target3D = nil
+				onSelected3D()
+			else
+				releaseTarget3D()
+			end
+			refreshAll()
+		end
+		local function kinds()
+			local out = {}
+			if A3DGroup.activeSignature then
+				out[#out + 1] = { kind = "3D", sig = A3DGroup.activeSignature, main = true }
+				for _, extra in ipairs(A3DGroup.extra) do out[#out + 1] = { kind = "3D", sig = extra.sig } end
+			end
+			for i = 1, H2D.count do out[#out + 1] = { kind = "2D", sig = H2D.sigs[i] } end
+			return out
 		end
 		local function update()
-			local scene = A3DGroup.activeSignature and A3DGroup.currentScene()
-			if not scene then
-				info.Text = A3DGroup.activeSignature and "No scene detected: the selection is not inside a map or level container." or "Select a 3D target to detect its scene."
+			local items = kinds()
+			if #items == 0 then
+				info.Text = "Nothing selected. Point at a target and press the Select Key."
 				holder.Visible = false
 				return
 			end
+			local scene = A3DGroup.activeSignature and A3DGroup.currentScene() or nil
 			local cam = Camera
 			local origin = cam and cam.CFrame.Position or Vector3.zero
-			local units, seen = {}, {}
+			local byKind = {}
+			local inside, outside = 0, 0
 			for i = 1, A3DGroup.count or 0 do
 				local part = A3DGroup.list[i]
-				if part and part.Parent and part:IsDescendantOf(scene) then
+				if part and part.Parent then
+					local sig = A3DGroup.sigOf[part] or A3DGroup.activeSignature
+					local bucket = byKind[sig]
+					if not bucket then
+						bucket = { units = {}, seen = {}, outside = 0 }
+						byKind[sig] = bucket
+					end
 					local ok, unit = pcall(A3DGroup.unitModel, part)
 					local key = (ok and unit) or part
-					if not seen[key] then
-						seen[key] = true
-						local hum = ok and unit and unit:FindFirstChildOfClass("Humanoid")
-						units[#units + 1] = { name = ok and unit and unit.Name or part.Name, part = part, dist = (part.Position - origin).Magnitude, hum = hum }
+					local isIn = not scene or part:IsDescendantOf(scene)
+					if not bucket.seen[key] then
+						bucket.seen[key] = true
+						if isIn then inside = inside + 1 else outside = outside + 1 end
+						if isIn then
+							bucket.units[#bucket.units + 1] = { name = ok and unit and unit.Name or part.Name, part = part, unit = ok and unit or nil,
+								dist = (part.Position - origin).Magnitude, hum = ok and unit and unit:FindFirstChildOfClass("Humanoid") }
+						else
+							bucket.outside = bucket.outside + 1
+						end
 					end
 				end
 			end
-			table.sort(units, function(a, b) return a.dist < b.dist end)
-			local outside = 0
-			for i = 1, A3DGroup.count or 0 do
-				local part = A3DGroup.list[i]
-				if part and part.Parent and not part:IsDescendantOf(scene) then outside = outside + 1 end
-			end
-			info.Text = string.format("Scene: %s  ·  %d targets%s", scene:GetFullName(), #units,
-				outside > 0 and string.format("  ·  %d parts outside %s", outside, Config.A3DSameScene and "(ignored)" or "(still tracked)") or "")
+			local head = {}
+			if scene then head[#head + 1] = "Scene: " .. scene:GetFullName() elseif A3DGroup.activeSignature then head[#head + 1] = "No scene detected" end
+			head[#head + 1] = #items .. (#items == 1 and " kind" or " kinds")
+			if A3DGroup.activeSignature then head[#head + 1] = inside .. (inside == 1 and " target" or " targets") end
+			if outside > 0 then head[#head + 1] = outside .. " outside the scene" .. (Config.A3DSameScene and " (ignored)" or "") end
+			local total2D = 0
+			for i = 1, H2D.count do total2D = total2D + (H2D.sigs[i].members or 0) end
+			if total2D > 0 then head[#head + 1] = total2D .. " on screen" end
+			info.Text = table.concat(head, "  ·  ")
 			holder.Visible = true
-			local shown = math.min(#units, 80)
-			for i = 1, shown do
-				local u = units[i]
-				local l = row(i)
-				l.Visible = true
-				local tracked = Target3D and Target3D.part and (Target3D.part == u.part or (u.hum and Target3D.part:IsDescendantOf(u.hum.Parent)))
-				l.Text = string.format("%s%s  ·  %s  ·  %.0f st%s", tracked and "> " or "", u.name, u.part.Name, u.dist,
-					u.hum and string.format("  ·  %.0f hp", u.hum.Health) or "")
-				l.TextColor3 = tracked and Theme.Accent or Theme.Text
+			local n = 0
+			local tracked = Target3D and Target3D.part
+			for _, item in ipairs(items) do
+				n = n + 1
+				local r = row(n)
+				r.frame.Visible = true
+				r.frame.BackgroundTransparency = 0
+				r.tag.Text = item.kind
+				r.x.Visible = true
+				r.release = function() release(item) end
+				local sig = item.sig
+				if item.kind == "3D" then
+					local bucket = byKind[sig] or { units = {}, outside = 0 }
+					table.sort(bucket.units, function(a, b) return a.dist < b.dist end)
+					r.text.Text = string.format("%s  ·  %s  ·  %d %s%s%s", sig.partName or "?", sig.className or "?", #bucket.units,
+						#bucket.units == 1 and "target" or "targets", bucket.outside > 0 and ("  ·  " .. bucket.outside .. " outside") or "", item.main and #items > 1 and "  ·  main" or "")
+					r.text.TextColor3 = Theme.Text
+					local shown = math.min(#bucket.units, 40)
+					for k = 1, shown do
+						local u = bucket.units[k]
+						n = n + 1
+						local c = row(n)
+						c.frame.Visible = true
+						c.frame.BackgroundTransparency = 1
+						c.tag.Text = ""
+						c.x.Visible = false
+						c.release = nil
+						local on = tracked and (tracked == u.part or (u.unit and tracked:IsDescendantOf(u.unit)))
+						c.text.Text = string.format("%s%s  ·  %s  ·  %.0f st%s", on and "> " or "   ", u.name, u.part.Name, u.dist,
+							u.hum and string.format("  ·  %.0f hp", u.hum.Health) or "")
+						c.text.TextColor3 = on and Theme.Accent or Theme.Sub
+					end
+					if #bucket.units > shown then
+						n = n + 1
+						local c = row(n)
+						c.frame.Visible = true
+						c.frame.BackgroundTransparency = 1
+						c.tag.Text = ""
+						c.x.Visible = false
+						c.release = nil
+						c.text.Text = "   " .. (#bucket.units - shown) .. " more"
+						c.text.TextColor3 = Theme.Sub
+					end
+				else
+					r.text.Text = string.format("%s  ·  %s  ·  %d on screen", sig.name or "?", sig.className or "?", sig.members or 0)
+					r.text.TextColor3 = Theme.Text
+				end
 			end
-			for i = shown + 1, #rows do rows[i].Visible = false end
-			if #units == 0 then
-				local l = row(1)
-				l.Visible = true
-				l.Text = "No targets inside this scene yet."
-				l.TextColor3 = Theme.Sub
+			for i = n + 1, #rows do
+				rows[i].frame.Visible = false
+				rows[i].release = nil
 			end
 		end
 		register(function() pcall(update) end, p)
@@ -31983,6 +31934,11 @@ do
 			end
 		end)
 	end
+	createButton(p, "Clear Selection", Theme.Off, function()
+		releaseTarget3D()
+		H2D.clearAll()
+		refreshAll()
+	end)
 
 	createSection(p, "Behavior")
 	createToggle(p, "Multi-Select", "A3DMulti", {
