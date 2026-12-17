@@ -10346,6 +10346,10 @@ function A3DGroup.rtt(now)
 		local raw, source
 		if N.dp.value and not N.dp.missing then
 			raw, source = N.dp.value, N.dp.frozen and "Data Ping, unchanged" or "Data Ping"
+			local median, deviation, count = G.netMedian(N.dp, now - 0.8, now)
+			if count and count >= 3 and math.abs(raw - median) > math.max(0.045, deviation * 4) then
+				raw = median
+			end
 		elseif ping > 0 then
 			raw, source = ping + 0.015, N.np.frozen and "network ping (estimate, unchanged)" or "network ping (estimate)"
 		elseif G.rttValue then
@@ -10813,12 +10817,30 @@ function A3DGroup.clearPrediction()
 	G.leadShown = nil
 end
 
-function A3DGroup.pingPredict(camera, part, now, base)
+-- Flight starts after the estimated processing delay. Solve for the moving
+-- point in studs, choosing the earliest positive time within the prediction window.
+function A3DGroup.flightTime(delta, velocity, delay, speed)
+	if not (speed > 0 and speed < math.huge) then return 0, false end
+	local p = delta + velocity * delay
+	local c = p:Dot(p)
+	if c <= 1e-8 then return 0, true end
+	local a, b = velocity:Dot(velocity) - speed * speed, p:Dot(velocity)
+	local det = b * b - a * c
+	if not (det >= 0) then return 0, false end
+	local denom = math.sqrt(det) - b
+	if denom <= 1e-6 then return 0, false end
+	local t = c / denom
+	if not (t > 0 and t <= 1) then return 0, false end
+	return t, true
+end
+
+function A3DGroup.pingPredict(camera, part, now, base, aimPosition)
 	local G = A3DGroup
 	local st, info = G.pp, G.ppInfo
 	local root = part.AssemblyRootPart or part
 	local position = root.Position
-	local distance = (part.Position - camera.CFrame.Position).Magnitude
+	local deltaAim = (aimPosition or part.Position) - camera.CFrame.Position
+	local distance = deltaAim.Magnitude
 	if not (distance < math.huge and position.Magnitude < math.huge) then
 		G.clearPrediction()
 		return Vector3.zero
@@ -10845,8 +10867,13 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	end
 	if moved then
 		if st.changeAt and now > st.changeAt then
-			local gap = math.min(now - st.changeAt, 0.25)
-			st.interval = st.interval and (st.interval + (gap - st.interval) * 0.2) or gap
+			local gap = now - st.changeAt
+			-- Resuming after an idle period isn't a slow replication tick.
+			if gap <= 0.2 then
+				local delta = gap - (st.interval or gap)
+				st.interval = (st.interval or gap) + delta * 0.2
+				st.jitter = (st.jitter or 0) * 0.8 + math.abs(delta) * 0.2
+			end
 		end
 		st.changePos, st.changeAt = position, now
 	end
@@ -10871,7 +10898,7 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		end
 		if den > 1e-6 then
 			measured = num / den
-			if measured.Magnitude > 300 then measured = nil end
+			if not (measured.Magnitude <= 300) then measured = nil end
 		end
 	end
 	local physics = root.AssemblyLinearVelocity
@@ -10894,12 +10921,20 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		velocity, quality = Vector3.zero, 0
 	end
 	if physics and physics.X * physics.X + physics.Z * physics.Z < 1 then
-		if st.physMoving or (st.changeAt and now - st.changeAt > math.max((st.interval or st.frame) * 1.5, 0.05)) then
+		if st.physMoving then
+			st.stopAt = now
+			-- Do not blend pre-brake velocity back in on the following frame.
+			table.clear(hist)
+			hist[1], n = { t = now, p = position }, 1
+			measured = nil
+		end
+		local still = now - (st.changeAt or now) > math.max((st.interval or st.frame) * 1.5, 0.05)
+		if still or (st.stopAt and now - st.stopAt < window and (not moved or now == st.stopAt)) then
 			velocity = Vector3.new(0, physics.Y, 0)
 		end
 		st.physMoving = false
 	elseif physics then
-		st.physMoving = true
+		st.physMoving, st.stopAt = true, nil
 	end
 	-- Allow the first position, latency and motion estimates to settle together.
 	local elapsed = math.clamp((now - st.start) / st.warmTime, 0, 1)
@@ -10915,37 +10950,59 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	local frame = Flick3DState.frameDt or 1 / 60
 	st.frame += (frame - st.frame) * (1 - math.exp(-math.max(dt, 0) * 12))
 	local flat = Vector3.new(velocity.X, 0, velocity.Z)
-	if st.vel and dt > 1e-3 and st.src == src then
+	local turn = st.vel and st.vel.Magnitude > 1 and (planar < 0.5 or st.vel:Dot(flat) < 0)
+	if turn or st.src ~= src or planar < 0.5 then
+		st.acc = Vector3.zero
+		if turn then st.turnAt = now end
+	elseif st.vel and dt > 1e-3 then
 		local raw = (flat - st.vel) / dt
 		if raw.Magnitude > 250 then raw = raw.Unit * 250 end
 		st.acc = (st.acc or Vector3.zero):Lerp(raw, 1 - math.exp(-dt * 8))
 	end
-	st.dv = st.vel and (flat - st.vel).Magnitude or 0
 	st.vel, st.src = flat, src
 	local rtt = G.rtt(now)
-	local server = math.clamp(st.interval or st.frame, 1 / 60, 0.2)
+	local server = math.clamp(st.interval or st.frame, 1 / 240, 0.2)
+	local stale = now - (st.changeAt or now)
+	local gap = math.max(0, stale - math.max(st.frame * 1.5, server * 1.25))
+	local freshness = math.clamp(1 - math.max(0, gap - 0.08) / 0.25, 0, 1)
+	st.freshness = freshness
+	local netJitter = math.max(G.pingJitter, G.net and G.net.dp.jitter or 0)
+	local noise = netJitter + (st.jitter or 0)
+	local confidence = math.clamp(quality / (1 + noise * 6), 0, 1)
+	local recovery = math.clamp((now - (st.turnAt or now - 1)) / 0.12, 0, 1)
+	local factor = (0.55 + 0.45 * confidence) * (0.65 + 0.35 * recovery)
+	-- The measured click-to-effect delay can overlap network processing.
+	-- Only blend the timing residual from independent, unambiguous samples.
+	local fixed = (base or 0) + (server + st.frame) * 0.5
+	local weight = W.weight * confidence
+	if W.learned and weight > 0 then
+		local residual = math.clamp(W.learned - fixed, -0.15, 0.2)
+		fixed += residual * weight
+	end
+	local delay = math.clamp(rtt + fixed + math.min(gap, 0.12), 0, 1.2)
 	local speed = W.kind == "Projectile" and W.speed or 0
-	local flight = speed > 0 and math.min(distance / speed, 1) or 0
-	local adapt = 1 - math.exp(-dt * 10)
+	local flight, reachable = 0, true
+	if speed > 0 then
+		local v = airborne and velocity or flat
+		flight, reachable = G.flightTime(deltaAim, v * freshness, delay, speed)
+		flight *= W.reliability
+	end
+	local adapt = 1 - math.exp(-dt * 14)
 	st.travel = (st.travel or 0) + (flight - (st.travel or 0)) * adapt
 	local travel = st.travel
-	local horizon = math.clamp((base or 0) + rtt + server + st.frame * 0.5 + travel, 0, 1.2 + travel)
-	local confidence = math.clamp(quality / (1 + G.pingJitter * 5), 0, 1)
-	local goal = Vector3.zero
-	local t = 0
-	if planar >= 0.5 or airborne or (st.acc and st.acc.Magnitude > 4) then
+	local goal, t, limited = Vector3.zero, 0, false
+	if planar >= 0.5 or airborne then
 		local cap = math.clamp(distance * 0.18, 0.5, 8) + planar * travel
-		t = math.min(horizon * (0.5 + 0.5 * confidence), cap / math.max(planar, 0.01))
-		if W.learned and W.weight > 0 then
-			local want = math.clamp(math.max(0, W.learned + rtt) + travel, horizon * 0.5, horizon * 1.6)
-			t = math.min(t + (want - t) * W.weight, cap / math.max(planar, 0.01))
-		end
+		local horizon = (delay + travel) * factor
+		t = math.min(horizon, cap / math.max(planar, 0.01))
+		limited = t < horizon
 		local y = 0
 		if airborne then y = math.clamp(velocity.Y * t - 0.5 * workspace.Gravity * t * t, -6, 6) end
 		goal = Vector3.new(velocity.X * t, y, velocity.Z * t)
 		if st.acc then
-			local bend = st.acc * (0.5 * t * t * confidence * warm)
-			if bend.Magnitude > 4 then bend = bend.Unit * 4 end
+			local bend = st.acc * (0.5 * math.min(t, 0.2) ^ 2 * confidence * recovery * warm)
+			local limit = math.min(2, planar * t * 0.4)
+			if bend.Magnitude > limit then bend = bend.Unit * limit end
 			goal += bend
 		end
 	end
@@ -10962,9 +11019,9 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		extra = Vector3.new(0, math.min(0.5 * W.drop * travel * travel, 8, distance * 0.12), 0)
 		goal += extra
 	end
-	if W.bn >= 3 then
+	if W.kind == "Hitscan" and W.bn >= 5 and W.reference ~= "Mixed" then
 		local mean = W.bx * W.bx + W.by * W.by
-		local trust = math.clamp((W.bn - 2) / 6, 0, 1) / (1 + W.bvar / math.max(mean, 1e-6))
+		local trust = W.reliability * math.clamp((W.bn - 4) / 8, 0, 1) / (1 + W.bvar / math.max(mean, 1e-6))
 		if trust > 0.05 then
 			local cf = camera.CFrame
 			local fix = (cf.RightVector * W.bx + cf.UpVector * W.by) * distance * trust
@@ -10973,20 +11030,14 @@ function A3DGroup.pingPredict(camera, part, now, base)
 			extra -= fix
 		end
 	end
-	-- Compensate short replication gaps before smoothing, never on top of
-	-- the filtered offset. Decay stale velocity instead of extending it forever.
-	local stale = now - (st.changeAt or now)
-	local gap = math.max(0, stale - math.max(st.frame * 1.5, server))
-	if gap > 0 and planar >= 0.5 then
-		local trust = math.clamp(1 - math.max(0, gap - 0.12) / 0.28, 0, 1)
-		goal = extra + (goal - extra + flat * math.min(gap, 0.12)) * trust
-	end
+	-- Fade stale motion before filtering and also suppress relative lead.
+	if planar >= 0.5 or airborne then goal = extra + (goal - extra) * freshness end
 	goal *= warm
 	local offset = st.offset
-	local reverse = goal:Dot(offset) < 0
-	local alpha = 1 - math.exp(-dt * (reverse and 45 or 22))
+	local reverse = turn or recovery < 0.5 or goal:Dot(offset) < 0
+	local alpha = 1 - math.exp(-dt * (reverse and 55 or 22))
 	local maxLead = math.clamp(distance * 0.3, 3, 14)
-	if goal.Magnitude > maxLead then goal = goal.Unit * maxLead end
+	if goal.Magnitude > maxLead then goal, limited = goal.Unit * maxLead, true end
 	offset = offset:Lerp(goal, alpha)
 	if not Flick3DState.finite(offset.X, offset.Y, offset.Z) then
 		Flick3DState.hold(0.1)
@@ -10996,10 +11047,12 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	if offset.Magnitude > maxLead then offset = offset.Unit * maxLead end
 	st.offset = offset
 	st.extra = (st.extra or Vector3.zero):Lerp(extra * warm, alpha)
-	st.lead = (st.lead or 0) + (t * warm - (st.lead or 0)) * alpha
+	st.lead = (st.lead or 0) + (t * warm * freshness - (st.lead or 0)) * alpha
+	info.delay, info.jitter, info.reachable = delay, noise, reachable
+	info.limited, info.airborne = limited, airborne
 	info.stale, info.warm = stale, warm
 	info.lead, info.speed, info.distance, info.time = st.lead, planar, distance, now
-	info.confidence, info.server, info.travel, info.rtt = confidence * warm, server, travel, rtt
+	info.confidence, info.server, info.travel, info.rtt = confidence * warm * freshness, server, travel, rtt
 	info.samples, info.measured = n, measured ~= nil
 	info.accel = st.acc and st.acc.Magnitude or 0
 	info.weapon, info.part = W, part
@@ -11042,7 +11095,7 @@ function A3DGroup.leadArm(camera, part, base, lead)
 end
 
 function A3DGroup.leadFinal(camera, part, base, pred, rel)
-	local distance = (part.Position - camera.CFrame.Position).Magnitude
+	local distance = (base - camera.CFrame.Position).Magnitude
 	local cap = math.clamp(distance * 0.3, 3, 14)
 	if pred.Magnitude > cap then pred = pred.Unit * cap end
 	local relCap = math.clamp(distance * 0.15, 1, 8)
@@ -11050,12 +11103,15 @@ function A3DGroup.leadFinal(camera, part, base, pred, rel)
 	if not Flick3DState.finite(pred.X, pred.Y, pred.Z, rel.X, rel.Y, rel.Z) then pred, rel = Vector3.zero, Vector3.zero end
 	local st = A3DGroup.pp
 	local arm = Config.A3DPredArm and A3DGroup.leadArm(camera, part, base, pred - (st.extra or Vector3.zero))
-	local strength = st.warm or 0
+	local strength = (st.warm or 0) * (st.freshness or 0)
 	local mix = 1 - math.exp(-18 * (st.dt or 0))
 	st.arm = (st.arm or Vector3.zero):Lerp(arm and (arm - base) * strength or Vector3.zero, mix)
 	st.rel = (st.rel or Vector3.zero):Lerp(rel * strength, mix)
 	local offset = pred + st.arm + st.rel
-	if offset.Magnitude > cap then offset = offset.Unit * cap end
+	if offset.Magnitude > cap then
+		offset = offset.Unit * cap
+		A3DGroup.ppInfo.limited = true
+	end
 	A3DGroup.leadShown = { model = part:FindFirstAncestorOfClass("Model"), offset = offset, at = clock(), weapon = st.weapon }
 	return base + offset
 end
@@ -11075,164 +11131,252 @@ function A3DGroup.weapon(key)
 	local W = A3DGroup.wlBank[key]
 	if not W then
 		W = { key = key, kind = "Unknown", shots = 0, tracers = 0, moving = 0, speed = 0, drop = 0,
-			bx = 0, by = 0, bvar = 0, bn = 0, hits = {}, miss = {}, info = 0, weight = 0 }
+			bx = 0, by = 0, bvar = 0, bn = 0, info = 0, weight = 0, reliability = 0,
+			observed = 0, rejected = 0, ambiguous = 0, crossings = 0, reference = "Unknown",
+			speeds = {}, drops = {}, timings = {}, delays = {}, errorsX = {}, errorsY = {} }
 		A3DGroup.wlBank[key] = W
 	end
 	return W
 end
 
-function A3DGroup.weaponLearnT(W, model, rtt)
-	local total, hitsTotal = 0, 0
-	for b = 1, 28 do
-		total += (W.hits[b] or 0) + (W.miss[b] or 0)
-		hitsTotal += W.hits[b] or 0
+-- Small per-tool windows. The median resists single effects from another player.
+function A3DGroup.observeValue(list, value, limit)
+	if #list >= limit then table.remove(list, 1) end
+	list[#list + 1] = value
+	local sorted = table.clone(list)
+	table.sort(sorted)
+	local n = #sorted
+	local a, b = math.ceil(n / 2), math.floor(n / 2) + 1
+	local median = (sorted[a] + sorted[b]) * 0.5
+	local sum = 0
+	for i, v in ipairs(sorted) do
+		sorted[i] = math.abs(v - median)
+		sum += (v - median) ^ 2
 	end
-	W.info = total
-	if total < 3 or hitsTotal < 1 then
-		W.learned, W.weight = nil, 0
-		return
-	end
-	local lo = math.clamp(math.floor((0.3 - (rtt or 0)) / 0.05) + 1, 1, 28)
-	local mb = math.clamp(math.floor(((model or 0) + 0.3) / 0.05) + 1, lo, 28)
-	local best, bestScore = mb, -1
-	local scores, sum = {}, 0
-	for b = lo, 28 do
-		local h = (W.hits[b] or 0) + 0.5 * ((W.hits[b - 1] or 0) + (W.hits[b + 1] or 0))
-		local m = (W.miss[b] or 0) + 0.25 * ((W.miss[b - 1] or 0) + (W.miss[b + 1] or 0))
-		local score = (0.5 + h) / (2 + h + m) - math.abs(b - mb) * 0.004
-		scores[b] = score
-		sum += score
-		if score > bestScore then best, bestScore = b, score end
-	end
-	local shift = 0
-	local s0, s2 = scores[best - 1], scores[best + 1]
-	if s0 and s2 then
-		local den = s0 - 2 * bestScore + s2
-		if den < -1e-6 then shift = math.clamp(0.5 * (s0 - s2) / den, -0.5, 0.5) end
-	end
-	local raw = (best - 0.5 + shift) * 0.05 - 0.3
-	local contrast = math.clamp((bestScore - sum / (29 - lo)) / 0.2, 0, 1)
-	W.learned = W.learned and (W.learned + (raw - W.learned) * 0.4) or raw
-	W.weight = math.clamp(hitsTotal / (hitsTotal + 4), 0, 0.85) * (0.35 + 0.65 * contrast)
+	table.sort(sorted)
+	return median, (sorted[a] + sorted[b]) * 0.5, math.sqrt(sum / n)
+end
+
+function A3DGroup.weaponLearnT(W, residual)
+	local center, mad, rms = A3DGroup.observeValue(W.timings, residual, 16)
+	W.info = #W.timings
+	W.timeNoise = math.max(1.4826 * mad, rms * 0.4)
+	if W.info < 4 then return end
+	local confidence = math.min(0.75, (W.info - 3) / 12) / (1 + (W.timeNoise / 0.055) ^ 2)
+	W.learned = W.learned and W.learned + math.clamp(center - W.learned, -0.025, 0.025) or center
+	W.weight = confidence * W.reliability
 end
 
 function A3DGroup.weaponKind(W)
-	local kind = "Unknown"
-	if W.moving >= 2.6 and W.moving >= W.tracers and (W.speedSpread or 1) <= 0.35 then
+	local total = W.moving + W.tracers
+	local share = W.moving / math.max(total, 0.001)
+	local kind, certainty = "Unknown", 0
+	if W.moving >= 2.6 and share >= 0.65 and (W.speedSpread or 1) <= 0.3 then
 		kind = "Projectile"
-	elseif W.tracers >= 1.8 and W.tracers > W.moving then
+		certainty = share * math.min(W.moving / 4, 1) / (1 + (W.speedSpread / 0.25) ^ 2)
+	elseif W.tracers >= 1.8 and share <= 0.35 then
 		kind = "Hitscan"
+		certainty = (1 - share) * math.min(W.tracers / 4, 1)
 	end
-	if kind ~= W.kind and (kind == "Projectile" or W.kind == "Projectile") then
-		table.clear(W.hits)
-		table.clear(W.miss)
-		W.learned, W.weight, W.info = nil, 0, 0
+	if kind ~= W.kind then
+		table.clear(W.timings)
+		W.learned, W.weight, W.info, W.timeNoise = nil, 0, 0, nil
+		if W.kind == "Hitscan" then
+			table.clear(W.errorsX)
+			table.clear(W.errorsY)
+			W.bn, W.bx, W.by, W.bvar = 0, 0, 0, 0
+		end
 	end
-	W.kind = kind
+	W.kind, W.reliability = kind, certainty
 end
 
--- A single click may produce several beams, decals and particles. Choose
--- one observed path per click; an unrelated part is not hitscan evidence.
-function A3DGroup.weaponRay(s, M, I, motion)
-	local dir = I - M
-	local length = dir.Magnitude
-	if not (length > 1 and length < math.huge) then return end
-	local aim = I - s.origin
-	local along = aim:Dot(s.dir)
-	local miss = (aim - s.dir * along).Magnitude
-	local near = (M - s.origin).Magnitude
-	if along <= 0 or dir.Unit:Dot(s.dir) < 0.5 or miss > 3 + along * 0.12 then return end
-	local score = miss / (along + 1) + 0.003 * near
-	if s.best then
-		if s.best.motion and not motion then return end
-		if (s.best.motion == nil) == (motion == nil) and score >= s.best.score then return end
+-- Fit the visible path over the entire sample span. A moving decoration
+-- with a discontinuity or a large lateral residual is weak evidence.
+function A3DGroup.weaponFit(pos)
+	local n = #pos
+	if n < 3 then return end
+	local start, finish = pos[1], pos[n]
+	local span = finish[1] - start[1]
+	local delta = finish[2] - start[2]
+	local length = delta.Magnitude
+	if not (span > 0.02 and span < 0.6 and length > 3 and length < math.huge) then return end
+	local num, den, distinct = 0, 0, 0
+	for i = 2, n - 1 do
+		local t = pos[i][1] - start[1]
+		if t <= 0 or t >= span then return end
+		local k = 0.5 * t * (span - t)
+		local dy = pos[i][2].Y - start[2].Y - delta.Y * (t / span)
+		num += dy * k
+		den += k * k
+		if (pos[i][2] - pos[i - 1][2]).Magnitude > 0.001 then distinct += 1 end
 	end
-	s.best = { score = score, motion = motion, origin = M, finish = I, dir = dir.Unit, length = length }
+	if distinct < 1 or den < 1e-9 then return end
+	local drop = math.clamp(num / den, 0, 400)
+	local initial = delta / span + Vector3.new(0, 0.5 * drop * span, 0)
+	local speed = initial.Magnitude
+	if not (speed > 40 and speed < 10000) then return end
+	local err = 0
+	for i = 2, n - 1 do
+		local t = pos[i][1] - start[1]
+		local expected = start[2] + initial * t - Vector3.new(0, 0.5 * drop * t * t, 0)
+		err += (pos[i][2] - expected).Magnitude ^ 2
+	end
+	local scatter = math.sqrt(err / (n - 2)) / length
+	if not (scatter < 0.08) then return end
+	return { speed = speed, dir = initial.Unit, drop = drop, scatter = scatter, samples = n, span = span }
+end
+
+-- Compare screen center and pointer without changing input. When they coincide
+-- the two models are indistinguishable and get no vote.
+function A3DGroup.weaponMatch(s, M, I, motion, at)
+	local delta = I - M
+	local length = delta.Magnitude
+	if not (length > 1 and length < math.huge) then return end
+	local u = motion and motion.dir or delta.Unit
+	local endPoint = motion and M + u * length or I
+	local aim = endPoint - s.origin
+	local near = (M - s.origin).Magnitude
+	if s.localPos then near = math.min(near, (M - s.localPos).Magnitude) end
+	if not (near < (motion and 15 or 20)) then return end
+	local function errorTo(dir)
+		local depth = aim:Dot(dir)
+		if depth <= 0 or u:Dot(dir) < 0.5 then return math.huge end
+		return (aim - dir * depth).Magnitude / (depth + 1)
+	end
+	local pointer = errorTo(s.dir)
+	local center = s.center and errorTo(s.center) or math.huge
+	local dir = center < pointer and s.center or s.dir
+	local errorRatio = math.min(pointer, center)
+	if not (errorRatio <= 0.12 + 3 / math.max(aim.Magnitude, 1)) then return end
+	local source
+	if s.center and (s.dir - s.center).Magnitude > 0.02 and math.abs(pointer - center) > 0.012 then
+		source = center < pointer and "Center" or "Cursor"
+	end
+	local delay = at and at - s.t or nil
+	if delay and (delay < 0 or delay > 0.35) then return end
+	local mismatch = delay and math.abs(delay - (s.W.delay or 0)) or 0
+	local score = errorRatio + 0.003 * near + 0.25 * mismatch + (motion and motion.scatter or 0)
+	return { score = score, motion = motion, origin = M, finish = I, dir = u, length = length,
+		ref = dir, source = source, delay = delay, errorRatio = errorRatio }
+end
+
+function A3DGroup.weaponRay(s, M, I, motion, at)
+	local G = A3DGroup
+	local path, runner
+	-- New effects can belong to an earlier pending click, especially in a burst.
+	if at then
+		local winner
+		for i = #G.wlShots, 1, -1 do
+			local pending = G.wlShots[i]
+			if at - pending.t > 0.35 then break end
+			if pending.t <= at then
+				local candidate = G.weaponMatch(pending, M, I, motion, at)
+				if candidate and (not path or candidate.score < path.score) then
+					runner, path, winner = path, candidate, pending
+				elseif candidate and (not runner or candidate.score < runner.score) then
+					runner = candidate
+				end
+			end
+		end
+		if not winner then return end
+		s = winner
+		path.ambiguous = runner and runner.score - path.score < 0.012
+	else
+		path = G.weaponMatch(s, M, I, motion)
+	end
+	if not path then return end
+	if s.best then
+		local old = s.best
+		-- A clean moving trace carries more information than a cosmetic line.
+		local oldRank = old.score - (old.motion and 0.035 or 0)
+		local rank = path.score - (motion and 0.035 or 0)
+		if not motion and not old.motion and (path.dir - old.dir).Magnitude > 0.025 then
+			s.multi = true
+		end
+		if rank >= oldRank then return end
+	end
+	s.best = path
 end
 
 function A3DGroup.weaponEvidence(s)
-	local W, best = s.W, s.best
-	if not best then return end
+	local G, W, path = A3DGroup, s.W, s.best
+	if not path then
+		W.rejected += 1
+		W.reason = "No matching local trace"
+		return false
+	end
+	if path.ambiguous then
+		W.ambiguous += 1
+		W.reason = "Trace matches multiple clicks"
+		return false
+	end
+	W.observed += 1
 	W.moving, W.tracers = W.moving * 0.9, W.tracers * 0.9
-	if best.motion then
-		A3DGroup.weaponMotion(W, best.motion)
-		return
-	end
-	local I = best.finish
-	W.tracers += 1
-	local along = (I - s.origin):Dot(s.dir)
-	if along > 5 then
-		local e = I - (s.origin + s.dir * along)
-		local bx, by = e:Dot(s.cf.RightVector) / along, e:Dot(s.cf.UpVector) / along
-		if math.abs(bx) < 0.12 and math.abs(by) < 0.12 then
-			W.bn += 1
-			local k = 1 / math.min(W.bn, 8)
-			W.bx += (bx - W.bx) * k
-			W.by += (by - W.by) * k
-			W.bvar += ((bx - W.bx) ^ 2 + (by - W.by) ^ 2 - W.bvar) * k
+	if path.delay then W.delay, W.delayNoise = G.observeValue(W.delays, path.delay, 15) end
+	if path.source then
+		W.center = (W.center or 0) * 0.9 + (path.source == "Center" and 1 or 0)
+		W.cursor = (W.cursor or 0) * 0.9 + (path.source == "Cursor" and 1 or 0)
+		local total = W.center + W.cursor
+		if total > 2.5 then
+			local share = W.center / total
+			W.reference = share > 0.75 and "Center" or (share < 0.25 and "Cursor" or "Mixed")
 		end
 	end
-	A3DGroup.weaponKind(W)
-end
-
-function A3DGroup.weaponMotion(W, motion)
-	local v, pos = motion.speed, motion.pos
-	local first, last = pos[1], pos[#pos]
-	W.moving += 1
-	W.speeds = W.speeds or {}
-	table.insert(W.speeds, v)
-	if #W.speeds > 7 then table.remove(W.speeds, 1) end
-	local sorted = table.clone(W.speeds)
-	table.sort(sorted)
-	local n = #sorted
-	W.speed = sorted[math.ceil(n / 2)]
-	W.speedSpread = n >= 3 and (sorted[math.ceil(n * 0.75)] - sorted[math.max(1, math.floor(n * 0.25))]) / W.speed or 1
-	if #pos >= 3 then
-		local mid = pos[math.floor(#pos / 2) + 1]
-		local t1, t2, t3 = first[1], mid[1], last[1]
-		if t2 - t1 > 0.01 and t3 - t2 > 0.01 then
-			local a = 2 * ((last[2].Y - mid[2].Y) / (t3 - t2) - (mid[2].Y - first[2].Y) / (t2 - t1)) / (t3 - t1)
-			local g = math.clamp(-a, 0, 400)
-			W.drops = W.drops or {}
-			table.insert(W.drops, g)
-			if #W.drops > 7 then table.remove(W.drops, 1) end
-			local ds = table.clone(W.drops)
-			table.sort(ds)
-			W.drop = ds[math.ceil(#ds / 2)]
+	local m = path.motion
+	if m then
+		W.moving += 1
+		local speed, mad, rms = G.observeValue(W.speeds, m.speed, 11)
+		W.speed = speed
+		W.speedSpread = #W.speeds >= 3 and math.max(mad * 1.4826, rms * 0.25) / speed or 1
+		if m.samples >= 4 and m.span >= 0.05 and m.scatter < 0.035 then
+			local drop, noise = G.observeValue(W.drops, m.drop, 11)
+			W.drop = #W.drops >= 3 and noise < math.max(10, drop * 0.25) and drop or 0
+		end
+	else
+		W.tracers += 1
+		local v = path.finish - s.origin
+		local along = v:Dot(path.ref)
+		if along > 5 and not s.multi and W.reference ~= "Mixed" then
+			local e = (v - path.ref * along) / along
+			local bx, by = e:Dot(s.cf.RightVector), e:Dot(s.cf.UpVector)
+			if math.abs(bx) < 0.12 and math.abs(by) < 0.12 then
+				local x, _, sx = G.observeValue(W.errorsX, bx, 15)
+				local y, _, sy = G.observeValue(W.errorsY, by, 15)
+				W.bx, W.by, W.bvar, W.bn = x, y, sx * sx + sy * sy, #W.errorsX
+			end
 		end
 	end
-	A3DGroup.weaponKind(W)
+	G.weaponKind(W)
+	W.reason = W.kind == "Unknown" and "Insufficient or inconsistent paths" or "Path observed"
+	return true
 end
 
 function A3DGroup.weaponObj(s, o)
 	local pos = o.pos
-	local shooter = s.origin
-	local char = LocalPlayer.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local function near(p)
-		local d = (p - shooter).Magnitude
-		if hrp then d = math.min(d, (p - hrp.Position).Magnitude) end
+		local d = (p - s.origin).Magnitude
+		if s.localPos then d = math.min(d, (p - s.localPos).Magnitude) end
 		return d
 	end
 	if o.beam then
 		local a, b = o.a, o.b
 		if a and b then
 			if near(a) > near(b) then a, b = b, a end
-			if near(a) < 20 and (b - a).Magnitude > 4 then A3DGroup.weaponRay(s, a, b) end
+			if (b - a).Magnitude > 4 then A3DGroup.weaponRay(s, a, b, nil, o.at) end
 		end
 		return
 	end
-	if #pos < 2 then return end
+	if #pos == 0 then return end
 	local first, last = pos[1], pos[#pos]
-	local span = last[1] - first[1]
 	local moved = (last[2] - first[2]).Magnitude
-	if span > 0.02 and moved > 3 and moved / span > 40 and near(first[2]) < 15 then
-		if #pos >= 3 then
-			A3DGroup.weaponRay(s, first[2], last[2], { speed = moved / span, pos = pos })
+	if moved > 1 then
+		local fit = A3DGroup.weaponFit(pos)
+		if fit then
+			fit.ended = o.ended
+			A3DGroup.weaponRay(s, first[2], last[2], fit, o.at)
 		end
 		return
 	end
-	if moved > 1 then return end
 	local size = o.size
 	local dims = { size.X, size.Y, size.Z }
 	table.sort(dims)
@@ -11242,55 +11386,99 @@ function A3DGroup.weaponObj(s, o)
 		local axis = size.X >= size.Y and size.X >= size.Z and cf.RightVector or (size.Y >= size.Z and cf.UpVector or cf.LookVector)
 		local a, b = cf.Position + axis * (long / 2), cf.Position - axis * (long / 2)
 		if near(a) > near(b) then a, b = b, a end
-		if near(a) < 20 then A3DGroup.weaponRay(s, a, b) end
+		A3DGroup.weaponRay(s, a, b, nil, o.at)
 		return
 	end
 end
 
-function A3DGroup.weaponResolve(s)
-	local W = s.W
-	W.shots += 1
-	A3DGroup.weaponEvidence(s)
-	local path = s.best
-	if not (path and s.part and #s.track > 0) then return end
-	if path.motion and W.kind ~= "Projectile" then return end
+-- Search the observed, oriented part rather than a sphere around its root.
+-- Also test the nearest point between samples for fast lateral movement.
+function A3DGroup.weaponCrossing(s, path)
 	local O, u = path.origin, path.dir
-	local best, bestD
-	local falls = W.kind == "Projectile" and W.speed > 0 and W.drop > 1
-	-- Test the actual part at each sample, including rotation, size and
-	-- animation. A tracer stopping before the box cannot establish timing.
-	for _, e in ipairs(s.track) do
-		local cf, size = e[2], e[3]
+	local m = path.motion
+	local best, bestD, flight, firstCross, lastCross
+	local function evaluate(t, cf, size)
 		local v = cf.Position - O
-		if falls then
-			local tt = math.min(v.Magnitude / W.speed, 1)
-			local lift = Vector3.new(0, math.min(0.5 * W.drop * tt * tt, 8), 0)
-			cf, v = cf + lift, v + lift
-		end
-		local d = (v - u * v:Dot(u)).Magnitude
-		if d <= size.Magnitude * 0.5 and (not bestD or d < bestD) then
-			local intersects, depth = H2D.lim.rayBox(O, u, cf, size)
-			if intersects and depth > 0 and (path.motion or depth <= path.length + 0.05) then
-				best, bestD = e[1], d
+		local travel = 0
+		if m then
+			travel = math.max(0, v:Dot(u) / m.speed)
+			if travel > 1 then return end
+			if s.W.drop > 1 then
+				local lift = Vector3.new(0, math.min(0.5 * s.W.drop * travel * travel, 8), 0)
+				cf, v = cf + lift, v + lift
 			end
 		end
+		local along = v:Dot(u)
+		local d = (v - u * along).Magnitude
+		if d <= size.Magnitude * 0.5 then
+			local inside, depth = H2D.lim.rayBox(O, u, cf, size)
+			if inside and depth > 0 and ((m and not m.ended) or depth <= path.length + 0.05) then
+				firstCross = math.min(firstCross or t, t)
+				lastCross = math.max(lastCross or t, t)
+				if not bestD or d < bestD then best, bestD, flight = t, d, travel end
+			end
+		end
+		return v - u * along
 	end
-	if not bestD then return end
-	W.crossings = (W.crossings or 0) + 1
-	-- Stationary objects inform geometry only, never the timing estimate.
-	if not s.hum or not s.moving or #s.track < 4 or best >= s.win - 0.02 then return end
-	local travel = (W.kind == "Projectile" and W.speed > 0) and math.min(s.distance / W.speed, 1) or 0
-	local b = math.clamp(math.floor((best - travel - (s.rtt or 0) + 0.3) / 0.05) + 1, 1, 28)
-	for k = 1, 28 do
-		if W.hits[k] then W.hits[k] *= 0.97 end
-		if W.miss[k] then W.miss[k] *= 0.97 end
+	local prev, lastDelta
+	local lateral, broken = 0, false
+	for _, e in ipairs(s.track) do
+		local delta = evaluate(e[1], e[2], e[3])
+		if prev and lastDelta and delta then
+			local step = delta - lastDelta
+			local span = e[1] - prev[1]
+			local sq = step:Dot(step)
+			if span <= 0 or span > 0.1 or (e[2].Position - prev[2].Position).Magnitude > math.max(6, span * 300) then
+				broken = true
+			elseif sq > 1e-8 then
+				lateral += math.sqrt(sq)
+				local f = -lastDelta:Dot(step) / sq
+				if f > 0.001 and f < 0.999 then
+					evaluate(prev[1] + span * f, prev[2]:Lerp(e[2], f), prev[3]:Lerp(e[3], f))
+				end
+			end
+		end
+		prev, lastDelta = e, delta
 	end
-	if s.hit then
-		W.hits[b] = (W.hits[b] or 0) + 1
-	else
-		W.miss[b] = (W.miss[b] or 0) + 1
+	return best, flight, lateral, broken, firstCross and lastCross - firstCross or 0
+end
+
+function A3DGroup.weaponResolve(s)
+	local W, G = s.W, A3DGroup
+	W.shots += 1
+	if not G.weaponEvidence(s) then return end
+	local path = s.best
+	if not (s.part and #s.track > 0) then return end
+	local best, travel, lateral, broken, width = G.weaponCrossing(s, path)
+	if not best then
+		W.reason = "No local intersection"
+		return
 	end
-	A3DGroup.weaponLearnT(W, s.lead - travel - (s.rtt or 0), s.rtt or 0)
+	W.crossings += 1
+	-- No negative labels from unchanged health. Health changes by themselves
+	-- cannot establish who caused them or how the server evaluated a shot.
+	if s.multi or s.ambiguous then
+		W.ambiguous += 1
+		W.reason = s.multi and "Multiple directions" or "Overlapping health observations"
+		return
+	end
+	if not s.hit then W.reason = "Intersection only" return end
+	if not s.hum or not s.moving or #s.track < 4 or broken or lateral < 0.5 or width > 0.22
+		or best <= 0.005 or best >= s.track[#s.track][1] - 0.005 then
+		W.reason = "Motion does not constrain timing"
+		return
+	end
+	if W.reliability < 0.45 or (path.motion ~= nil) ~= (W.kind == "Projectile") then
+		W.reason = "Waiting for consistent paths"
+		return
+	end
+	local residual = best - travel - s.rtt
+	if residual < -0.25 or residual > 0.35 or (type(s.hit) == "number" and best > s.hit + 0.15) then
+		W.reason = "Timing outside observation window"
+		return
+	end
+	G.weaponLearnT(W, residual)
+	W.reason = W.weight > 0 and "Timing updated" or "Collecting timing samples"
 end
 
 function A3DGroup.weaponSeen(inst)
@@ -11306,27 +11494,90 @@ function A3DGroup.weaponSeen(inst)
 	if m and m ~= char and m:FindFirstChildOfClass("Humanoid") then return end
 	s.objs = s.objs or {}
 	if #s.objs >= 12 then return end
-	s.objs[#s.objs + 1] = { inst = inst, at = clock(), pos = {}, beam = beam }
+	local o = { inst = inst, at = clock(), pos = {}, beam = beam }
+	-- A one-frame trace may already be gone by the next Heartbeat.
+	if beam then
+		local a, b = inst.Attachment0, inst.Attachment1
+		if a and b then o.a, o.b = a.WorldPosition, b.WorldPosition end
+	else
+		o.pos[1] = { 0, inst.Position }
+		o.size, o.cf = inst.Size, inst.CFrame
+	end
+	s.objs[#s.objs + 1] = o
+end
+
+function A3DGroup.weaponHealth(shots, hum, now)
+	local candidate, count = nil, 0
+	for _, other in ipairs(shots) do
+		local age = now - other.t
+		if other.hum == hum and not other.hit and age >= 0.015 and age <= other.win then
+			count += 1
+			if candidate then
+				candidate.ambiguous, other.ambiguous = true, true
+			end
+			candidate = other
+		end
+	end
+	if count == 1 and not candidate.ambiguous then candidate.hit = now - candidate.t end
+end
+
+function A3DGroup.weaponStop()
+	local G = A3DGroup
+	if G.wlConn then G.wlConn:Disconnect() end
+	if G.wlAdd then G.wlAdd:Disconnect() end
+	G.wlConn, G.wlAdd = nil, nil
+	table.clear(G.wlShots)
+	table.clear(G.wlHp)
+end
+
+function A3DGroup.weaponReset(W)
+	local G = A3DGroup
+	for i = #G.wlShots, 1, -1 do
+		if G.wlShots[i].W == W then table.remove(G.wlShots, i) end
+	end
+	if #G.wlShots == 0 then G.weaponStop() end
+	G.wlBank[W.key] = nil
+	if G.pp.weapon == W then G.clearPrediction() end
+	if G.areaState.weapon == W then
+		table.clear(G.areaState)
+		table.clear(G.areaInfo)
+	end
+end
+
+function A3DGroup.weaponReport(W)
+	local lines = {
+		string.format("%s  |  %s (model score %.0f/100)  |  reference %s", W.key, W.kind, W.reliability * 100, W.reference),
+		string.format("%d clicks  |  %d matched  |  %d no trace  |  %d ambiguous", W.shots, W.observed, W.rejected, W.ambiguous),
+		string.format("%d local intersections  |  %d timing samples in window", W.crossings, W.info),
+	}
+	if W.delay then
+		lines[#lines + 1] = string.format("Click to effect %.0f ms  |  median deviation %.0f ms", W.delay * 1000, W.delayNoise * 1000)
+	end
+	if W.kind == "Projectile" then
+		lines[#lines + 1] = string.format("Observed %.1f st/s  |  variation %.1f%%  |  drop %.1f st/s2", W.speed, W.speedSpread * 100, W.drop)
+	elseif W.bn >= 3 then
+		lines[#lines + 1] = string.format("Screen bias %+.2f / %+.2f deg  |  scatter %.2f deg", math.deg(math.atan(W.bx)), math.deg(math.atan(W.by)), math.deg(math.atan(math.sqrt(W.bvar))))
+	end
+	if W.learned then
+		lines[#lines + 1] = string.format("Timing vs RTT %+.0f ms  |  variation %.0f ms  |  weight %.0f%%", W.learned * 1000, W.timeNoise * 1000, W.weight * 100)
+	end
+	lines[#lines + 1] = W.reason or "Waiting for local observations"
+	lines[#lines + 1] = "Local estimates only. Server hit validation is unknown."
+	return lines
 end
 
 function A3DGroup.weaponStep()
 	local G = A3DGroup
 	local now = clock()
 	local shots = G.wlShots
+	if not (Config.A3DPredictionEnabled and Config.A3DPredictionPing) then G.weaponStop() return end
 	local claimed = {}
 	for _, s in ipairs(shots) do
 		local hum = s.hum
 		if hum and not claimed[hum] and hum.Parent then
 			local cur = hum.Health
 			local base = G.wlHp[hum]
-			if base and cur < base - 0.01 then
-				for _, other in ipairs(shots) do
-					if other.hum == hum and not other.hit and now - other.t >= 0.02 then
-						other.hit = now - other.t
-						break
-					end
-				end
-			end
+			if base and cur < base - 0.01 then G.weaponHealth(shots, hum, now) end
 			G.wlHp[hum] = cur
 			claimed[hum] = true
 		end
@@ -11348,26 +11599,24 @@ function A3DGroup.weaponStep()
 						if a0 and a1 then o.a, o.b = a0.WorldPosition, a1.WorldPosition end
 						if oage > 0.03 or not inst.Parent then o.done = true end
 					else
-						if inst.Parent then
+						if inst.Parent and oage - o.pos[#o.pos][1] >= 1 / 240 then
 							o.pos[#o.pos + 1] = { oage, inst.Position }
 							o.size, o.cf = inst.Size, inst.CFrame
 						end
-						if oage > 0.3 or not inst.Parent then o.done = true end
+						o.ended = not inst.Parent
+						if oage >= 0.3 or o.ended then o.done = true end
 					end
 					if o.done and (o.size or o.beam) then pcall(G.weaponObj, s, o) end
 				end
 			end
 		end
 		if age > s.win + 0.3 + math.min(G.pingValue or 0, 1) or (s.hit and age > s.win) then
-			pcall(G.weaponResolve, s)
+			local ok = pcall(G.weaponResolve, s)
+			if not ok then s.W.reason = "Incomplete local sample" end
 			table.remove(shots, i)
 		end
 	end
-	if #shots == 0 then
-		if G.wlConn then G.wlConn:Disconnect() end
-		if G.wlAdd then G.wlAdd:Disconnect() end
-		G.wlConn, G.wlAdd = nil, nil
-	end
+	if #shots == 0 then G.weaponStop() end
 end
 
 function A3DGroup.weaponClick()
@@ -11392,15 +11641,19 @@ function A3DGroup.weaponClick()
 	local root = part and (part.AssemblyRootPart or part)
 	local vel = root and root.AssemblyLinearVelocity
 	local W = G.weapon()
+	local char = LocalPlayer.Character
+	local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+	local viewport = camera.ViewportSize
+	local center = camera:ViewportPointToRay(viewport.X * 0.5, viewport.Y * 0.5)
+	local rtt = G.rtt(now)
 	local s = {
 		t = now, W = W, origin = ray.Origin, dir = ray.Direction.Unit, cf = camera.CFrame,
+		center = center.Direction.Unit, localPos = myRoot and myRoot.Position, nextSample = 1 / 120,
 		part = part,
 		hum = hum and hum.Health > 0 and hum or nil, track = {},
 		moving = vel and Vector3.new(vel.X, 0, vel.Z).Magnitude >= 2 or false,
-		lead = (G.pp.root == root and G.ppInfo.weapon == W and G.ppInfo.time and now - G.ppInfo.time < 0.25) and G.ppInfo.lead or 0,
-		distance = part and (part.Position - camera.CFrame.Position).Magnitude or 0,
-		win = 0.7 + math.min(G.rttValue or (G.pingValue or 0), 0.9),
-		rtt = G.rttValue or (G.pingValue or 0),
+		win = 0.7 + math.min(rtt, 0.9) + (W.kind == "Projectile" and 0.6 or 0),
+		rtt = rtt,
 	}
 	if part then s.track[1] = { 0, part.CFrame, part.Size } end
 	if s.hum then
@@ -12848,7 +13101,7 @@ local function aim3DStep(dt)
 	local worldPosition = body and body.aimWorld or get3DAimWorldPos(part, familyAimOffset)
 	Flick3DState.predBase = worldPosition
 	if Config.A3DPredictionEnabled and Config.A3DPredictionPing then
-		worldPosition += A3DGroup.pingPredict(camera, part, now, 0)
+		worldPosition += A3DGroup.pingPredict(camera, part, now, 0, worldPosition)
 	elseif Config.A3DPredictionEnabled then
 		local leadTime = math.clamp(Config.A3DPredictionTime or 0, 0, 1)
 		local velocity = part.AssemblyLinearVelocity
@@ -14500,14 +14753,17 @@ function Theme.termRun(line)
 	elseif cmd == "weapon" then
 		local W = A3DGroup.weapon()
 		if string.lower(args[2] or "") == "reset" then
-			A3DGroup.wlBank[W.key] = nil
+			A3DGroup.weaponReset(W)
 			return P("Forgot everything learned for " .. W.key, Theme.Accent)
 		end
-		P(string.format("%s: %s, %d shots, %d useful", W.key, W.kind, W.shots, math.floor(W.info or 0)))
-		P(string.format("Ray / box intersections: %d  |  detected locally, not server confirmation", W.crossings or 0), S)
-		if W.kind == "Projectile" then P(string.format("Bullet %.0f st/s, drop %.0f st/s2", W.speed, W.drop)) end
-		if W.bn >= 3 then P(string.format("Aim offset %.2f, %.2f degrees", math.deg(W.bx), math.deg(W.by))) end
-		P(W.learned and string.format("Learned timing %+d ms over round trip (%d%% weight)", math.floor(W.learned * 1000 + 0.5), math.floor(W.weight * 100 + 0.5)) or "No timing learned yet", S)
+		for index, line in ipairs(A3DGroup.weaponReport(W)) do P(line, index == 1 and Theme.Text or S) end
+		local d = A3DGroup.ppInfo
+		if d.weapon == W and d.time and clock() - d.time < 0.25 then
+			P(string.format("Delay %.0f ms  |  travel %.0f ms  |  jitter %.0f ms  |  sample age %.0f ms",
+				d.delay * 1000, d.travel * 1000, d.jitter * 1000, d.stale * 1000), S)
+			if not d.reachable then P("No reliable intercept inside the prediction window", S) end
+			if d.limited then P("Predicted offset capped", S) end
+		end
 	elseif cmd == "ping" then
 		local rtt = A3DGroup.rtt(clock())
 		P(string.format("Round trip %d ms  |  network ping %d ms  |  jitter %d ms", math.floor(rtt * 1000 + 0.5),
@@ -15554,7 +15810,7 @@ Theme.help = {
 	A3DPredictionTime = "Set manual lead in seconds. Increase it if tracking falls behind or decrease it if it runs ahead.",
 	A3DPredictionX = "Divide the manual sideways prediction by this value. Raise it to reduce horizontal overshoot.",
 	A3DPredictionY = "Divide the manual vertical prediction by this value. Raise it to reduce overshoot on jumps.",
-	A3DPredictionPing = "Estimates the lead on its own using every factor: your ping, server delay and replication rate, the target's speed and acceleration, your own movement and frame time. It also studies your weapon: on every click it looks for the shot in the world (tracer, beam, bullet or impact), measures the bullet speed, drop and how far the shot lands from your aim, and checks whether the target lost health. It keeps the lead timing that lands hits for each weapon, so it improves the more you shoot. The aim goes to the same predicted position that Show Hit Area draws.",
+	A3DPredictionPing = "Estimates motion and timing from latency, recent positions and local traces. Each tool learns separately. Uncertain samples have less influence. Use the weapon command to review the evidence.",
 	A3DPredictionScale = "Multiplies the automatic lead. Lower it if you aim ahead of targets in this game, raise it if you stay behind them. 1 is the default estimate.",
 	A3DPredMyPing = "Adds your own network delay to the lead, so the aim covers the time your input needs to reach the server.",
 	A3DPredServer = "Adds the server processing time and how often the target's position is replicated to you, so it leads by how old the target's position really is.",
@@ -15562,7 +15818,7 @@ Theme.help = {
 	A3DPredWindow = "How much recent target movement is used to measure its speed. Short reacts faster to direction changes; long is steadier.",
 	A3DPredLocal = "Compensates your own movement, so walking or strafing while you aim doesn't drag the aim behind the target.",
 	A3DPredLocalScale = "How much of your own movement is compensated. 1 is the default estimate.",
-	A3DPredShowArea = "Draws on screen where the target will be by the time your shot lands, using the same Adaptive Lead and factors. Put your cursor inside the drawn area and shoot to hit. Works even with Aim Assist off: it uses your aim target, or the player nearest to your cursor.",
+	A3DPredShowArea = "Shows the predicted silhouette of your target, or the player nearest your cursor. This is an estimate. The server can resolve a shot differently.",
 	A3DPredArm = "While the target moves, aims at the left or right arm of the predicted silhouette, whichever is farther ahead in the direction it is moving. When the target stands still or has no arms it aims normally.",
 	A3DPredDistance = "Adds the time a projectile needs to reach the target at its current distance. Leave off for instant (hitscan) weapons.",
 	A3DPredBulletSpeed = "Projectile speed of your weapon in studs per second. 0 means instant (hitscan) and adds no travel time.",
@@ -33268,7 +33524,7 @@ do
 			desc = "Reduces how far ahead it aims vertically. Raise it if you overshoot jumping or falling targets.",
 		})
 		createToggle(p, "Adaptive Lead", "A3DPredictionPing", {
-			desc = "Estimates the lead on its own from the target's real movement, your ping and your frame time. It also learns your weapon: after each click it finds the shot in the world (tracer, beam, bullet or impact), measures bullet speed, drop and how far the shot lands from your aim, checks if the target lost health, and keeps the lead timing that lands hits. It improves the more you shoot, separately for each tool. The aim goes to the same predicted position that Show Hit Area draws.",
+			desc = Theme.help.A3DPredictionPing,
 		})
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
 			createToggle(p, "Show Hit Area", "A3DPredShowArea")
@@ -33293,6 +33549,8 @@ do
 				end
 				local now = clock()
 				local d = A3DGroup.ppInfo
+				local area = A3DGroup.areaInfo
+				if (not d.time or now - d.time > 0.25) and Config.A3DPredShowArea and area.time then d = area end
 				local net = A3DGroup.netText(now)
 				local text
 				if not d.time or now - d.time > 0.25 then
@@ -33309,9 +33567,11 @@ do
 				if d.time and now - d.time <= 0.25 and (d.accel or 0) > 0.5 then text = text .. string.format("  |  Accel %.0f st/s2", d.accel) end
 				local W = d.time and now - d.time <= 0.25 and d.weapon
 				if W then
-					text = text .. string.format("  |  %s: %s, %d shots", W.key, W.kind, W.shots)
+					text = text .. string.format("  |  %s: %s (model score %.0f/100)  |  %d/%d traces", W.key, W.kind, W.reliability * 100, W.observed, W.shots)
+					if W.reference ~= "Unknown" then text = text .. "  |  " .. W.reference end
+					if d.reachable == false then text = text .. "  |  Travel unavailable" end
 					if W.kind == "Projectile" and W.speed > 0 then text = text .. string.format("  |  Bullet %.0f st/s", W.speed) end
-					if W.learned and W.weight > 0 then text = text .. string.format("  |  Learned lead %d ms (%d%%)", math.floor(math.max(0, W.learned + (d.rtt or 0)) * 1000 + 0.5), math.floor(W.weight * 100 + 0.5)) end
+					if W.learned and W.weight > 0 then text = text .. string.format("  |  Timing vs RTT %+.0f ms (%.0f%% weight)", W.learned * 1000, W.weight * 100) end
 				end
 				-- Break between metrics instead of separating numbers from units.
 				local width = info.AbsoluteSize.X / math.max(WindowScale.Scale, 0.01) - 8
@@ -33584,6 +33844,7 @@ local function selfDestruct()
 	releaseTarget3D()
 	Dyn.clear()
 	A3DGroup.memStop()
+	A3DGroup.weaponStop()
 	cleanupMovement()
 	WorldState.restoreWorldState()
 	for player in pairs(Visuals2D.records) do Visuals2D.clearVisualRecord(player) end
