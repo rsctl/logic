@@ -10845,14 +10845,13 @@ function A3DGroup.pingPredict(camera, part, now, base, aimPosition)
 		G.clearPrediction()
 		return Vector3.zero
 	end
-	local key, tool = G.weaponKey()
-	local W = G.weapon(key)
+	local W = G.weapon()
 	local last = st.time
-	if st.root ~= root or st.tool ~= tool or st.weapon ~= W or not last or now < last or now - last > 0.25
+	if st.root ~= root or st.weapon ~= W or not last or now < last or now - last > 0.25
 		or (st.lastPos and (position - st.lastPos).Magnitude > 14 + (st.vel and st.vel.Magnitude or 0) * math.min(now - (st.changeAt or now), 2) * 1.6) then
 		table.clear(st)
 		st.root, st.hist, st.offset, st.frame = root, {}, Vector3.zero, Flick3DState.frameDt or 1 / 60
-		st.tool, st.weapon, st.start = tool, W, now
+		st.weapon, st.start = W, now
 		st.warmTime = (W.kind == "Unknown" and 0.24 or 0.16) + math.min(G.pingJitter * 2, 0.12)
 		last = now
 	end
@@ -11116,30 +11115,23 @@ function A3DGroup.leadFinal(camera, part, base, pred, rel)
 	return base + offset
 end
 
-A3DGroup.wlBank = {}
+-- All equipped tools share one session model, including transitions through unequipped frames.
 A3DGroup.wlShots = {}
 A3DGroup.wlHp = setmetatable({}, { __mode = "k" })
 
-function A3DGroup.weaponKey()
-	local char = LocalPlayer.Character
-	local tool = char and char:FindFirstChildOfClass("Tool")
-	return tool and tool.Name or "No Tool", tool
-end
-
-function A3DGroup.weapon(key)
-	key = key or A3DGroup.weaponKey()
-	local W = A3DGroup.wlBank[key]
+function A3DGroup.weapon()
+	local W = A3DGroup.sharedWeapon
 	if not W then
-		W = { key = key, kind = "Unknown", shots = 0, tracers = 0, moving = 0, speed = 0, drop = 0,
+		W = { kind = "Unknown", shots = 0, tracers = 0, moving = 0, speed = 0, drop = 0,
 			bx = 0, by = 0, bvar = 0, bn = 0, info = 0, weight = 0, reliability = 0,
 			observed = 0, rejected = 0, ambiguous = 0, crossings = 0, reference = "Unknown",
 			speeds = {}, drops = {}, timings = {}, delays = {}, errorsX = {}, errorsY = {} }
-		A3DGroup.wlBank[key] = W
+		A3DGroup.sharedWeapon = W
 	end
 	return W
 end
 
--- Small per-tool windows. The median resists single effects from another player.
+-- Small shared sample windows. The median resists single effects from another player.
 function A3DGroup.observeValue(list, value, limit)
 	if #list >= limit then table.remove(list, 1) end
 	list[#list + 1] = value
@@ -11530,23 +11522,18 @@ function A3DGroup.weaponStop()
 	table.clear(G.wlHp)
 end
 
-function A3DGroup.weaponReset(W)
+function A3DGroup.weaponReset()
 	local G = A3DGroup
-	for i = #G.wlShots, 1, -1 do
-		if G.wlShots[i].W == W then table.remove(G.wlShots, i) end
-	end
-	if #G.wlShots == 0 then G.weaponStop() end
-	G.wlBank[W.key] = nil
-	if G.pp.weapon == W then G.clearPrediction() end
-	if G.areaState.weapon == W then
-		table.clear(G.areaState)
-		table.clear(G.areaInfo)
-	end
+	G.weaponStop()
+	G.sharedWeapon = nil
+	G.clearPrediction()
+	table.clear(G.areaState)
+	table.clear(G.areaInfo)
 end
 
 function A3DGroup.weaponReport(W)
 	local lines = {
-		string.format("%s  |  %s (model score %.0f/100)  |  reference %s", W.key, W.kind, W.reliability * 100, W.reference),
+		string.format("All tools  |  %s (model score %.0f/100)  |  reference %s", W.kind, W.reliability * 100, W.reference),
 		string.format("%d clicks  |  %d matched  |  %d no trace  |  %d ambiguous", W.shots, W.observed, W.rejected, W.ambiguous),
 		string.format("%d local intersections  |  %d timing samples in window", W.crossings, W.info),
 	}
@@ -14025,7 +14012,7 @@ Theme.termCommands = {
 	{ "targetmarker [aim|center]", "Follow Aim At or use the part center", "Aim" },
 	{ "targets [count]", "Every target identified in the workspace", "Aim" },
 	{ "release", "Let go of the current 3D target", "Aim" },
-	{ "weapon [reset]", "What Adaptive Lead learned about your tool", "Aim" },
+	{ "weapon [reset]", "View or reset the Adaptive Lead model shared by all tools", "Aim" },
 	{ "wallcheck [on|off|ray|center|multi]", "Wall check state and method", "Wall Check" },
 	{ "wallthreshold <0-1>", "Transparency from which a wall is seen through", "Wall Check" },
 	{ "los", "Line of sight test on the current target", "Wall Check" },
@@ -14753,8 +14740,8 @@ function Theme.termRun(line)
 	elseif cmd == "weapon" then
 		local W = A3DGroup.weapon()
 		if string.lower(args[2] or "") == "reset" then
-			A3DGroup.weaponReset(W)
-			return P("Forgot everything learned for " .. W.key, Theme.Accent)
+			A3DGroup.weaponReset()
+			return P("Reset Adaptive Lead for all tools.", Theme.Accent)
 		end
 		for index, line in ipairs(A3DGroup.weaponReport(W)) do P(line, index == 1 and Theme.Text or S) end
 		local d = A3DGroup.ppInfo
@@ -15810,7 +15797,7 @@ Theme.help = {
 	A3DPredictionTime = "Set manual lead in seconds. Increase it if tracking falls behind or decrease it if it runs ahead.",
 	A3DPredictionX = "Divide the manual sideways prediction by this value. Raise it to reduce horizontal overshoot.",
 	A3DPredictionY = "Divide the manual vertical prediction by this value. Raise it to reduce overshoot on jumps.",
-	A3DPredictionPing = "Estimates motion and timing from latency, recent positions and local traces. Each tool learns separately. Uncertain samples have less influence. Use the weapon command to review the evidence.",
+	A3DPredictionPing = "Estimates motion and timing from latency, recent positions and local traces. All tools share one model. Switching tools keeps the learned timing and motion history. Uncertain samples have less influence. Use the weapon command to review the evidence.",
 	A3DPredictionScale = "Multiplies the automatic lead. Lower it if you aim ahead of targets in this game, raise it if you stay behind them. 1 is the default estimate.",
 	A3DPredMyPing = "Adds your own network delay to the lead, so the aim covers the time your input needs to reach the server.",
 	A3DPredServer = "Adds the server processing time and how often the target's position is replicated to you, so it leads by how old the target's position really is.",
@@ -33567,7 +33554,7 @@ do
 				if d.time and now - d.time <= 0.25 and (d.accel or 0) > 0.5 then text = text .. string.format("  |  Accel %.0f st/s2", d.accel) end
 				local W = d.time and now - d.time <= 0.25 and d.weapon
 				if W then
-					text = text .. string.format("  |  %s: %s (model score %.0f/100)  |  %d/%d traces", W.key, W.kind, W.reliability * 100, W.observed, W.shots)
+					text = text .. string.format("  |  All tools: %s (model score %.0f/100)  |  %d/%d traces", W.kind, W.reliability * 100, W.observed, W.shots)
 					if W.reference ~= "Unknown" then text = text .. "  |  " .. W.reference end
 					if d.reachable == false then text = text .. "  |  Travel unavailable" end
 					if W.kind == "Projectile" and W.speed > 0 then text = text .. string.format("  |  Bullet %.0f st/s", W.speed) end
