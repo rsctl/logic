@@ -176,7 +176,6 @@ local Config = {
 	LimitHold = 80,
 	AdjustFlick = false,
 	AdjustFlickRadius = 150,
-	AdjustFlickSpeed = 54,
 	LimitShow = false,
 	SwitchThreshold = 0,
 	MaxDistance = 0,
@@ -386,13 +385,18 @@ local Config = {
 	A3DPredArm = false,
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
+	A3DStartRadius = 100,
 	A3DLimitHold = 80,
 	A3DAdjustFlick = false,
 	A3DAdjustFlickRadius = 150,
-	A3DAdjustFlickSpeed = 54,
+	A3DAdjustFlickMode = "Exponential",
+	A3DAdjustFlickSpeed = 35,
+	A3DAdjustFlickFactor = 0.4,
+	A3DAdjustFlickRate = 3000,
+	A3DAdjustFlickSmoothness = 0,
+	A3DAdjustFlickStrength = 1,
 	A3DLimitShow = false,
 	A3DSilhouetteShow = false,
-	A3DStartOnTarget = false,
 	A3DAdjustSilhouette = false,
 	A3DStrength = 1,
 	A3DMaxStep = 0,
@@ -8408,7 +8412,7 @@ function A3DGroup.memPrefer(best, now, cx, cy)
 end
 
 function A3DGroup.startStrict()
-	return Config.A3DLimitNoTrack and Config.A3DStartOnTarget
+	return Config.A3DLimitNoTrack
 end
 
 A3DGroup.uc = { params = nil, list = {}, units = {}, cands = {} }
@@ -9944,8 +9948,8 @@ function H2D.unifiedSync()
 	C.FlickSpeed, C.FlickFactor, C.FlickPixelsPerSecond = C.A3DFlickSpeed, C.A3DFlickFactor, C.A3DFlickPixelsPerSecond
 	C.FlickSmoothnessEnabled, C.FlickSmoothnessX, C.FlickSmoothnessY, C.FlickSmoothnessXY = C.A3DFlickSmoothnessEnabled, C.A3DFlickSmoothnessX, C.A3DFlickSmoothnessY, C.A3DFlickSmoothnessXY
 	C.FlickStrength, C.FlickJitter = C.A3DFlickStrength, C.A3DFlickJitter
-	C.AdjustFlick, C.AdjustFlickRadius, C.AdjustFlickSpeed = C.A3DAdjustFlick, C.A3DAdjustFlickRadius, C.A3DAdjustFlickSpeed
-	C.LimitNoTrack, C.LimitHold, C.LimitShow = C.A3DLimitNoTrack, C.A3DLimitHold, false
+	C.AdjustFlick, C.AdjustFlickRadius = C.A3DAdjustFlick, C.A3DAdjustFlickRadius
+	C.LimitNoTrack, C.LimitHold, C.LimitShow = C.A3DLimitNoTrack, C.A3DLimitHold, C.A3DLimitShow
 	C.Sticky = C.A3DSticky
 	C.ShowFOV, C.FOVRadius, C.OnlyInFOV = false, C.A3DFOVRadius, C.A3DOnlyInFOV
 	C.Priority = C.A3DPriority
@@ -9970,6 +9974,7 @@ end
 
 function A3DGroup.armStart(flick)
 	local mode = flick and "Flick" or Config.A3DMode
+	H2D.lim.s2D.armed, H2D.lim.s3D.armed = false, false
 	H2D.lim.s3D.gate = (A3DGroup.startStrict() and (mode == "Toggle" or mode == "Flick")) and clock() or nil
 end
 
@@ -10051,6 +10056,8 @@ end
 
 function Dyn.ready(now, distance, radius)
 	if not distance then return true end
+	local b = Dyn.blend
+	if b and now - b.start < b.dur then return false end
 	local ease = Dyn.ease()
 	local interval = math.max(Config.A3DDynamicInterval, 0.04 + 0.22 * (1 - ease))
 	return now - Dyn.lastSwitch >= interval and distance > radius * (0.95 - 0.4 * ease)
@@ -10066,14 +10073,14 @@ end
 
 function Dyn.switch(best, now)
 	Dyn.lastSwitch = now
-	Dyn.blend = { to = best, start = now, dur = 0.05 + 0.2 * (1 - Dyn.ease()), progress = 0 }
+	Dyn.blend = { to = best, start = now, dur = 0.095 + 0.165 * (1 - Dyn.ease()), progress = 0 }
 	local m = Dyn.motion
 	if m then m.part, m.x, m.y = best, 0, 0 end
 	if Flick.s3D.id ~= nil then Flick.s3D.id = best end
 	Rem.A3D[1], Rem.A3D[2] = 0, 0
 end
 
--- Apply a single time-based smoothstep to the remaining distance. Feeding a
+-- Apply a single time-based quintic transition to the remaining distance. Feeding a
 -- lerped point through the tracking profile again made the duration vary.
 function Dyn.alpha(part, now)
 	local b = Dyn.blend
@@ -10082,7 +10089,7 @@ function Dyn.alpha(part, now)
 	local flick = Flick.s3D
 	flick.id, flick.lastFrame, flick.active, flick.blendStart = part, FrameId, false, nil
 	local t = math.clamp((now - b.start) / b.dur, 0, 1)
-	local u = t * t * (3 - 2 * t)
+	local u = t * t * t * (10 + t * (6 * t - 15))
 	if u >= 1 then Dyn.blend = nil return 1 end
 	local alpha = (u - b.progress) / (1 - b.progress)
 	b.progress = u
@@ -10437,7 +10444,7 @@ function A3DGroup.leadArea()
 	G.pp, G.ppInfo = savePP, saveInfo
 	if not ok or typeof(offset) ~= "Vector3" then offset = Vector3.zero end
 	local shown = G.leadShown
-	if shown and shown.model == model and clock() - shown.at < 0.2 then offset = shown.offset end
+	if shown and shown.model == model and shown.weapon == G.areaState.weapon and clock() - shown.at < 0.2 then offset = shown.offset end
 	local count = 0
 	local seen = 0
 	local function observed(item)
@@ -10801,7 +10808,9 @@ function A3DGroup.clearPrediction()
 	local G = A3DGroup
 	table.clear(G.pp)
 	local info = G.ppInfo
-	info.lead, info.speed, info.distance, info.confidence, info.time = 0, 0, 0, 0, nil
+	table.clear(info)
+	info.lead, info.speed, info.distance, info.confidence = 0, 0, 0, 0
+	G.leadShown = nil
 end
 
 function A3DGroup.pingPredict(camera, part, now, base)
@@ -10814,12 +10823,15 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		G.clearPrediction()
 		return Vector3.zero
 	end
+	local key, tool = G.weaponKey()
+	local W = G.weapon(key)
 	local last = st.time
-	if st.root ~= root or not last or now < last or now - last > 0.25
+	if st.root ~= root or st.tool ~= tool or st.weapon ~= W or not last or now < last or now - last > 0.25
 		or (st.lastPos and (position - st.lastPos).Magnitude > 14 + (st.vel and st.vel.Magnitude or 0) * math.min(now - (st.changeAt or now), 2) * 1.6) then
 		table.clear(st)
 		st.root, st.hist, st.offset, st.frame = root, {}, Vector3.zero, Flick3DState.frameDt or 1 / 60
-		st.start = now
+		st.tool, st.weapon, st.start = tool, W, now
+		st.warmTime = (W.kind == "Unknown" and 0.24 or 0.16) + math.min(G.pingJitter * 2, 0.12)
 		last = now
 	end
 	local dt = now - last
@@ -10889,7 +10901,10 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	elseif physics then
 		st.physMoving = true
 	end
-	local warm = math.clamp((now - (st.start or now)) / 0.12, 0, 1)
+	-- Allow the first position, latency and motion estimates to settle together.
+	local elapsed = math.clamp((now - st.start) / st.warmTime, 0, 1)
+	local warm = elapsed * elapsed * (3 - 2 * elapsed)
+	st.warm, st.dt = warm, dt
 	if not measured then quality = math.min(quality, 0.35 + 0.35 * warm) end
 	local src = measured and (physics and "b" or "m") or "p"
 	local model = root.Parent
@@ -10907,14 +10922,14 @@ function A3DGroup.pingPredict(camera, part, now, base)
 	end
 	st.dv = st.vel and (flat - st.vel).Magnitude or 0
 	st.vel, st.src = flat, src
-	local scale = 1
 	local rtt = G.rtt(now)
 	local server = math.clamp(st.interval or st.frame, 1 / 60, 0.2)
-	local W = G.weapon()
-	local travel = 0
 	local speed = W.kind == "Projectile" and W.speed or 0
-	if speed > 0 then travel = math.min(distance / speed, 1) end
-	local horizon = math.clamp((base or 0) + rtt + server + st.frame * 0.5 + travel, 0, 1.2 + travel) * scale
+	local flight = speed > 0 and math.min(distance / speed, 1) or 0
+	local adapt = 1 - math.exp(-dt * 10)
+	st.travel = (st.travel or 0) + (flight - (st.travel or 0)) * adapt
+	local travel = st.travel
+	local horizon = math.clamp((base or 0) + rtt + server + st.frame * 0.5 + travel, 0, 1.2 + travel)
 	local confidence = math.clamp(quality / (1 + G.pingJitter * 5), 0, 1)
 	local goal = Vector3.zero
 	local t = 0
@@ -10925,7 +10940,6 @@ function A3DGroup.pingPredict(camera, part, now, base)
 			local want = math.clamp(math.max(0, W.learned + rtt) + travel, horizon * 0.5, horizon * 1.6)
 			t = math.min(t + (want - t) * W.weight, cap / math.max(planar, 0.01))
 		end
-		t *= 0.35 + 0.65 * warm
 		local y = 0
 		if airborne then y = math.clamp(velocity.Y * t - 0.5 * workspace.Gravity * t * t, -6, 6) end
 		goal = Vector3.new(velocity.X * t, y, velocity.Z * t)
@@ -10959,9 +10973,18 @@ function A3DGroup.pingPredict(camera, part, now, base)
 			extra -= fix
 		end
 	end
+	-- Compensate short replication gaps before smoothing, never on top of
+	-- the filtered offset. Decay stale velocity instead of extending it forever.
+	local stale = now - (st.changeAt or now)
+	local gap = math.max(0, stale - math.max(st.frame * 1.5, server))
+	if gap > 0 and planar >= 0.5 then
+		local trust = math.clamp(1 - math.max(0, gap - 0.12) / 0.28, 0, 1)
+		goal = extra + (goal - extra + flat * math.min(gap, 0.12)) * trust
+	end
+	goal *= warm
 	local offset = st.offset
 	local reverse = goal:Dot(offset) < 0
-	local alpha = dt > 0 and (1 - math.exp(-dt * (reverse and 45 or 22 * (0.65 + 0.35 * warm)))) or 0.3
+	local alpha = 1 - math.exp(-dt * (reverse and 45 or 22))
 	local maxLead = math.clamp(distance * 0.3, 3, 14)
 	if goal.Magnitude > maxLead then goal = goal.Unit * maxLead end
 	offset = offset:Lerp(goal, alpha)
@@ -10970,19 +10993,17 @@ function A3DGroup.pingPredict(camera, part, now, base)
 		st.offset = Vector3.zero
 		return Vector3.zero
 	end
-	st.offset = offset
-	local stale = now - (st.changeAt or now)
-	if stale > st.frame * 1.5 and planar >= 0.5 then
-		offset += Vector3.new(velocity.X, 0, velocity.Z) * math.min(stale, 0.2)
-	end
 	if offset.Magnitude > maxLead then offset = offset.Unit * maxLead end
-	info.stale = stale
-	info.lead, info.speed, info.distance, info.time = t, planar, distance, now
-	info.confidence, info.server, info.travel, info.rtt = confidence, server, travel, rtt
+	st.offset = offset
+	st.extra = (st.extra or Vector3.zero):Lerp(extra * warm, alpha)
+	st.lead = (st.lead or 0) + (t * warm - (st.lead or 0)) * alpha
+	info.stale, info.warm = stale, warm
+	info.lead, info.speed, info.distance, info.time = st.lead, planar, distance, now
+	info.confidence, info.server, info.travel, info.rtt = confidence * warm, server, travel, rtt
 	info.samples, info.measured = n, measured ~= nil
 	info.accel = st.acc and st.acc.Magnitude or 0
-	info.weapon = W
-	info.extra = extra
+	info.weapon, info.part = W, part
+	info.extra = st.extra
 	return offset
 end
 
@@ -11027,10 +11048,16 @@ function A3DGroup.leadFinal(camera, part, base, pred, rel)
 	local relCap = math.clamp(distance * 0.15, 1, 8)
 	if rel.Magnitude > relCap then rel = rel.Unit * relCap end
 	if not Flick3DState.finite(pred.X, pred.Y, pred.Z, rel.X, rel.Y, rel.Z) then pred, rel = Vector3.zero, Vector3.zero end
-	A3DGroup.leadShown = { model = part:FindFirstAncestorOfClass("Model"), offset = pred, at = clock() }
-	local arm = Config.A3DPredArm and A3DGroup.leadArm(camera, part, base, pred - (A3DGroup.ppInfo.extra or Vector3.zero))
-	if arm then pred += arm - base end
-	return base + pred + rel
+	local st = A3DGroup.pp
+	local arm = Config.A3DPredArm and A3DGroup.leadArm(camera, part, base, pred - (st.extra or Vector3.zero))
+	local strength = st.warm or 0
+	local mix = 1 - math.exp(-18 * (st.dt or 0))
+	st.arm = (st.arm or Vector3.zero):Lerp(arm and (arm - base) * strength or Vector3.zero, mix)
+	st.rel = (st.rel or Vector3.zero):Lerp(rel * strength, mix)
+	local offset = pred + st.arm + st.rel
+	if offset.Magnitude > cap then offset = offset.Unit * cap end
+	A3DGroup.leadShown = { model = part:FindFirstAncestorOfClass("Model"), offset = offset, at = clock(), weapon = st.weapon }
+	return base + offset
 end
 
 A3DGroup.wlBank = {}
@@ -11040,7 +11067,7 @@ A3DGroup.wlHp = setmetatable({}, { __mode = "k" })
 function A3DGroup.weaponKey()
 	local char = LocalPlayer.Character
 	local tool = char and char:FindFirstChildOfClass("Tool")
-	return tool and tool.Name or "No Tool"
+	return tool and tool.Name or "No Tool", tool
 end
 
 function A3DGroup.weapon(key)
@@ -11091,9 +11118,9 @@ end
 
 function A3DGroup.weaponKind(W)
 	local kind = "Unknown"
-	if W.moving >= 2.7 and W.moving >= W.tracers and (W.speedSpread or 1) <= 0.35 then
+	if W.moving >= 2.6 and W.moving >= W.tracers and (W.speedSpread or 1) <= 0.35 then
 		kind = "Projectile"
-	elseif W.tracers >= 1.8 then
+	elseif W.tracers >= 1.8 and W.tracers > W.moving then
 		kind = "Hitscan"
 	end
 	if kind ~= W.kind and (kind == "Projectile" or W.kind == "Projectile") then
@@ -11104,11 +11131,34 @@ function A3DGroup.weaponKind(W)
 	W.kind = kind
 end
 
-function A3DGroup.weaponRay(s, M, I)
-	local W = s.W
+-- A single click may produce several beams, decals and particles. Choose
+-- one observed path per click; an unrelated part is not hitscan evidence.
+function A3DGroup.weaponRay(s, M, I, motion)
 	local dir = I - M
-	if dir.Magnitude < 1 then return end
-	s.ray = { M, dir.Unit }
+	local length = dir.Magnitude
+	if not (length > 1 and length < math.huge) then return end
+	local aim = I - s.origin
+	local along = aim:Dot(s.dir)
+	local miss = (aim - s.dir * along).Magnitude
+	local near = (M - s.origin).Magnitude
+	if along <= 0 or dir.Unit:Dot(s.dir) < 0.5 or miss > 3 + along * 0.12 then return end
+	local score = miss / (along + 1) + 0.003 * near
+	if s.best then
+		if s.best.motion and not motion then return end
+		if (s.best.motion == nil) == (motion == nil) and score >= s.best.score then return end
+	end
+	s.best = { score = score, motion = motion, origin = M, finish = I, dir = dir.Unit, length = length }
+end
+
+function A3DGroup.weaponEvidence(s)
+	local W, best = s.W, s.best
+	if not best then return end
+	W.moving, W.tracers = W.moving * 0.9, W.tracers * 0.9
+	if best.motion then
+		A3DGroup.weaponMotion(W, best.motion)
+		return
+	end
+	local I = best.finish
 	W.tracers += 1
 	local along = (I - s.origin):Dot(s.dir)
 	if along > 5 then
@@ -11125,10 +11175,37 @@ function A3DGroup.weaponRay(s, M, I)
 	A3DGroup.weaponKind(W)
 end
 
+function A3DGroup.weaponMotion(W, motion)
+	local v, pos = motion.speed, motion.pos
+	local first, last = pos[1], pos[#pos]
+	W.moving += 1
+	W.speeds = W.speeds or {}
+	table.insert(W.speeds, v)
+	if #W.speeds > 7 then table.remove(W.speeds, 1) end
+	local sorted = table.clone(W.speeds)
+	table.sort(sorted)
+	local n = #sorted
+	W.speed = sorted[math.ceil(n / 2)]
+	W.speedSpread = n >= 3 and (sorted[math.ceil(n * 0.75)] - sorted[math.max(1, math.floor(n * 0.25))]) / W.speed or 1
+	if #pos >= 3 then
+		local mid = pos[math.floor(#pos / 2) + 1]
+		local t1, t2, t3 = first[1], mid[1], last[1]
+		if t2 - t1 > 0.01 and t3 - t2 > 0.01 then
+			local a = 2 * ((last[2].Y - mid[2].Y) / (t3 - t2) - (mid[2].Y - first[2].Y) / (t2 - t1)) / (t3 - t1)
+			local g = math.clamp(-a, 0, 400)
+			W.drops = W.drops or {}
+			table.insert(W.drops, g)
+			if #W.drops > 7 then table.remove(W.drops, 1) end
+			local ds = table.clone(W.drops)
+			table.sort(ds)
+			W.drop = ds[math.ceil(#ds / 2)]
+		end
+	end
+	A3DGroup.weaponKind(W)
+end
+
 function A3DGroup.weaponObj(s, o)
-	local inst = o.inst
 	local pos = o.pos
-	local W = s.W
 	local shooter = s.origin
 	local char = LocalPlayer.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -11150,32 +11227,9 @@ function A3DGroup.weaponObj(s, o)
 	local span = last[1] - first[1]
 	local moved = (last[2] - first[2]).Magnitude
 	if span > 0.02 and moved > 3 and moved / span > 40 and near(first[2]) < 15 then
-		local v = moved / span
-		W.moving += 1
-		W.speeds = W.speeds or {}
-		table.insert(W.speeds, v)
-		if #W.speeds > 7 then table.remove(W.speeds, 1) end
-		local sorted = table.clone(W.speeds)
-		table.sort(sorted)
-		local n = #sorted
-		W.speed = sorted[math.ceil(n / 2)]
-		W.speedSpread = n >= 3 and (sorted[math.ceil(n * 0.75)] - sorted[math.max(1, math.floor(n * 0.25))]) / W.speed or 1
 		if #pos >= 3 then
-			local mid = pos[math.floor(#pos / 2) + 1]
-			local t1, t2, t3 = first[1], mid[1], last[1]
-			if t2 - t1 > 0.01 and t3 - t2 > 0.01 then
-				local a = 2 * ((last[2].Y - mid[2].Y) / (t3 - t2) - (mid[2].Y - first[2].Y) / (t2 - t1)) / (t3 - t1)
-				local g = math.clamp(-a, 0, 400)
-				W.drops = W.drops or {}
-				table.insert(W.drops, g)
-				if #W.drops > 7 then table.remove(W.drops, 1) end
-				local ds = table.clone(W.drops)
-				table.sort(ds)
-				W.drop = ds[math.ceil(#ds / 2)]
-			end
+			A3DGroup.weaponRay(s, first[2], last[2], { speed = moved / span, pos = pos })
 		end
-		s.ray = s.ray or { first[2], (last[2] - first[2]).Unit }
-		A3DGroup.weaponKind(W)
 		return
 	end
 	if moved > 1 then return end
@@ -11191,39 +11245,40 @@ function A3DGroup.weaponObj(s, o)
 		if near(a) < 20 then A3DGroup.weaponRay(s, a, b) end
 		return
 	end
-	if dims[3] <= 2.5 and not s.ray then
-		local p = first[2]
-		local along = (p - s.origin):Dot(s.dir)
-		if along > 10 and ((p - s.origin) - s.dir * along).Magnitude <= along * 0.12 + 3 then
-			A3DGroup.weaponRay(s, s.origin, p)
-		end
-	end
 end
 
 function A3DGroup.weaponResolve(s)
 	local W = s.W
 	W.shots += 1
-	W.moving *= 0.9
-	W.tracers *= 0.9
-	if not (s.hum and s.rel and s.part and s.moving and #s.track >= 4) then return end
-	local O, u = s.origin, s.dir
-	if s.ray then O, u = s.ray[1], s.ray[2] end
+	A3DGroup.weaponEvidence(s)
+	local path = s.best
+	if not (path and s.part and #s.track > 0) then return end
+	if path.motion and W.kind ~= "Projectile" then return end
+	local O, u = path.origin, path.dir
 	local best, bestD
 	local falls = W.kind == "Projectile" and W.speed > 0 and W.drop > 1
+	-- Test the actual part at each sample, including rotation, size and
+	-- animation. A tracer stopping before the box cannot establish timing.
 	for _, e in ipairs(s.track) do
-		local v = e[2] + s.rel - O
+		local cf, size = e[2], e[3]
+		local v = cf.Position - O
 		if falls then
 			local tt = math.min(v.Magnitude / W.speed, 1)
-			v += Vector3.new(0, math.min(0.5 * W.drop * tt * tt, 8), 0)
+			local lift = Vector3.new(0, math.min(0.5 * W.drop * tt * tt, 8), 0)
+			cf, v = cf + lift, v + lift
 		end
-		local along = v:Dot(u)
-		if along > 0 then
-			local d = (v - u * along).Magnitude
-			if not bestD or d < bestD then best, bestD = e[1], d end
+		local d = (v - u * v:Dot(u)).Magnitude
+		if d <= size.Magnitude * 0.5 and (not bestD or d < bestD) then
+			local intersects, depth = H2D.lim.rayBox(O, u, cf, size)
+			if intersects and depth > 0 and (path.motion or depth <= path.length + 0.05) then
+				best, bestD = e[1], d
+			end
 		end
 	end
-	local radius = math.clamp(s.part.Size.Magnitude * 0.5, 1, 3.5)
-	if not bestD or bestD > radius or best >= s.win - 0.02 then return end
+	if not bestD then return end
+	W.crossings = (W.crossings or 0) + 1
+	-- Stationary objects inform geometry only, never the timing estimate.
+	if not s.hum or not s.moving or #s.track < 4 or best >= s.win - 0.02 then return end
 	local travel = (W.kind == "Projectile" and W.speed > 0) and math.min(s.distance / W.speed, 1) or 0
 	local b = math.clamp(math.floor((best - travel - (s.rtt or 0) + 0.3) / 0.05) + 1, 1, 28)
 	for k = 1, 28 do
@@ -11279,8 +11334,9 @@ function A3DGroup.weaponStep()
 	for i = #shots, 1, -1 do
 		local s = shots[i]
 		local age = now - s.t
-		if s.root and s.root.Parent and age <= s.win then
-			s.track[#s.track + 1] = { age, s.root.Position }
+		if s.part and s.part.Parent and s.moving and s.hum and age <= s.win and age >= (s.nextSample or 0) then
+			s.track[#s.track + 1] = { age, s.part.CFrame, s.part.Size }
+			s.nextSample = age + 1 / 120
 		end
 		if s.objs then
 			for _, o in ipairs(s.objs) do
@@ -11324,6 +11380,9 @@ function A3DGroup.weaponClick()
 	local model
 	if part and part.Parent and part:IsA("BasePart") then
 		model = part:FindFirstAncestorOfClass("Model")
+		local chosen = G.ppInfo.part
+		if model and chosen and chosen.Parent and G.ppInfo.time and now - G.ppInfo.time < 0.1
+			and chosen:FindFirstAncestorOfClass("Model") == model then part = chosen end
 	else
 		part, model = G.cursorTarget(camera)
 	end
@@ -11332,17 +11391,25 @@ function A3DGroup.weaponClick()
 	local hum = model and model:FindFirstChildOfClass("Humanoid")
 	local root = part and (part.AssemblyRootPart or part)
 	local vel = root and root.AssemblyLinearVelocity
+	local W = G.weapon()
 	local s = {
-		t = now, W = G.weapon(), origin = ray.Origin, dir = ray.Direction.Unit, cf = camera.CFrame,
-		part = part, root = root, rel = part and root and (part.Position - root.Position) or nil,
+		t = now, W = W, origin = ray.Origin, dir = ray.Direction.Unit, cf = camera.CFrame,
+		part = part,
 		hum = hum and hum.Health > 0 and hum or nil, track = {},
 		moving = vel and Vector3.new(vel.X, 0, vel.Z).Magnitude >= 2 or false,
-		lead = (G.ppInfo.time and now - G.ppInfo.time < 0.25) and G.ppInfo.lead or 0,
+		lead = (G.pp.root == root and G.ppInfo.weapon == W and G.ppInfo.time and now - G.ppInfo.time < 0.25) and G.ppInfo.lead or 0,
 		distance = part and (part.Position - camera.CFrame.Position).Magnitude or 0,
 		win = 0.7 + math.min(G.rttValue or (G.pingValue or 0), 0.9),
 		rtt = G.rttValue or (G.pingValue or 0),
 	}
-	if s.hum and G.wlHp[s.hum] == nil then G.wlHp[s.hum] = s.hum.Health end
+	if part then s.track[1] = { 0, part.CFrame, part.Size } end
+	if s.hum then
+		local pending = false
+		for _, earlier in ipairs(G.wlShots) do
+			if earlier.hum == s.hum then pending = true break end
+		end
+		if not pending then G.wlHp[s.hum] = s.hum.Health end
+	end
 	if #G.wlShots >= 24 then table.remove(G.wlShots, 1) end
 	G.wlShots[#G.wlShots + 1] = s
 	if not G.wlConn then G.wlConn = RunService.Heartbeat:Connect(function() pcall(G.weaponStep) end) end
@@ -11457,7 +11524,7 @@ function H2D.lim.begin(st, identity, legit, flick)
 	end
 	if st.frame ~= FrameId - 1 or st.id ~= identity or st.legit ~= legit then
 		st.id, st.legit, st.armed = identity, legit, false
-		st.adj = false
+		st.adj, st.seed, st.depth = false, nil, nil
 		st.rx, st.ry = 0, 0
 	end
 	st.frame = FrameId
@@ -11465,7 +11532,7 @@ end
 
 -- Clear fractional corrections when the current target cannot be tracked.
 function H2D.lim.release(st, rem)
-	st.adj = false
+	st.adj, st.seed, st.depth = false, nil, nil
 	st.rx, st.ry = 0, 0
 	rem[1], rem[2] = 0, 0
 	Flick3DState.freeRem[1], Flick3DState.freeRem[2] = 0, 0
@@ -11474,7 +11541,7 @@ function H2D.lim.release(st, rem)
 end
 
 function H2D.lim.adjusting(st, deep, beyond, busy)
-	if busy then return false end
+	if busy then st.adj = false return false end
 	if deep then
 		st.adj = false
 	elseif beyond then
@@ -11512,17 +11579,20 @@ function H2D.lim.holdMouse(camera, dx, dy, is3D)
 	end
 end
 
-function H2D.lim.speed(value)
-	return 0.4 + 119.6 * (math.clamp(value or 50, 1, 100) / 100) ^ 2
-end
-
-function H2D.lim.mouseStep(st, dx, dy, dt, value)
-	if Perf.uiBlock then return end
-	local alpha = 1 - math.exp(-H2D.lim.speed(value) * dt)
-	local sx, sy = dx * alpha + st.rx, dy * alpha + st.ry
-	local ix, iy = math.round(sx), math.round(sy)
-	st.rx, st.ry = sx - ix, sy - iy
-	if ix ~= 0 or iy ~= 0 then moveCursor(ix, iy, "Aim limit") end
+function H2D.lim.adjustStep(dx, dy, dt)
+	local d = sqrt(dx * dx + dy * dy)
+	if d < 0.001 then return 0, 0 end
+	local mode, a = Config.A3DAdjustFlickMode, 1
+	dt = math.clamp(dt, 0.0005, 0.05)
+	if mode == "Exponential" then
+		a = 1 - math.exp(-Config.A3DAdjustFlickSpeed * dt)
+	elseif mode == "Factor" then
+		a = H2D.lim.holdAlpha(Config.A3DAdjustFlickFactor * 100, dt)
+	elseif mode == "Constant" then
+		a = math.min(1, Config.A3DAdjustFlickRate * dt / d)
+	end
+	a = math.clamp(a * (1 - Config.A3DAdjustFlickSmoothness) * Config.A3DAdjustFlickStrength, 0, 1)
+	return dx * a, dy * a
 end
 
 -- Project onto the rotated GUI boundary, including UICorner arcs.
@@ -11554,38 +11624,39 @@ function H2D.lim.step2D(target, cx, cy, busy)
 	local lim = H2D.lim
 	local st = lim.s2D
 	lim.begin(st, target.obj, noTrack, Flick.s2D)
-	if noTrack then
-		if not camera then return lim.release(st, Rem[""]) end
-		local x, y = lim.pointer(camera)
-		if not lim.inView(camera, x, y) then return lim.release(st, Rem[""]) end
-		local mode, tx, ty = lim.edge2D(target, x, y)
-		if mode == "pause" or (tx and not lim.inView(camera, tx, ty)) then
-			return lim.release(st, Rem[""])
+	if not camera then return lim.release(st, Rem[""]) end
+	local x, y = lim.pointer(camera)
+	if not lim.inView(camera, x, y) then return lim.release(st, Rem[""]) end
+	local mode, tx, ty = lim.edge2D(target, x, y)
+	if mode == "pause" or (tx and not lim.inView(camera, tx, ty)) then
+		return lim.release(st, Rem[""])
+	end
+	local inside = mode == "free"
+	if noTrack and inside and not st.armed then
+		local k = math.clamp(Config.A3DStartRadius or 100, 25, 100) / 100
+		local mx, my = target.left + target.width * 0.5, target.top + target.height * 0.5
+		st.armed = k == 1 or lim.edge2D(target, mx + (x - mx) / k, my + (y - my) / k) == "free"
+	end
+	if noTrack and not st.armed then return lim.release(st, Rem[""]) end
+
+	if adjustOn and not busy then
+		local mx = target.left + target.width * 0.5
+		local my = target.top + target.height * 0.5
+		local r = math.max(0.5, math.min(target.width, target.height) * 0.5)
+		local trigger = r * math.clamp(Config.AdjustFlickRadius, 100, 500) / 100
+		local dx, dy = x - mx, y - my
+		local d = sqrt(dx * dx + dy * dy)
+		if Config.LimitShow then
+			lim.draw("adjust2D", lim.adjustColor, mx - trigger, my - trigger, trigger * 2, trigger * 2, trigger)
 		end
-		return mode, tx, ty, x, y
+		if lim.adjusting(st, inside and d <= r * 0.8, not inside and d > trigger, false) then
+			local k = r * 0.5 / math.max(d, 0.001)
+			return "adjust", mx + dx * k, my + dy * k, x, y
+		end
+	else
+		st.adj = false
 	end
-	if not camera then return "track" end
-	local vs = camera.ViewportSize
-	local left = math.max(0, target.left or target.x)
-	local top = math.max(0, target.top or target.y)
-	local right = math.min(vs.X, (target.left or target.x) + (target.width or 0))
-	local bottom = math.min(vs.Y, (target.top or target.y) + (target.height or 0))
-	local vw, vh = math.max(1, right - left), math.max(1, bottom - top)
-	local innerR = math.min(vw, vh) * 0.5
-	local r = math.max(0.5, innerR)
-	local centerX = math.clamp(target.x, left, left + vw)
-	local centerY = math.clamp(target.y, top, top + vh)
-	local ox, oy = cx - centerX, cy - centerY
-	local dc = sqrt(ox * ox + oy * oy)
-	local adjR = math.max(r, innerR * math.clamp(Config.AdjustFlickRadius, 1, 500) / 100)
-	if Config.LimitShow then
-		lim.draw("limit2D", lim.limitColor, centerX - r, centerY - r, r * 2, r * 2, r)
-		lim.draw("adjust2D", lim.adjustColor, centerX - adjR, centerY - adjR, adjR * 2, adjR * 2, adjR)
-	end
-	if lim.adjusting(st, dc <= r * 0.8, dc > adjR, busy) then
-		local k = dc > 0.0001 and (r * 0.5) / dc or 0
-		return "adjust", centerX + ox * k, centerY + oy * k
-	end
+	if noTrack then return mode, tx, ty, x, y end
 	return "track"
 end
 
@@ -11886,13 +11957,14 @@ function H2D.lim.edge3D(camera, list, x, y)
 					count = math.min(6, count + 1)
 					local entry = candidates[count] or {}
 					for j = count, i + 1, -1 do candidates[j] = candidates[j - 1] end
-					entry.d, entry.x, entry.y = d, px, py
+					entry.d, entry.x, entry.y, entry.part = d, px, py, p
 					candidates[i] = entry
 				end
 			end
 		end
 	end
 	local best, tx, ty, hits = math.huge, nil, nil, 0
+	local seedX, seedY, seedPart
 	for i = 1, count do
 		local entry = candidates[i]
 		if lim.hitAt(camera, entry.x, entry.y, true) then
@@ -11906,14 +11978,35 @@ function H2D.lim.edge3D(camera, list, x, y)
 			local distance = hi * hi * entry.d
 			if distance < best then
 				best, tx, ty = distance, x + dx * hi, y + dy * hi
+				seedX, seedY, seedPart = entry.x, entry.y, entry.part
 			end
 			hits = hits + 1
 			if hits >= 2 or best <= 0.0625 then break end
 		end
 	end
-	return tx, ty
+	return tx, ty, seedX, seedY, seedPart
 end
 
+function H2D.lim.beyond3D(camera, list, x, y, inside)
+	local lim = H2D.lim
+	local distance, left, top, right, bottom = lim.outline(camera, list, x, y)
+	if not distance then return false end
+	local mx, my = (left + right) * 0.5, (top + bottom) * 0.5
+	local k = math.clamp(Config.A3DAdjustFlickRadius, 100, 500) / 100
+	local dx, dy = x - mx, y - my
+	if Config.A3DAdjustSilhouette then
+		if Config.A3DLimitShow then lim.showScaled(camera, list, mx, my, k) end
+		return not inside and (k <= 1 or not lim.hitAt(camera, mx + dx / k, my + dy / k, true))
+	end
+	local trigger = math.max(0.5, math.min(right - left, bottom - top) * 0.5) * k
+	if Config.A3DLimitShow then
+		lim.draw("adjust3D", lim.adjustColor, mx - trigger, my - trigger, trigger * 2, trigger * 2, trigger)
+	end
+	return not inside and dx * dx + dy * dy > trigger * trigger
+end
+
+-- The outer threshold starts a correction. Crossing it again does not end
+-- the correction: continue toward half depth until 80% of the contour.
 function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
 	local noTrack, adjustOn = Config.A3DLimitNoTrack, Config.A3DAdjustFlick
 	if not (noTrack or adjustOn) then return "track" end
@@ -11923,60 +12016,76 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
 	lim.begin(st, unit or part, noTrack, Flick.s3D)
 	local gate = st.gate
 	st.gate = nil
-	if noTrack then
-		local x, y = lim.pointer(camera)
-		if not lim.inView(camera, x, y) then return lim.release(st, Rem.A3D) end
-		local contact = lim.hitAt(camera, x, y, true)
-		if Config.A3DSilhouetteShow then lim.showGhost(camera, list, contact) end
-		if contact then
+	local x, y = ax, ay
+	if noTrack then x, y = lim.pointer(camera) end
+	if not lim.inView(camera, x, y) then return lim.release(st, Rem.A3D) end
+	if inside == nil or noTrack then inside = lim.hitAt(camera, x, y, true) end
+	if noTrack and Config.A3DSilhouetteShow then lim.showGhost(camera, list, inside) end
+	if noTrack and inside and not st.armed then
+		-- Inverse scale only the first contact test. Keep holes between limbs
+		-- and require a real hit as well as a hit on the reduced projection.
+		local k = math.clamp(Config.A3DStartRadius or 100, 25, 100) / 100
+		if k == 1 then
 			st.armed = true
-			return "free", nil, nil, x, y, true
-		end
-		if Config.A3DStartOnTarget and not st.armed then
-			if gate and clock() - gate <= 0.35 then A3DGroup.rejectStart() end
-			return lim.release(st, Rem.A3D)
-		end
-		local tx, ty = lim.edge3D(camera, list, x, y)
-		if not tx then return lim.release(st, Rem.A3D) end
-		return "hold", tx, ty, x, y, false
-	end
-	if inside == nil then inside = lim.hitAt(camera, ax, ay) end
-	local beyond = false
-	if adjustOn then
-		local distance, minX, minY, maxX, maxY = lim.outline(camera, list, ax, ay)
-		if distance and Config.A3DAdjustSilhouette then
-			local k = math.max(1, math.clamp(Config.A3DAdjustFlickRadius, 1, 500) / 100)
-			local midX, midY = (minX + maxX) * 0.5, (minY + maxY) * 0.5
-			local within = inside or (k > 1 and lim.hitAt(camera, midX + (ax - midX) / k, midY + (ay - midY) / k))
-			beyond = not within
-			if Config.A3DLimitShow and k > 1 then lim.showScaled(camera, list, midX, midY, k) end
-		elseif distance then
-			local innerR = math.max(0.5, math.min(maxX - minX, maxY - minY) * 0.5)
-			local margin = math.max(0, innerR * (math.clamp(Config.A3DAdjustFlickRadius, 1, 500) - 100) / 100)
-			beyond = not inside and distance > margin
-			if Config.A3DLimitShow and margin > 0 then
-				lim.draw("adjust3D", lim.adjustColor, minX - margin, minY - margin, maxX - minX + margin * 2, maxY - minY + margin * 2, margin)
-			end
 		else
-			beyond = not inside
+			local _, left, top, right, bottom = lim.outline(camera, list, x, y)
+			if left then
+				local mx, my = (left + right) * 0.5, (top + bottom) * 0.5
+				st.armed = lim.hitAt(camera, mx + (x - mx) / k, my + (y - my) / k, true)
+			end
 		end
 	end
-	if lim.adjusting(st, inside, beyond, busy) then return "adjust", aimX, aimY end
-	return "track"
+	if noTrack and not st.armed then
+		if gate and clock() - gate <= 0.35 then A3DGroup.rejectStart() end
+		return lim.release(st, Rem.A3D)
+	end
+
+	if not adjustOn or busy then st.adj = false end
+	local beyond = false
+	if adjustOn and not busy and (Config.A3DLimitShow or (not inside and not st.adj)) then
+		beyond = lim.beyond3D(camera, list, x, y, inside)
+	end
+	if inside then
+		if st.adj then
+			local seed = st.seed
+			if seed and seed.Parent and table.find(list, seed) and get3DTransparency(seed) < 1 then
+				local center = camera:WorldToViewportPoint(seed.Position)
+				local dx, dy = x - center.X, y - center.Y
+				local d = sqrt(dx * dx + dy * dy)
+				if center.Z > 0 and d > 0.5 and not lim.hitAt(camera, center.X + dx / 0.8, center.Y + dy / 0.8, true) then
+					local k = math.min(0.625, (st.depth or d) * 0.5 / d)
+					local tx, ty = center.X + dx * k, center.Y + dy * k
+					if lim.hitAt(camera, tx, ty, true) then return "adjust", tx, ty, x, y, true end
+				end
+			end
+		end
+		st.adj, st.seed = false, nil
+		return noTrack and "free" or "track", nil, nil, x, y, true
+	end
+
+	if not noTrack and not st.adj and not beyond then return "track" end
+	local tx, ty, mx, my, seed = lim.edge3D(camera, list, x, y)
+	if not tx then return lim.release(st, Rem.A3D) end
+	if lim.adjusting(st, false, beyond, busy) then
+		local dx, dy = tx - mx, ty - my
+		st.seed, st.depth = seed, sqrt(dx * dx + dy * dy)
+		local hx, hy = mx + dx * 0.5, my + dy * 0.5
+		if not lim.hitAt(camera, hx, hy, true) then hx, hy = mx, my end
+		return "adjust", hx, hy, x, y, false
+	end
+	return "hold", tx, ty, x, y, false
 end
 
 function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holding)
-	local value = Config.A3DAdjustFlickSpeed
+	if Perf.uiBlock then return end
+	local dx, dy = tx - ax, ty - ay
+	if not holding then dx, dy = H2D.lim.adjustStep(dx, dy, dt) end
+	if dx == 0 and dy == 0 then return end
 	if Config.A3DTrackingMethod ~= "Camera" then
-		if holding then
-			H2D.lim.holdMouse(camera, tx - ax, ty - ay, true)
-		else
-			H2D.lim.mouseStep(H2D.lim.s3D, tx - ax, ty - ay, dt, value)
-		end
+		H2D.lim.holdMouse(camera, dx, dy, true)
 		return
 	end
-	if Perf.uiBlock then return end
-	local alpha = holding and 1 or (1 - math.exp(-H2D.lim.speed(value) * dt))
+	tx, ty = ax + dx, ay + dy
 	local ok, ray = pcall(camera.ViewportPointToRay, camera, tx, ty)
 	if not ok or not ray then return end
 	local current = camera.CFrame
@@ -11985,7 +12094,7 @@ function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holding)
 	if direction.Magnitude < 0.0001 then return end
 	local look = position + direction
 	local desired
-	if holding and UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+	if UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
 		desired = Flick3DState.cursorAim(camera, current, position, look, ax, ay)
 		if not desired then return end
 	else
@@ -11994,7 +12103,7 @@ function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holding)
 			or CFrame.lookAt(position, look)
 	end
 	local pitch, yaw, roll = current:ToObjectSpace(desired):ToOrientation()
-	local updated = current * CFrame.fromOrientation(pitch * alpha, yaw * alpha, roll * alpha)
+	local updated = current * CFrame.fromOrientation(pitch, yaw, roll)
 	if updated.X == updated.X and updated.LookVector.X == updated.LookVector.X then
 		camera.CFrame = updated
 		Dyn.afterCamera(camera)
@@ -12842,6 +12951,10 @@ local function aim3DStep(dt)
 
 	local switchAlpha = Dyn.alpha(part, now)
 	if limitMode == "free" then return true end
+	if limitMode == "adjust" then
+		A3DGroup.lim.adjust3D(camera, limitX, limitY, pointerX, pointerY, dt)
+		return true
+	end
 	if limitMode == "hold" then
 		local sx, sy = A3DGroup.lim.holdStep(limitX - pointerX, limitY - pointerY, Config.A3DLimitHold, dt, "A3D", switchAlpha)
 		if sx ~= 0 or sy ~= 0 then
@@ -12874,6 +12987,7 @@ local function aim3DStep(dt)
 
 	if not switchAlpha and not Config.A3DLimitNoTrack and not worldFallback and Config.A3DAdjustFlick then
 		local mode, tx, ty = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, flicking, aimX, aimY, insideTarget)
+		if mode == "pause" then return true end
 		if mode == "adjust" then
 			A3DGroup.lim.adjust3D(camera, tx, ty, trackAnchorX, trackAnchorY, dt)
 			return true
@@ -14390,6 +14504,7 @@ function Theme.termRun(line)
 			return P("Forgot everything learned for " .. W.key, Theme.Accent)
 		end
 		P(string.format("%s: %s, %d shots, %d useful", W.key, W.kind, W.shots, math.floor(W.info or 0)))
+		P(string.format("Ray / box intersections: %d  |  detected locally, not server confirmation", W.crossings or 0), S)
 		if W.kind == "Projectile" then P(string.format("Bullet %.0f st/s, drop %.0f st/s2", W.speed, W.drop)) end
 		if W.bn >= 3 then P(string.format("Aim offset %.2f, %.2f degrees", math.deg(W.bx), math.deg(W.by))) end
 		P(W.learned and string.format("Learned timing %+d ms over round trip (%d%% weight)", math.floor(W.learned * 1000 + 0.5), math.floor(W.weight * 100 + 0.5)) or "No timing learned yet", S)
@@ -15339,9 +15454,9 @@ Theme.help = {
 	A3DSelectAt = "Place the selection marker at the original click or the center. In General, Aim At controls object tracking and Body Parts controls character tracking.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
-	A3DLimitNoTrack = "Move freely inside the target silhouette. Limit Hold returns the cursor to its edge when you move outside.",
+	A3DLimitNoTrack = "Touch the target first. You can then move freely inside its silhouette. Limit Hold returns to the edge unless Flick Adjustment takes over.",
+	A3DStartRadius = "Require first contact inside this percentage of the silhouette, centered on the target. Once engaged, movement and Limit Hold use the full silhouette.",
 	A3DLimitHold = "Return to the silhouette edge using normal smoothing at 0% or the full correction in one step at 100%.",
-	A3DStartOnTarget = "Require initial contact before Limit Hold can pull back. Starting outside in Toggle or Flick mode cancels activation.",
 	A3DSilhouetteShow = "Show the area that counts as on target. Blue means assistance is active and gray means paused.",
 	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
 	A3DRightClickStop = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
@@ -15425,10 +15540,15 @@ Theme.help = {
 	A3DFlickSmoothnessY = "Soften up-and-down motion during the first approach.",
 	A3DFlickStrength = "Adjust how strongly the first flick pulls toward a new target.",
 	A3DFlickJitter = "Add variation to the initial cursor movement. Set 0 for a repeatable approach.",
-	A3DAdjustFlick = "Return to the target after drifting outside the allowed area. Legit Aim disables this correction.",
-	A3DAdjustSilhouette = "Use the character's outline as the correction boundary to follow changes in pose.",
-	A3DAdjustFlickRadius = "Set how far tracking can drift before a correction starts. A wider margin triggers fewer corrections.",
-	A3DAdjustFlickSpeed = "Set how quickly the correction returns to the target.",
+	A3DAdjustFlick = "When the cursor leaves both the target and the trigger area, use a separate correction. Stop once the cursor is back inside at 80% of the distance to the edge.",
+	A3DAdjustSilhouette = "Scale the 3D silhouette to define the trigger area. When off, use a circle based on the shorter side of the target.",
+	A3DAdjustFlickRadius = "Set the minimum drift before correction. 150% gives extra room outside the target. Values below 100% use 100%.",
+	A3DAdjustFlickMode = "Choose how the correction returns inside the target. This profile is independent of normal tracking and Initial Flick.",
+	A3DAdjustFlickSpeed = "Control how quickly Exponential closes the remaining gap.",
+	A3DAdjustFlickFactor = "Fraction of the remaining gap covered per 16 ms, adjusted for frame time.",
+	A3DAdjustFlickRate = "Distance covered per second in Constant mode, in pixels.",
+	A3DAdjustFlickSmoothness = "Reduce the correction step. Zero applies no extra smoothing.",
+	A3DAdjustFlickStrength = "Multiply the final correction in all four modes. Zero disables movement.",
 	A3DLimitShow = "Show the correction boundary so you can see what triggers a readjustment.",
 	A3DPredictionEnabled = "Aim ahead of moving targets to reduce tracking lag. Use Adaptive Lead for automatic timing or tune the offset manually.",
 	A3DPredictionTime = "Set manual lead in seconds. Increase it if tracking falls behind or decrease it if it runs ahead.",
@@ -25678,7 +25798,7 @@ do
 	Alias.pending = {}
 
 	-- One source per roster. A fake, a popup and Logic's own player picker are never donors.
-	local UI = { views = {}, inputs = {}, signals = {}, drop = {}, mounts = {}, paths = {}, pathCount = 0 }
+	local UI = { views = {}, inputs = {}, signals = {}, drop = {}, mounts = {}, paths = {}, pathCount = 0, headings = {}, sections = {} }
 	local myId = tostring(LocalPlayer.UserId)
 	local entryName = "playerentry_" .. myId
 	local labelName = "playerlabel" .. LocalPlayer.Name:lower()
@@ -25719,11 +25839,12 @@ do
 	function UI.text(d)
 		local t = d.Text
 		if d.RichText then t = t:gsub("<[^>]+>", "") end
-		return (t:gsub(utf8.char(0xE000), ""):match("^%s*(.-)%s*$")):lower()
+		t = t:gsub(utf8.char(0xE000), ""):gsub(utf8.char(0x200B), ""):gsub(utf8.char(0xA0), " ")
+		return (t:match("^%s*(.-)%s*$")):lower()
 	end
 
 	function UI.handle(t, me)
-		local full = t:match("^@([%w_]+)$") or t:match("%(@([%w_]+)%)$")
+		local full = t:match("^@%s*([%w_]+)$") or t:match("%(@([%w_]+)%)$") or t:match("%s@([%w_]+)$")
 		if full then
 			if not me.names[full] then return "other" end
 			return me.handles[full] and "weak" or "exact"
@@ -25770,29 +25891,50 @@ do
 		local id = row:GetAttribute("UserId") or row:GetAttribute("PlayerId")
 		if id and tostring(id) ~= myId then return false end
 		if name:match("^playerentry_%-?%d+$") then return name == entryName end
-		if name:match("^playerlabel[%w_]+$") and name ~= "playerlabelv2" then
-			return name == labelName or name == "playerlabel" .. myId
-		end
+		if name == labelName or name == "playerlabel" .. myId then return true end
+		local suffix = name:match("^playercard[_%-](%-?%d+)$") or name:match("^user[_%-](%-?%d+)$")
+		if suffix == myId then return true end
 		if id or name == myId then return true end
+	end
+
+	-- Some UI builds mark descendants of a cloneable card as non-archivable.
+	-- Restore the source flags before attaching or modifying any copy.
+	function UI.capture(row)
+		local changed = {}
+		for _, child in ipairs(row:GetDescendants()) do
+			if not child.Archivable and (child:IsA("GuiObject") or child:IsA("UIComponent")) then
+				if pcall(function() child.Archivable = true end) then changed[#changed + 1] = child end
+			end
+		end
+		local ok, copy = pcall(WorldState.avatarKeep, row)
+		for _, child in ipairs(changed) do pcall(function() child.Archivable = false end) end
+		return ok and copy or nil
+	end
+
+	function UI.portrait(d)
+		local n = d.Name:lower():gsub("[^%w]", "")
+		if n == "avatar" or n == "avatarimage" or n == "avatarthumbnail" or n == "headshot"
+			or n == "playerimage" or n == "playeravatar" or n == "userthumbnail" or n == "avatarheadshot" then return true end
+		local parent = d.Parent
+		return parent and (n == "image" or n == "thumbnail") and parent.Name:lower():find("avatar", 1, true) ~= nil
 	end
 
 	function UI.inspect(row, area, me)
 		local own = UI.owner(row)
 		if own == false then return end
 		local nodes = row:GetDescendants()
-		local display, unique, handle, avatar, count = false, false, nil, false, 0
+		local display, unique, handle, avatar, portrait = false, false, nil, false, false
 		local sig = { area, row.ClassName, tostring(row.Size), tostring(#nodes), me.user, me.display }
 		table.insert(nodes, 1, row)
 		for _, d in ipairs(nodes) do
 			if d ~= row and (d.Name == "LocalFakePlayer" or d.Name == "LocalFakeLabel" or d.Name == "PlayerDropDown"
-				or d.Name:match("^PlayerEntry_") or d:IsA("TextBox")
+				or d.Name:match("^PlayerEntry_") or (d:IsA("TextBox") and d.TextEditable ~= false)
 				or (area ~= "drop" and (d:IsA("ScrollingFrame") or d:IsA("UIGridLayout")))) then return end
-			if d:IsA("TextLabel") or d:IsA("TextButton") then
+			if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
 				local text = UI.text(d)
 				local match = UI.handle(text, me)
 				if match == "other" then return end
 				if match then
-					count = count + 1
 					if match == "exact" or not handle then handle = match end
 				elseif me.displays[text] or me.names[text] then
 					display = true
@@ -25805,15 +25947,18 @@ do
 				end
 			elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
 				local id = UI.avatarId(d.Image)
-				if id == myId then avatar = true end
+				if id == myId or (id and id == me.aliasId) then avatar = true end
+				if id or UI.portrait(d) then portrait = true end
 				if id and id ~= myId and id ~= me.aliasId then return end
-				if id or d.Name == "Icon" then table.insert(sig, d.Image) end
+				if id or d.Name == "Icon" or UI.portrait(d) then table.insert(sig, d.Image) end
+			elseif d:IsA("ViewportFrame") then
+				portrait = true
 			end
 		end
-		if count > 1 or not (display or handle) then return end
-		if area == "auto" and not (display and (handle == "exact" or avatar)) then return end
-		if not (own or avatar or handle == "exact" or (unique and (area == "list" or handle == "prefix"))) then return end
-		local score = (own and 80 or 0) + (avatar and 16 or 0) + (handle and 8 or 0) + (display and 4 or 0)
+		if not (display or handle) then return end
+		if area == "auto" and not ((display or portrait) and (handle == "exact" or avatar or own)) then return end
+		if not (own or avatar or handle == "exact" or (unique and (area == "list" or handle == "prefix" or (area == "menu" and portrait)))) then return end
+		local score = (own and 80 or 0) + (avatar and 16 or 0) + (handle and 8 or 0) + (display and 4 or 0) + (portrait and 6 or 0)
 		return score, table.concat(sig, "|")
 	end
 
@@ -25823,8 +25968,9 @@ do
 		local node = item
 		while node and node ~= Gui do
 			local n = node.Name:lower()
-			if n == "robloxgui" or n == "ingamemenu" or n:find("sidesheet", 1, true) then shell = node end
-			if node == Screen or node == Theme.notifyGui or UI.mounts[node] or n == "localfakeplayer"
+			if n == "robloxgui" or n:find("ingamemenu", 1, true) or n:find("experiencemenu", 1, true)
+				or n:find("settingshub", 1, true) or n:find("sidesheet", 1, true) then shell = node end
+			if node == Screen or node == Theme.notifyGui or UI.mounts[node] or UI.drop[node] or n == "localfakeplayer"
 				or n == "localfakelabel" or n == "logicfakedrop" or n == "logicfakedropdown" then return end
 			if n == entryName or n == labelName or n == "playerlabel" .. myId then
 				fixed = node
@@ -25834,10 +25980,11 @@ do
 				or n:find("developerconsole", 1, true) or n:find("playercontext", 1, true)
 				or n:find("friend", 1, true) or n:find("profile", 1, true) or n:find("purchase", 1, true)
 				or n:find("block", 1, true) or n:find("dialog", 1, true) then return
-			elseif n == "players" or n == "playerspage" or n == "serverplayers" or n == "inthisserver"
+			elseif UI.sections[node] or n == "players" or n == "playerspage" or n == "serverplayers"
+				or n:find("inthisserver", 1, true) or n:find("serverplayerlist", 1, true) or n:find("peoplecontainer", 1, true)
 				or n == "people" or n:find("peoplepage", 1, true) or n == "peoplelist" or n == "peoplegrid"
 				or n == "playergrid" or n == "playercards" or n == "playerlistcontent" or n == "playerslist" then
-				area, boundary = "menu", node
+				if area ~= "menu" then area, boundary = "menu", node end
 			elseif not area and (n == "playerlist" or n == "playerlistmaster" or n == "leaderboard") then
 				area, boundary = "list", node
 			end
@@ -25845,14 +25992,14 @@ do
 		end
 		if node ~= Gui then return end
 		if fixed then return fixed.Name:lower() == entryName and "list" or "menu", boundary, fixed end
-		if not area and shell and (item.Text:find("@", 1, true) or item.Name:lower():find("username", 1, true) or item.Text == "") then
+		if not area and shell then
 			return "auto", shell
 		end
 		return area, boundary
 	end
 
-	function UI.candidate(item, me, memo)
-		local text = UI.text(item)
+	function UI.candidate(item, me, memo, text)
+		text = text or UI.text(item)
 		local match = UI.handle(text, me)
 		if not (me.displays[text] or me.names[text] or (match and match ~= "other") or UI.shortName(item, text, me)) then return end
 		local area, boundary, fixed = UI.scope(item)
@@ -25866,16 +26013,23 @@ do
 				local layout = parent:FindFirstChildWhichIsA("UIGridLayout") or parent:FindFirstChildWhichIsA("UIListLayout")
 				local marker = UI.owner(node)
 				if marker == false then return end
-				local card = marker or node.Name:match("^player_%d+$") or node.Name == "PlayerCard" or node.Name == "PlayerRow"
-				if fixed or layout or parent:IsA("ScrollingFrame") or (card and area ~= "auto") then
+				local n = node.Name:lower()
+				local card = marker or n:match("^player_%d+$") or n:find("playercard", 1, true)
+					or n == "playerrow" or n == "playercell" or n == "usercard"
+				local tile = area == "menu" and (parent == boundary or parent.Name:lower():find("grid", 1, true))
+				if fixed or layout or parent:IsA("ScrollingFrame") or card or tile then
 					if memo[node] == nil then
 						local score, sig = UI.inspect(node, area, me)
-						if layout and score then score = score + (layout:IsA("UIGridLayout") and 3 or 1) end
+						if score then
+							if layout then score = score + (layout:IsA("UIGridLayout") and 12 or 1) end
+							if card or tile then score = score + 4 end
+						end
 						memo[node] = score and { row = node, area = area == "auto" and "menu" or area, score = score, sig = sig, layout = layout } or false
 					end
 					local pick = memo[node]
 					if pick and (not best or pick.score > best.score) then best = pick end
-					if card or (layout and layout:IsA("UIGridLayout")) then return pick or nil end
+					if layout and layout:IsA("UIGridLayout") then return pick or nil end
+					if card and pick and (layout or parent:IsA("ScrollingFrame") or parent == boundary) then return pick end
 				end
 			end
 			if fixed or parent:IsA("ScrollingFrame") then break end
@@ -27756,68 +27910,73 @@ do
 		end
 	end
 
+	-- The self menu normally exposes only Examine. Discover its actual row,
+	-- including any outer styling wrapper, independently of internal UI names.
+	function UI.actionKind(d)
+		if not (d:IsA("TextLabel") or d:IsA("TextButton")) then return end
+		local text = UI.text(d)
+		if text == "examine avatar" or text == "inspect avatar" or text == "examinar avatar"
+			or text == "inspeccionar avatar" or text == "ver avatar" then return "examine" end
+		if text:find("friend request", 1, true) or text == "add friend" or text:find("solicitud de amistad", 1, true) then return "friend" end
+		if text == "block" or text == "unblock" or text == "bloquear" or text == "desbloquear" then return "block" end
+		if text == "report abuse" or text == "report" or text == "denunciar abuso" or text == "denunciar" then return "report" end
+		local n = d.Name:lower()
+		if n:find("examineavatar", 1, true) or n:find("inspectavatar", 1, true) then return "examine" end
+	end
+
+	function UI.actions(root)
+		local found = {}
+		for _, label in ipairs(root:GetDescendants()) do
+			local kind = UI.actionKind(label)
+			if kind and not found[kind] then
+				local node, button = label, nil
+				while node and node ~= root and node.Name ~= "InnerFrame" do
+					if node:IsA("GuiButton") then button = node break end
+					node = node.Parent
+				end
+				local row = button or label.Parent
+				if row and row ~= root and row.Name ~= "InnerFrame" then
+					local parent = row.Parent
+					while parent and parent ~= root and parent.Name ~= "InnerFrame" and parent:IsA("GuiObject")
+						and not parent:FindFirstChildWhichIsA("UIGridStyleLayout") do
+						local only = true
+						for _, sibling in ipairs(parent:GetChildren()) do
+							if sibling ~= row and sibling:IsA("GuiObject") and sibling.Visible
+								and sibling.Name ~= "Divider" and sibling.Name ~= "HoverBackground" then only = false break end
+						end
+						if not only then break end
+						row, parent = parent, parent.Parent
+					end
+					found[kind] = { row = row, button = button or row, label = label }
+				end
+			end
+		end
+		return found
+	end
+
 	function Alias.dropButtons(root, fake)
-		local all = root:GetDescendants()
-		for _, d in ipairs(all) do
-			if d:IsA("GuiObject") and d.Name ~= "HoverBackground" and d.Name ~= "Divider" and not d:IsA("GuiButton")
-				and d:FindFirstAncestorWhichIsA("GuiButton") then
-				pcall(function()
-					local size = d.Size
-					if size.X.Scale == 0 and size.X.Offset > 0 and size.X.Offset <= 48 and size.Y.Offset <= 48 then d.BackgroundTransparency = 1 end
+		local actions = { friend = Alias.fakeFriend, examine = Alias.fakeProfile, block = Alias.fakeBlock, report = Alias.fakeReport }
+		for kind, item in pairs(UI.actions(root)) do
+			local action, button = actions[kind], item.button
+			local function activate()
+				Alias.fakeDropClose()
+				pcall(action, fake)
+			end
+			if button:IsA("GuiButton") then
+				button.Activated:Connect(activate)
+			else
+				button.Active = true
+				button.InputBegan:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then activate() end
 				end)
 			end
-		end
-		local function textOf(button)
-			local parts = {}
-			if button:IsA("TextButton") then parts[1] = button.Text end
-			for _, d in ipairs(button:GetDescendants()) do
-				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" then
-					local family = ""
-					pcall(function() family = d.FontFace.Family end)
-					if not family:find("BuilderIcons", 1, true) then parts[#parts + 1] = d.Text end
-				end
-			end
-			return table.concat(parts, " "):lower()
-		end
-		local function relabel(button, from, to)
-			for _, d in ipairs(button:GetDescendants()) do
-				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text:lower():find(from, 1, true) then d.Text = to end
-			end
-		end
-		for _, d in ipairs(all) do
-			if d:IsA("GuiButton") then
-				local text = textOf(d)
-				local action
-				if text:find("friend", 1, true) then
-					action = function() Alias.fakeFriend(fake) end
-					if fake.friend then relabel(d, "friend", "Cancel friend request") end
-				elseif text:find("block", 1, true) then
-					action = function() Alias.fakeBlock(fake) end
-					if fake.blocked then relabel(d, "block", "Unblock") end
-				elseif text:find("report", 1, true) then
-					action = function() Alias.fakeReport(fake) end
-				elseif text:find("examine", 1, true) or text:find("inspect", 1, true) or text:find("avatar", 1, true) then
-					action = function() Alias.fakeProfile(fake) end
-				end
-				local hover = d:FindFirstChild("HoverBackground")
-				if hover and hover:IsA("GuiObject") then
-					local useImage = hover:IsA("ImageLabel") and hover.Image ~= ""
-					local function paint(t)
-						if useImage then hover.ImageTransparency = t else hover.BackgroundTransparency = t end
-						hover.BackgroundColor3 = Alias.dropHoverColor or Color3.new(1, 1, 1)
-						if useImage then hover.ImageColor3 = Alias.dropHoverColor or Color3.new(1, 1, 1) end
-					end
-					paint(1)
-					d.MouseEnter:Connect(function() paint(Alias.dropHoverT or 0.92) end)
-					d.MouseLeave:Connect(function() paint(1) end)
-					d.MouseButton1Down:Connect(function() paint(Alias.dropPressT or 0.84) end)
-				end
-				if action then
-					d.MouseButton1Click:Connect(function()
-						Alias.fakeDropClose()
-						pcall(action)
-					end)
-				end
+			local hover = item.row:FindFirstChild("HoverBackground", true)
+			if hover and hover:IsA("GuiObject") then
+				local field = hover:IsA("ImageLabel") and hover.Image ~= "" and "ImageTransparency" or "BackgroundTransparency"
+				hover[field] = 1
+				button.MouseEnter:Connect(function() hover[field] = Alias.dropHoverT or 0.92 end)
+				button.MouseLeave:Connect(function() hover[field] = 1 end)
+				if button:IsA("GuiButton") then button.MouseButton1Down:Connect(function() hover[field] = Alias.dropPressT or 0.84 end) end
 			end
 		end
 	end
@@ -27831,25 +27990,31 @@ do
 
 	function Alias.dropGrab(drop, me)
 		if not Alias.onScreen(drop) or drop.AbsoluteSize.X < 20 then return end
-		local inner = drop:FindFirstChild("InnerFrame")
-		if not inner or not Alias.onScreen(inner) or inner.Position.X.Scale > 0.05 then return end
+		local inner = drop:FindFirstChild("InnerFrame", true)
+		if inner and (not Alias.onScreen(inner) or inner.Position.X.Scale > 0.05) then return end
 		local score, sig = UI.inspect(drop, "drop", me)
 		if not score then return end
+		local examine = UI.actions(drop).examine
+		if not examine and (Alias.dropTemplate or not inner) then return end
+		if examine then
+			if not Alias.onScreen(examine.label) then return end
+			sig = sig .. "|" .. examine.label.Text .. "|" .. tostring(examine.row.AbsoluteSize.Y)
+		end
 		local row
 		for _, view in pairs(UI.views) do
 			if view.area == "list" and view.row.Parent then row = view.row break end
 		end
 		if UI.lastDrop == drop and UI.dropSig == sig and Alias.dropParent == drop.Parent then return end
-		local copy = WorldState.avatarKeep(drop)
+		if UI.lastDrop and UI.lastDrop.Parent and drop:IsDescendantOf(UI.lastDrop) then return end
+		local copy = UI.capture(drop)
 		if not copy then return end
 		UI.clearDrop()
 		UI.lastDrop, UI.dropSig = drop, sig
 		UI.record("Menu", drop)
-		for _, button in ipairs(drop:GetDescendants()) do
-			if button:IsA("GuiButton") and button.AbsoluteSize.Y > 20 then
-				Alias.dropItemH = button.AbsoluteSize.Y
-				break
-			end
+		copy.Archivable = true
+		if examine then
+			local h = examine.row.AbsoluteSize.Y
+			if h >= 16 and h < drop.AbsoluteSize.Y then Alias.dropItemH = h end
 		end
 		Alias.dropTemplate, Alias.dropParent, Alias.dropSize = copy, drop.Parent, drop.AbsoluteSize
 		Alias.dropShift = Vector2.new(-drop.AbsoluteSize.X, 0)
@@ -27867,83 +28032,52 @@ do
 			block = { "circle-slash", fake.blocked and "Unblock" or "Block" },
 			report = { "flag", "Report Abuse" },
 		}
-		local function kindOf(button)
-			local parts = {}
-			if button:IsA("TextButton") then parts[1] = button.Text end
-			for _, d in ipairs(button:GetDescendants()) do
-				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" then
-					local family = ""
-					pcall(function() family = d.FontFace.Family end)
-					if not family:find("BuilderIcons", 1, true) then parts[#parts + 1] = d.Text end
-				end
-			end
-			local text = table.concat(parts, " "):lower()
-			if text:find("friend", 1, true) then return "friend" end
-			if text:find("block", 1, true) then return "block" end
-			if text:find("report", 1, true) then return "report" end
-			if text:find("examine", 1, true) or text:find("inspect", 1, true) or text:find("avatar", 1, true) then return "examine" end
-			return nil
-		end
-		local have, base = {}, nil
-		for _, d in ipairs(copy:GetDescendants()) do
-			if d:IsA("GuiButton") then
-				local kind = kindOf(d)
-				if kind and not have[kind] then
-					have[kind] = d
-					if not base or kind == "examine" then base = d end
-				end
-			end
-		end
-		if not base then return 0 end
+		local have = UI.actions(copy)
+		if not have.examine then return nil end
+		local base = have.examine.row
 		local container = base.Parent
-		local layout = container and container:FindFirstChildWhichIsA("UIListLayout")
-		local step = Alias.dropItemH or 48
-		local baseIndex = table.find(order, base and (have.examine == base and "examine" or kindOf(base))) or 2
-		local added = 0
+		local layout = container:FindFirstChildWhichIsA("UIListLayout")
+		local h = base.Size.Y.Offset
+		local step = Alias.dropItemH or (h > 0 and h or 48)
+		if layout and layout.Padding then step = step + layout.Padding.Offset end
+		local first, start, added = base.LayoutOrder, base.Position, 0
+		for _, existing in pairs(have) do
+			first = math.min(first, existing.row.LayoutOrder)
+			if existing.row.Position.Y.Offset < start.Y.Offset then start = existing.row.Position end
+		end
 		for index, kind in ipairs(order) do
-			if not have[kind] then
-				local item = base:Clone()
-				item.Name = kind
-				local spec = specs[kind]
-				for _, d in ipairs(item:GetDescendants()) do
-					if d:IsA("TextLabel") or d:IsA("TextButton") then
+			local spec, row = specs[kind], have[kind] and have[kind].row
+			if not row then
+				row = base:Clone()
+				if not row then return nil end
+				row.Name = kind
+				local nodes = row:GetDescendants()
+				table.insert(nodes, 1, row)
+				for _, d in ipairs(nodes) do
+					if UI.actionKind(d) == "examine" then
+						d.Text = spec[2]
+						d.AutoLocalize = false
+					elseif d:IsA("TextLabel") or d:IsA("TextButton") then
 						local family = ""
 						pcall(function() family = d.FontFace.Family end)
-						if family:find("BuilderIcons", 1, true) then
-							d.Text = spec[1]
-						elseif d.Text ~= "" then
-							d.Text = spec[2]
-						end
-					elseif (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Name ~= "HoverBackground" and d.Image ~= "" then
-						local glyph = Alias.fakeGlyph(d.Parent, spec[1], math.max(16, math.floor(d.Size.Y.Offset > 0 and d.Size.Y.Offset or 24)), d.Position)
-						glyph.AnchorPoint = d.AnchorPoint
-						glyph.Size = d.Size
-						glyph.ZIndex = d.ZIndex
-						glyph.TextColor3 = d.ImageColor3
+						if family:find("BuilderIcons", 1, true) then d.Text = spec[1] end
+					elseif d ~= row and d:IsA("ImageLabel") and d.Image ~= "" and d.Name ~= "HoverBackground"
+						and (d.Name:lower():find("icon", 1, true) or (d.Size.X.Scale == 0 and d.Size.X.Offset > 0 and d.Size.X.Offset <= 40)) then
+						local glyph = Alias.fakeGlyph(d.Parent, spec[1], d.Size.Y.Offset > 0 and d.Size.Y.Offset or 24, d.Position)
+						glyph.AnchorPoint, glyph.Size, glyph.ZIndex = d.AnchorPoint, d.Size, d.ZIndex
+						glyph.LayoutOrder, glyph.TextColor3 = d.LayoutOrder, d.ImageColor3
 						d:Destroy()
 					end
 				end
-				if item:IsA("TextButton") and item.Text ~= "" then item.Text = spec[2] end
-				if not layout then
-					item.Position = base.Position + UDim2.fromOffset(0, step * (index - baseIndex))
-				end
-				item.Parent = container
-				have[kind] = item
+				row.Parent = container
 				added = added + 1
+			elseif (kind == "friend" and fake.friend) or (kind == "block" and fake.blocked) then
+				have[kind].label.Text = spec[2]
 			end
-		end
-		if added == 0 then return 0 end
-		if layout then
-			local first = math.huge
-			for _, kind in ipairs(order) do first = math.min(first, have[kind].LayoutOrder) end
-			for index, kind in ipairs(order) do have[kind].LayoutOrder = first + index - 1 end
-		else
-			local top = math.huge
-			for _, kind in ipairs(order) do top = math.min(top, have[kind].Position.Y.Offset) end
-			for _, kind in ipairs(order) do
-				local item = have[kind]
-				local shift = top - base.Position.Y.Offset
-				if shift < 0 then item.Position = item.Position - UDim2.fromOffset(0, shift) end
+			if layout then
+				row.LayoutOrder = first + index - 1
+			else
+				row.Position = start + UDim2.fromOffset(0, step * (index - 1))
 			end
 		end
 		local delta = step * added
@@ -27960,26 +28094,39 @@ do
 
 	function Alias.fakeDropReal(fake, anchor)
 		local template = Alias.dropTemplate
-		if not template or not Alias.dropParent or not Alias.dropParent:IsDescendantOf(Gui) then return false end
+		if not template then return false end
 		Alias.fakeDropClose(true)
 		local copy = template:Clone()
 		copy.Name = "LogicFakeDropDown"
 		local ok, filled = pcall(Alias.fakeTexts, copy, fake, "drop")
 		if not ok or not filled then copy:Destroy(); return false end
-		local delta = 0
-		pcall(function() delta = Alias.dropFill(copy, fake) or 0 end)
-		local inner = copy:FindFirstChild("InnerFrame")
+		local success, delta = pcall(Alias.dropFill, copy, fake)
+		if not success or not delta then
+			copy:Destroy()
+			if not success then UI.problem(delta) end
+			return false
+		end
 		local size = Alias.dropSize + Vector2.new(0, delta)
-		local list = Gui:FindFirstChild("PlayerList")
+		local inner = copy:FindFirstChild("InnerFrame", true)
+		if not inner or inner.Parent ~= copy then
+			inner = copy
+			copy = Instance.new("Frame")
+			copy.Name, copy.BackgroundTransparency, copy.ClipsDescendants = "LogicFakeDropDown", 1, true
+			copy.Position, copy.Size, copy.AnchorPoint, copy.ZIndex = inner.Position, UDim2.fromOffset(size.X, size.Y), inner.AnchorPoint, inner.ZIndex
+			inner.AnchorPoint, inner.Position, inner.Size = Vector2.new(0, 0), UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1)
+			inner.Parent = copy
+		end
+		local list = (anchor and (anchor:FindFirstAncestor("PlayerList") or anchor:FindFirstAncestor("Leaderboard"))) or Gui:FindFirstChild("PlayerList")
 		local clipping = list and list:FindFirstChild("ScrollingFrameClippingFrame", true)
 		local parent = clipping and clipping.Parent or Alias.dropParent
-		local inList = anchor and anchor.Parent and parent and parent.Parent and list and parent:IsDescendantOf(list)
+		local inList = anchor and anchor.Parent and parent and parent.Parent and list and (parent == list or parent:IsDescendantOf(list))
+			and not parent:FindFirstChildWhichIsA("UIGridStyleLayout")
 		local view = Screen.AbsoluteSize
 		if inList then
 			copy.Parent = parent
-			local wantY = anchor.AbsolutePosition.Y + Alias.dropShift.Y
-			if wantY + size.Y > view.Y - 4 then wantY = view.Y - 4 - size.Y end
-			copy.Position = UDim2.new(copy.Position.X.Scale, copy.Position.X.Offset, 0, copy.Position.Y.Offset + (wantY - copy.AbsolutePosition.Y))
+			local x = math.clamp(anchor.AbsolutePosition.X + Alias.dropShift.X, 4, math.max(4, view.X - size.X - 4))
+			local y = math.clamp(anchor.AbsolutePosition.Y + Alias.dropShift.Y, 4, math.max(4, view.Y - size.Y - 4))
+			copy.Position = copy.Position + UDim2.fromOffset(x - copy.AbsolutePosition.X, y - copy.AbsolutePosition.Y)
 		else
 			local holder = Instance.new("Frame")
 			holder.Name = "LogicFakeDrop"
@@ -28023,7 +28170,12 @@ do
 			Alias.fakeDropClose()
 			return
 		end
+		if not Alias.dropTemplate then UI.sync() end
 		if Alias.fakeDropReal(fake, anchor) then return end
+		if not UI.menuHint then
+			UI.menuHint = true
+			Theme.notify("Fake Players", "Open your own leaderboard menu once to use its layout.")
+		end
 		pcall(Alias.fakeDropCopy, fake, anchor)
 	end
 
@@ -28174,6 +28326,8 @@ do
 						if area == "list" then d.TextTransparency = 1 end
 					elseif handle and handle ~= "other" and text:find("(@", 1, true) then
 						value = display .. " (@" .. username .. ")"
+					elseif handle and handle ~= "other" and text:find("%s@") then
+						value = display .. (text:find("\n", 1, true) and "\n@" or " @") .. username
 					elseif handle and handle ~= "other" then
 						value = "@" .. username
 					elseif name == "namelabel" and (UI.shortName(d, text, me) or (me.displays[text] and not me.names[text])) then
@@ -28201,9 +28355,9 @@ do
 							d.Image = image
 						end
 						d.ImageTransparency = 0
-					elseif name == "avatar" or name == "avatarimage" or name == "avatarthumbnail" or name == "headshot"
+					elseif UI.portrait(d)
 						or (name == "icon" and clone.Name:lower():match("^playerlabel")) then
-						d.Image = image
+						d.Image, d.ImageTransparency = image, 0
 					elseif area == "list" and (name == "playericon" or name == "membershipicon" or name == "statusicon") then
 						d.ImageTransparency = 1
 					end
@@ -28318,8 +28472,14 @@ do
 		local size = parent[field]
 		if size ~= view.written then view.original = size end
 		local base = view.original
-		if not base or base.Y.Scale ~= 0 then return end
-		local nextSize = UDim2.new(base.X.Scale, base.X.Offset, 0, math.max(base.Y.Offset, math.ceil(need)))
+		if not base then return end
+		local scaled = 0
+		if base.Y.Scale ~= 0 then
+			local reference = field == "CanvasSize" and parent or parent.Parent
+			if not (reference and (reference:IsA("GuiObject") or reference:IsA("LayerCollector"))) then return end
+			scaled = reference.AbsoluteSize.Y * base.Y.Scale
+		end
+		local nextSize = UDim2.new(base.X.Scale, base.X.Offset, base.Y.Scale, math.max(base.Y.Offset, math.ceil(need - scaled)))
 		if size ~= nextSize then parent[field] = nextSize end
 		view.field, view.written = field, nextSize
 	end
@@ -28327,11 +28487,15 @@ do
 	function UI.place(view, parent)
 		local row, layout = view.row, view.layout
 		local order, bottom, positions = row.LayoutOrder, row.Position.Y.Offset, {}
+		local columns = {}
 		for _, other in ipairs(parent:GetChildren()) do
 			if other:IsA("GuiObject") and other.Visible and not UI.mounts[other] then
 				order = math.max(order, other.LayoutOrder)
 				if not layout and other.ClassName == row.ClassName then
 					table.insert(positions, other.Position.Y.Offset)
+					if view.area == "menu" and other.Position.X.Scale == 0 and other.Position.Y.Scale == 0 then
+						columns[other.Position.X.Offset] = other.Position.Y.Offset
+					end
 					bottom = math.max(bottom, other.Position.Y.Offset)
 				end
 			end
@@ -28342,6 +28506,10 @@ do
 			local gap = positions[#positions] and positions[#positions-1] and bottom - positions[#positions-1]
 			step = gap and gap >= step and gap or step + 4
 		end
+		local xs, lastCol = {}, 0
+		for x in pairs(columns) do xs[#xs + 1] = x end
+		table.sort(xs)
+		for i, x in ipairs(xs) do if columns[x] == bottom then lastCol = i end end
 		local count = 0
 		for _, fake in ipairs(Alias.fakes) do
 			local clone = view.copies[fake]
@@ -28353,18 +28521,38 @@ do
 				else
 					local pos = row.Position
 					local target = UDim2.new(pos.X.Scale, pos.X.Offset, pos.Y.Scale, bottom + step * count)
+					if #xs > 1 then
+						local slot = lastCol + count - 1
+						target = UDim2.fromOffset(xs[(slot % #xs) + 1], bottom + math.floor(slot / #xs) * step)
+					end
 					if clone.Position ~= target then clone.Position = target end
 				end
 			end
 		end
 		if count == 0 then return end
-		local height = layout and layout.AbsoluteContentSize.Y or bottom + step * (count + 1)
+		if view.area == "menu" and layout and layout:IsA("UIListLayout") and Enum.FillDirection
+			and layout.FillDirection == Enum.FillDirection.Horizontal and layout.AbsoluteContentSize.X > parent.AbsoluteSize.X then
+			pcall(function()
+				if not layout.Wraps then layout.Wraps, view.wrapped = true, true end
+			end)
+		end
+		local rows = #xs > 1 and math.floor((lastCol + count - 1) / #xs) or count
+		local height = layout and layout.AbsoluteContentSize.Y or bottom + step * (rows + 1)
 		if parent:IsA("ScrollingFrame") then
 			if parent.AutomaticCanvasSize == Enum.AutomaticSize.None or parent.AutomaticCanvasSize == Enum.AutomaticSize.X then
 				UI.reserve(view, parent, "CanvasSize", height)
 			end
 		elseif parent:IsA("GuiObject") and parent.AutomaticSize == Enum.AutomaticSize.None then
 			UI.reserve(view, parent, "Size", height)
+		end
+		if view.area == "menu" and not parent:IsA("ScrollingFrame") then
+			local scroll = parent.Parent
+			while scroll and scroll ~= Gui and not scroll:IsA("ScrollingFrame") do scroll = scroll.Parent end
+			if scroll and scroll ~= Gui and (scroll.AutomaticCanvasSize == Enum.AutomaticSize.None or scroll.AutomaticCanvasSize == Enum.AutomaticSize.X) then
+				local offset = parent.AbsolutePosition.Y - scroll.AbsolutePosition.Y + scroll.CanvasPosition.Y
+				if not view.canvas or view.canvas.parent ~= scroll then view.canvas = { parent = scroll } end
+				UI.reserve(view.canvas, scroll, "CanvasSize", offset + height)
+			end
 		end
 	end
 
@@ -28391,6 +28579,9 @@ do
 		for fake in pairs(view.copies) do UI.unmount(view, fake) end
 		if view.template then view.template:Destroy() end
 		if view.field and parent.Parent and parent[view.field] == view.written then parent[view.field] = view.original end
+		if view.wrapped and view.layout.Parent and view.layout.Wraps then view.layout.Wraps = false end
+		local canvas = view.canvas
+		if canvas and canvas.parent.Parent and canvas.parent.CanvasSize == canvas.written then canvas.parent.CanvasSize = canvas.original end
 	end
 
 	function UI.mount(view, fake, me)
@@ -28426,7 +28617,7 @@ do
 	function UI.render(parent, pick, me)
 		local view = UI.views[parent]
 		if not view then
-			local template = WorldState.avatarKeep(pick.row)
+			local template = UI.capture(pick.row)
 			if not template then return end
 			template.Archivable = true
 			view = pick
@@ -28452,16 +28643,36 @@ do
 	end
 
 	function UI.observe(item)
-		if not (item:IsA("TextLabel") or item:IsA("TextButton") or item.Name == "PlayerDropDown") then return end
-		if UI.ours(item) then return end
-		if item.Name == "PlayerDropDown" and item:IsA("GuiObject") and item:FindFirstAncestor("PlayerList") then
-			UI.drop[item] = true
-		elseif UI.scope(item) then
-			UI.inputs[item] = true
-		else
-			return
+		local text = item:IsA("TextLabel") or item:IsA("TextButton") or item:IsA("TextBox")
+		local name = item.Name:lower()
+		local popup = name:find("dropdown", 1, true) or name:find("playercontext", 1, true)
+			or name:find("playermenu", 1, true) or name:find("playerpopover", 1, true)
+		if not (text or popup) or UI.ours(item) then return end
+		local list = item:FindFirstAncestor("PlayerList") or item:FindFirstAncestor("Leaderboard")
+		if popup and item:IsA("GuiObject") and (list or name:find("player", 1, true)) then UI.drop[item] = true end
+		if text then
+			local t = UI.text(item)
+			if t == "in this server" or t == "en este servidor" or name:find("inthisserver", 1, true) then UI.headings[item] = true end
+			local scope = UI.scope(item)
+			if list or (scope and scope ~= "auto") or t:find("@", 1, true) or name:find("name", 1, true)
+				or t == "" or t == LocalPlayer.DisplayName:lower() or t == LocalPlayer.Name:lower() then UI.inputs[item] = true end
 		end
-		UI.queue()
+		if UI.inputs[item] or UI.drop[item] or UI.headings[item] then UI.queue() end
+	end
+
+	function UI.indexSections()
+		UI.sections = {}
+		if not GuiService.MenuIsOpen then return end
+		for title in pairs(UI.headings) do
+			if Alias.onScreen(title) then
+				local p = title.Parent
+				while p and p ~= Gui and not p:IsA("LayerCollector") do
+					UI.sections[p] = true
+					if p:IsA("ScrollingFrame") then break end
+					p = p.Parent
+				end
+			end
+		end
 	end
 
 	function UI.queue()
@@ -28481,11 +28692,13 @@ do
 			if UI.active then pcall(UI.observe, item) end
 		end)
 		UI.signals[2] = Gui.DescendantRemoving:Connect(function(item)
-			if UI.inputs[item] or UI.drop[item] then
-				UI.inputs[item], UI.drop[item] = nil, nil
+			if UI.inputs[item] or UI.drop[item] or UI.headings[item] then
+				UI.inputs[item], UI.drop[item], UI.headings[item] = nil, nil, nil
 				UI.queue()
 			end
 		end)
+		if GuiService.MenuOpened then UI.signals[3] = GuiService.MenuOpened:Connect(UI.queue) end
+		if GuiService.MenuClosed then UI.signals[4] = GuiService.MenuClosed:Connect(UI.queue) end
 		local ok, items = pcall(Gui.GetDescendants, Gui)
 		if ok then
 			for _, item in ipairs(items) do pcall(UI.observe, item) end
@@ -28495,14 +28708,43 @@ do
 		UI.indexing = false
 	end
 
+	function UI.indexDrop(item, me)
+		if UI.actionKind(item) ~= "examine" or not Alias.onScreen(item) then return end
+		local list = item:FindFirstAncestor("PlayerList") or item:FindFirstAncestor("Leaderboard")
+		local node = item.Parent
+		while list and node and node ~= list do
+			if UI.drop[node] or node.Name == "InnerFrame" or node:IsA("ScrollingFrame") then return end
+			if node:IsA("GuiObject") and node.AbsoluteSize.X <= 650 and node.AbsoluteSize.Y > item.AbsoluteSize.Y
+				and node.AbsoluteSize.Y <= 540 and UI.inspect(node, "drop", me) then
+				UI.drop[node] = true
+				return
+			end
+			node = node.Parent
+		end
+	end
+
 	function UI.scan()
 		if not UI.active then UI.start() end
-		local me, found, memo = UI.me(), {}, {}
+		local me, found, memo, labels = UI.me(), {}, {}, {}
 		for item in pairs(UI.inputs) do
+			if item.Parent then
+				local text = UI.text(item)
+				if text == "in this server" or text == "en este servidor" then
+					UI.headings[item] = true
+				elseif not item.Name:lower():find("inthisserver", 1, true) then
+					UI.headings[item] = nil
+				end
+				if me.names[text] or me.displays[text] or text:find("@", 1, true) or text:find("…", 1, true)
+					or text:find("...", 1, true) then labels[item] = text end
+				if text:find("avatar", 1, true) then pcall(UI.indexDrop, item, me) end
+			end
+		end
+		UI.indexSections()
+		for item, text in pairs(labels) do
 			if not item.Parent or not item:IsDescendantOf(Gui) then
 				UI.inputs[item] = nil
 			else
-				local ok, pick = pcall(UI.candidate, item, me, memo)
+				local ok, pick = pcall(UI.candidate, item, me, memo, text)
 				if not ok then UI.problem(pick)
 				elseif pick then
 					local parent = pick.row.Parent
@@ -28529,7 +28771,11 @@ do
 			local ok, err = pcall(UI.render, parent, pick, me)
 			if not ok then UI.problem(err) end
 		end
-		if Alias.dropParent and not Alias.dropParent:IsDescendantOf(Gui) then UI.clearDrop() end
+		-- Keep the detached template when Roblox unmounts the native popover.
+		if UI.lastDrop and not UI.lastDrop:IsDescendantOf(Gui) then UI.lastDrop = nil end
+		if Alias.dropParent and not Alias.dropParent:IsDescendantOf(Gui) then
+			Alias.dropParent, UI.lastDrop = nil, nil
+		end
 		for drop in pairs(UI.drop) do
 			local ok, err = pcall(Alias.dropGrab, drop, me)
 			if not ok then UI.problem(err) end
@@ -28544,6 +28790,7 @@ do
 		for parent, view in pairs(UI.views) do UI.release(parent, view) end
 		UI.clearDrop()
 		UI.signals, UI.inputs, UI.drop, UI.mounts, UI.paths = {}, {}, {}, {}, {}
+		UI.headings, UI.sections, UI.menuHint = {}, {}, nil
 		Alias.dropTarget, UI.warning, UI.tag = nil, nil, nil
 	end
 
@@ -32254,13 +32501,13 @@ do
 		desc = Theme.help.A3DLimitNoTrack,
 	})
 	Theme.conditional(p, function() return Config.A3DLimitNoTrack end, function()
+		createSlider(p, "Limit Radius (%)", "A3DStartRadius", 25, 100, 1, {
+			lock = a3dLocked,
+			desc = Theme.help.A3DStartRadius,
+		})
 		createSlider(p, "Limit Hold (%)", "A3DLimitHold", 0, 100, 1, {
 			lock = a3dLocked,
 			desc = Theme.help.A3DLimitHold,
-		})
-		createToggle(p, "Start On Target", "A3DStartOnTarget", {
-			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = Theme.help.A3DStartOnTarget,
 		})
 		createToggle(p, "Show Silhouette", "A3DSilhouetteShow", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
@@ -32852,16 +33099,25 @@ do
 	Theme.conditional(p, function() return Config.A3DAdjustFlick end, function()
 		createToggle(p, "Silhouette Shape", "A3DAdjustSilhouette", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = "Makes the correction area follow the target's real shape instead of a box, for a more natural feel on characters.",
+			desc = Theme.help.A3DAdjustSilhouette,
 		})
 		createSlider(p, "Trigger Radius (%)", "A3DAdjustFlickRadius", 1, 500, 5, {
-			lock = a3dLocked,
-			desc = "How far from the target you can drift before the correction kicks in. Bigger = more freedom before it helps.",
+			lock = a3dLocked, desc = Theme.help.A3DAdjustFlickRadius,
 		})
-		createSlider(p, "Return Speed", "A3DAdjustFlickSpeed", 1, 100, 1, {
-			lock = a3dLocked,
-			desc = "How fast the correction brings you back. Low = gentle; high = immediate.",
+		createCycle(p, "Flick Type", "A3DAdjustFlickMode", { "Exponential", "Factor", "Constant", "Instant" }, {
+			lock = a3dLocked, desc = Theme.help.A3DAdjustFlickMode,
 		})
+		Theme.conditional(p, function() return Config.A3DAdjustFlickMode == "Exponential" end, function()
+			createSlider(p, "Speed", "A3DAdjustFlickSpeed", 1, 120, 1, { lock = a3dLocked, desc = Theme.help.A3DAdjustFlickSpeed })
+		end)
+		Theme.conditional(p, function() return Config.A3DAdjustFlickMode == "Factor" end, function()
+			createSlider(p, "Factor", "A3DAdjustFlickFactor", 0.01, 1, 0.01, { lock = a3dLocked, desc = Theme.help.A3DAdjustFlickFactor })
+		end)
+		Theme.conditional(p, function() return Config.A3DAdjustFlickMode == "Constant" end, function()
+			createSlider(p, "Rate (px/s)", "A3DAdjustFlickRate", 100, 10000, 100, { lock = a3dLocked, desc = Theme.help.A3DAdjustFlickRate })
+		end)
+		createSlider(p, "Smoothness", "A3DAdjustFlickSmoothness", 0, 1, 0.01, { lock = a3dLocked, desc = Theme.help.A3DAdjustFlickSmoothness })
+		createSlider(p, "Strength", "A3DAdjustFlickStrength", 0, 1, 0.01, { lock = a3dLocked, desc = Theme.help.A3DAdjustFlickStrength })
 		createToggle(p, "Show Trigger Radius", "A3DLimitShow", { lock = a3dLocked, desc = "Draws the correction area around the target so you can see and fine-tune it." })
 	end)
 
@@ -33665,7 +33921,7 @@ do
 	Theme.explain(p, "Changes how other players look to you only. Click a player in Server Players to replace their name, username or character. Players you replaced are marked Replaced in that list, or Paused while Larp Tool is off.")
 
 	createSection(p, "Fake Players")
-	Theme.explain(p, "Adds a local character. Open the player list (Tab) or People (Esc) to show a copy of your own row or card with their details. If your row is unavailable, Logic waits for it. Click your own name in Tab once to load your menu style. Right-click a character here to edit it. Turning off Larp Tool hides the copies.")
+	Theme.explain(p, "Adds a local character. Open the player list (Tab) or People (Esc) to show a copy of your own row or card with their details. If your row is unavailable, Logic waits for it. Open your own name once in Tab to copy its menu and action style. Friend, block and report actions are local simulations. Right-click a character here to edit it. Turning off Larp Tool hides the copies.")
 	alias.fakePanel(p)
 	createButton(p, "Add Fake Player", Theme.Elem, function() alias.fakeAddPrompt() end)
 
@@ -34032,6 +34288,7 @@ do
 			end
 		end
 		profile.values.A3DLimitRadius, profile.values.LimitRadius = nil, nil -- Retired silhouette radius.
+		profile.values.A3DStartOnTarget = nil -- First contact is always required for Legit Aim.
 		profile.values.A3DTargetMarkerPoint = nil -- Retired marker setting in older profiles.
 		for k, encoded in pairs(profile.values) do
 			local v = decode(encoded)
@@ -34044,6 +34301,15 @@ do
 		end
 		if pending.A3DSelectAt == nil and pending.A3DAimPoint ~= nil and (tonumber(profile.version) or 0) < 6 then
 			pending.A3DSelectAt = Defaults.A3DSelectAt
+		end
+		if pending.A3DLimitNoTrack ~= nil and pending.A3DStartRadius == nil then pending.A3DStartRadius = 100 end
+		if pending.A3DAdjustFlickMode == nil and pending.A3DAdjustFlickSpeed ~= nil then
+			-- Legacy Return Speed was quadratic. Preserve its effective exponential rate.
+			local speed = math.clamp(pending.A3DAdjustFlickSpeed, 1, 100) / 100
+			pending.A3DAdjustFlickSpeed = math.max(1, math.round(0.4 + 119.6 * speed * speed))
+			pending.A3DAdjustFlickMode = "Exponential"
+			pending.A3DAdjustFlickSmoothness = 0
+			pending.A3DAdjustFlickStrength = 1
 		end
 		if pending.A3DPriority ~= nil and pending.A3DTargetAge == nil then
 			pending.A3DTargetAge = Defaults.A3DTargetAge
@@ -36118,7 +36384,8 @@ bind(RunService.RenderStepped, function(dt)
 		if limitMode == "pause" or limitMode == "free" then
 			return
 		elseif limitMode == "adjust" then
-			H2D.lim.mouseStep(H2D.lim.s2D, limitX - cx, limitY - cy, dt, Config.AdjustFlickSpeed)
+			local sx, sy = H2D.lim.adjustStep(limitX - x, limitY - y, dt)
+			H2D.lim.holdMouse(Camera, sx, sy, false)
 			return
 		elseif limitMode == "hold" then
 			local sx, sy = H2D.lim.holdStep(limitX - x, limitY - y, Config.LimitHold, dt, "")
