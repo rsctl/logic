@@ -5950,22 +5950,14 @@ local A3DGroup = {
 	count = 0,
 	activeSignature = nil,
 	aimOffsetNormalized = nil,
-	seedSnapshot = nil,
-
+	modelCounts = {},
+	modelOf = {},
+	memoryRecords = setmetatable({}, { __mode = "k" }),
 	syncBudget = 0.0005,
-	reconcileBatch = 200,
-	auditInterval = 5,
-	auditChunk = 400,
+	reconcileBatch = 128,
 	syncCursor = 1,
 	reconcileCursor = 1,
-	auditList = nil,
-	auditIndex = 1,
-	auditFound = 0,
-	auditSignature = nil,
-	auditNext = 0,
-
-	young = {},
-	youngTtl = 3,
+	familyCursor = 1,
 
 	nameKeys = {},
 	nameKeyCount = 0,
@@ -6036,16 +6028,6 @@ function A3DGroup.sizeMatches(reference, size, mode)
 		and math.abs(size.Z / sizeMax - reference.Z / refMax) <= 0.06
 end
 
-function A3DGroup.queueYoung(part)
-	local signature = A3DGroup.activeSignature
-	if not signature or A3DGroup.index[part] then return end
-	if part.ClassName ~= signature.className then return end
-	if A3DGroup.nameKey(part.Name) ~= signature.partKey and part.Name ~= part.ClassName then return end
-	local young = A3DGroup.young
-	if #young >= 256 then table.remove(young, 1) end
-	young[#young + 1] = { part = part, expires = clock() + A3DGroup.youngTtl }
-end
-
 local T3DList, T3DCount, T3DRec = {}, 0, {}
 
 local T3DByNameClass = {}
@@ -6111,7 +6093,6 @@ local function add3DTarget(obj, firstSeen)
 	rec.bucket = bucket
 	rec.bucketName = A3DGroup.nameKey(obj.Name)
 	rec.bucketClass = obj.ClassName
-	if A3DGroup.register and not A3DGroup.register(obj) then A3DGroup.queueYoung(obj) end
 end
 
 local function remove3DTarget(obj)
@@ -6120,6 +6101,11 @@ local function remove3DTarget(obj)
 	if rec then
 		T3DRec[obj] = nil
 		local last = T3DList[T3DCount]
+		if PickJob and rec.idx < PickJob.i and T3DCount >= PickJob.i
+			and (not PickJob.n or T3DCount <= PickJob.n) then
+			local pending = PickJob.pending
+			pending[#pending + 1] = last
+		end
 		if last then
 			T3DList[rec.idx] = last
 			last.idx = rec.idx
@@ -6161,7 +6147,6 @@ local function remove3DTarget(obj)
 		}
 
 		Target3D = nil
-		PickJob = nil
 		clear3DPool()
 		Cached3DBest = nil
 		Last3DScan = 0
@@ -6172,7 +6157,7 @@ end
 
 bind(workspace.DescendantAdded, function(obj)
 
-	if Config.A3DMaster or Is3DSeedRunning then
+	if Config.A3DMaster and Config.A3DTargetSource ~= "Memory" then
 		if obj:IsA("BasePart") then add3DTarget(obj) end
 	end
 end)
@@ -6183,33 +6168,32 @@ end)
 local function stop3DSeed()
 	SeedGeneration += 1
 	Is3DSeedRunning = false
-	A3DGroup.seedSnapshot = nil
 end
 
 local function clear3DCache()
-	for i = 1, T3DCount do
-		local rec = T3DList[i]
-		if rec and rec.part then T3DRec[rec.part] = nil end
-		T3DList[i] = nil
-	end
+	stop3DSeed()
+	PickJob = nil
+	A3DGroup.autoCursor = 1
+	table.clear(T3DList)
+	table.clear(T3DRec)
+	table.clear(A3DGroup.memoryRecords)
 	T3DCount = 0
 	table.clear(T3DByNameClass)
 	clear3DPool()
 	HasSeeded3D = false
-	A3DGroup.seedSnapshot = nil
 	Last3DScan = 0
 end
 
 local function start3DSeed()
-	if HasSeeded3D or Is3DSeedRunning or ShouldStop3DSeed then return end
+	if Config.A3DTargetSource == "Memory" or HasSeeded3D or Is3DSeedRunning or ShouldStop3DSeed then return end
 	SeedGeneration += 1
 	local generation = SeedGeneration
 	Is3DSeedRunning = true
 
-	local descendants = workspace:GetDescendants()
-	local firstSeen = clock()
-	A3DGroup.seedSnapshot = descendants
-	task.spawn(function()
+	task.defer(function()
+		if generation ~= SeedGeneration then return end
+		local firstSeen = clock()
+		local descendants = workspace:GetDescendants()
 		local i = 1
 		while i <= #descendants do
 			if ShouldStop3DSeed or generation ~= SeedGeneration or not Config.A3DMaster then
@@ -6227,7 +6211,6 @@ local function start3DSeed()
 		if generation == SeedGeneration then
 			Is3DSeedRunning = false
 			HasSeeded3D = true
-			A3DGroup.seedSnapshot = nil
 		end
 	end)
 end
@@ -6540,6 +6523,18 @@ end
 A3DGroup.extra = {}
 A3DGroup.sigOf = setmetatable({}, { __mode = "k" })
 
+function A3DGroup.setUnit(part, model)
+	local counts, models = A3DGroup.modelCounts, A3DGroup.modelOf
+	local old = models[part]
+	if old == model then return end
+	if old then
+		local n = counts[old] - 1
+		counts[old] = n > 0 and n or nil
+	end
+	models[part] = model
+	if model then counts[model] = (counts[model] or 0) + 1 end
+end
+
 function A3DGroup.register(part)
 	if not A3DGroup.activeSignature or not part or A3DGroup.index[part] then return false end
 	if not part.Parent or not part:IsDescendantOf(workspace) then return false end
@@ -6560,17 +6555,25 @@ function A3DGroup.register(part)
 	A3DGroup.list[count] = part
 	A3DGroup.index[part] = count
 	A3DGroup.sigOf[part] = sig
+	A3DGroup.setUnit(part, part:FindFirstAncestorOfClass("Model"))
 	return true
 end
 
-function A3DGroup.scanBucket(sig)
+-- Rotate over matching name/class buckets. A newly streamed part may
+-- acquire its final children or name several frames after DescendantAdded.
+function A3DGroup.scanBucket(sig, deadline)
 	local byClass = T3DByNameClass[sig.partKey]
 	local bucket = byClass and byClass[sig.className]
 	if not bucket then return end
-	for i = 1, bucket.count do
-		local part = bucket.list[i]
-		if part and not A3DGroup.index[part] then A3DGroup.register(part) end
+	local cursor = sig.cursor or 1
+	for step = 1, math.min(bucket.count, 128) do
+		if cursor > bucket.count then cursor = 1 end
+		local part = bucket.list[cursor]
+		cursor += 1
+		if not A3DGroup.index[part] then A3DGroup.register(part) end
+		if step % 8 == 0 and clock() >= deadline then break end
 	end
+	sig.cursor = cursor
 end
 
 function A3DGroup.normalized(part, localOffset)
@@ -6585,10 +6588,11 @@ end
 
 function A3DGroup.addExtra(part, sig, localOffset)
 	if not (part and sig) or #A3DGroup.extra >= 7 then return false end
-	table.insert(A3DGroup.extra, { sig = sig, norm = A3DGroup.normalized(part, localOffset), cursor = 1 })
+	sig.hitNorm = A3DGroup.normalized(part, localOffset)
+	sig.picked = part
+	table.insert(A3DGroup.extra, { sig = sig, norm = sig.hitNorm })
 	if not T3DRec[part] then add3DTarget(part) end
 	A3DGroup.register(part)
-	A3DGroup.scanBucket(sig)
 	return true
 end
 
@@ -6599,12 +6603,16 @@ function A3DGroup.releaseFamily(sig)
 		if not nextExtra then return false end
 		A3DGroup.rebuild(nextExtra.sig)
 		A3DGroup.aimOffsetNormalized = nextExtra.norm
+		A3DGroup.picked, A3DGroup.pickedNorm = nextExtra.sig.picked, nextExtra.norm
 		A3DGroup.scnReset(nil)
 		return true
 	end
 	for i, extra in ipairs(A3DGroup.extra) do
 		if extra.sig == sig then
 			table.remove(A3DGroup.extra, i)
+			if A3DGroup.picked == sig.picked then
+				A3DGroup.picked, A3DGroup.pickedNorm = A3DGroup.activeSignature.picked, A3DGroup.aimOffsetNormalized
+			end
 			break
 		end
 	end
@@ -6641,6 +6649,7 @@ function A3DGroup.remove(part)
 	A3DGroup.list[count] = nil
 	A3DGroup.index[part] = nil
 	A3DGroup.sigOf[part] = nil
+	A3DGroup.setUnit(part, nil)
 	A3DGroup.count = count - 1
 end
 
@@ -6648,7 +6657,12 @@ function A3DGroup.rebuild(signature)
 	table.clear(A3DGroup.list)
 	table.clear(A3DGroup.index)
 	table.clear(A3DGroup.deep)
-	table.clear(A3DGroup.young)
+	table.clear(A3DGroup.modelCounts)
+	table.clear(A3DGroup.modelOf)
+	if A3DGroup.markerParts then
+		table.clear(A3DGroup.markerParts)
+		table.clear(A3DGroup.markerSet)
+	end
 	table.clear(A3DGroup.sigOf)
 	A3DGroup.count = 0
 	A3DGroup.activeSignature = signature
@@ -6656,45 +6670,23 @@ function A3DGroup.rebuild(signature)
 		if A3DGroup.extra[i].sig == signature then table.remove(A3DGroup.extra, i) end
 	end
 	A3DGroup.appliedMode = Config.A3DFamilyMatch
-	A3DGroup.syncCursor, A3DGroup.reconcileCursor = 1, 1
+	A3DGroup.syncCursor, A3DGroup.familyCursor, A3DGroup.pickCursor = 1, 1, 1
 	if not signature then return end
 
-	local byClass = T3DByNameClass[signature.partKey]
-	local bucket = byClass and byClass[signature.className]
-	if bucket then
-		for i = 1, bucket.count do
-			local part = bucket.list[i]
-			if part then A3DGroup.register(part) end
-		end
+	-- Pin each explicit selection immediately, even during the initial seed.
+	signature.cursor = 1
+	A3DGroup.register(signature.picked)
+	for _, extra in ipairs(A3DGroup.extra) do
+		extra.sig.cursor = 1
+		A3DGroup.register(extra.sig.picked)
 	end
-
-	local snapshot = A3DGroup.seedSnapshot
-	if snapshot then
-		for i = 1, #snapshot do
-			local obj = snapshot[i]
-			if obj:IsA("BasePart") and obj.ClassName == signature.className and A3DGroup.nameKey(obj.Name) == signature.partKey then
-				if not T3DRec[obj] then
-					add3DTarget(obj)
-				else
-					A3DGroup.register(obj)
-				end
-			end
-		end
-	end
-	for _, extra in ipairs(A3DGroup.extra) do A3DGroup.scanBucket(extra.sig) end
 end
 
 function A3DGroup.begin(part, signature, localOffset, keepScenario)
-	if localOffset then
-		local size = part.Size
-		A3DGroup.aimOffsetNormalized = Vector3.new(
-			math.abs(size.X) > 0.0001 and math.clamp(localOffset.X / size.X, -0.5, 0.5) or 0,
-			math.abs(size.Y) > 0.0001 and math.clamp(localOffset.Y / size.Y, -0.5, 0.5) or 0,
-			math.abs(size.Z) > 0.0001 and math.clamp(localOffset.Z / size.Z, -0.5, 0.5) or 0
-		)
-	else
-		A3DGroup.aimOffsetNormalized = Vector3.zero
-	end
+	local norm = A3DGroup.normalized(part, localOffset)
+	if signature then signature.hitNorm, signature.picked = norm, part end
+	A3DGroup.picked, A3DGroup.pickedNorm = part, norm
+	A3DGroup.aimOffsetNormalized = norm
 	A3DGroup.rebuild(signature)
 	if part then
 		if not T3DRec[part] then add3DTarget(part) end
@@ -6707,15 +6699,19 @@ function A3DGroup.clear()
 	table.clear(A3DGroup.list)
 	table.clear(A3DGroup.index)
 	table.clear(A3DGroup.deep)
-	table.clear(A3DGroup.young)
+	table.clear(A3DGroup.modelCounts)
+	table.clear(A3DGroup.modelOf)
+	if A3DGroup.markerParts then
+		table.clear(A3DGroup.markerParts)
+		table.clear(A3DGroup.markerSet)
+	end
 	A3DGroup.count = 0
 	A3DGroup.activeSignature = nil
 	table.clear(A3DGroup.extra)
 	table.clear(A3DGroup.sigOf)
 	A3DGroup.aimOffsetNormalized = nil
-	A3DGroup.auditList = nil
-	A3DGroup.auditSignature = nil
-	A3DGroup.syncCursor, A3DGroup.reconcileCursor = 1, 1
+	A3DGroup.picked, A3DGroup.pickedNorm = nil, nil
+	A3DGroup.syncCursor, A3DGroup.familyCursor, A3DGroup.pickCursor = 1, 1, 1
 	A3DGroup.scnReset(nil)
 end
 
@@ -6776,19 +6772,41 @@ function A3DGroup.selMarker(camera, part, show, aimOffset)
 	local picked = A3DGroup.picked
 	if picked and (not picked.Parent or (A3DGroup.count > 0 and not A3DGroup.index[picked])) then picked = nil end
 	if Config.A3DMarkers and Config.A3DSelMarker then
-		local norm = Config.A3DSelectAt ~= "PartCenter" and A3DGroup.pickedNorm or nil
+		local hitPoint = Config.A3DSelectAt == "HitPoint"
+		local norm = hitPoint and A3DGroup.pickedNorm or nil
 		do
-			local points = {}
-			for i = 1, A3DGroup.count do
-				local other = A3DGroup.list[i]
-				if other and other ~= picked and other.Parent then
-					local sp = project(other, norm)
+			local points = A3DGroup.markerPoints or {}
+			local kept = A3DGroup.markerParts or {}
+			local shown = A3DGroup.markerSet or {}
+			A3DGroup.markerPoints, A3DGroup.markerParts, A3DGroup.markerSet = points, kept, shown
+			table.clear(points)
+			table.clear(shown)
+			local function draw(other)
+				if other and other ~= picked and other.Parent and not shown[other] then
+					local sig = A3DGroup.sigOf[other]
+					local sp = project(other, hitPoint and (sig and sig.hitNorm or A3DGroup.aimOffsetNormalized) or nil)
 					if sp then
-						points[#points + 1] = Vector2.new(sp.X, sp.Y)
-						if #points >= 80 then break end
+						local n = #points + 1
+						kept[n], shown[other] = other, true
+						points[n] = Vector2.new(sp.X, sp.Y)
 					end
 				end
 			end
+			local total, old = A3DGroup.count, #kept
+			if total > 160 then
+				for i = 1, old do
+					if A3DGroup.index[kept[i]] then draw(kept[i]) end
+				end
+			end
+			local cursor = total > 160 and A3DGroup.markerCursor or 1
+			for _ = 1, math.min(total, 160) do
+				if #points >= 80 then break end
+				if cursor > total then cursor = 1 end
+				draw(A3DGroup.list[cursor])
+				cursor += 1
+			end
+			for i = #points + 1, old do kept[i] = nil end
+			A3DGroup.markerCursor = cursor
 			H2D.selAllDraw(points, Config.A3DSelMarkerColor)
 		end
 		local sp = picked and project(picked, norm)
@@ -6818,14 +6836,7 @@ function A3DGroup.aimOffset(part, explicitHit)
 	if (not explicitHit and Config.A3DAimPoint ~= "HitPoint") or not A3DGroup.aimOffsetNormalized then return nil end
 	local normalized = A3DGroup.aimOffsetNormalized
 	local own = A3DGroup.sigOf[part]
-	if own and own ~= A3DGroup.activeSignature then
-		for _, extra in ipairs(A3DGroup.extra) do
-			if extra.sig == own then
-				normalized = extra.norm
-				break
-			end
-		end
-	end
+	if own and own.hitNorm then normalized = own.hitNorm end
 	local size = part.Size
 	return Vector3.new(normalized.X * size.X, normalized.Y * size.Y, normalized.Z * size.Z)
 end
@@ -6860,139 +6871,49 @@ function A3DGroup.rebucket(rec)
 	rec.bucketClass = obj.ClassName
 end
 
-function A3DGroup.audit(now)
-	local signature = A3DGroup.activeSignature
-	if not signature or A3DGroup.auditInterval <= 0 then return end
-	if not Config.A3DMaster or Is3DSeedRunning or not HasSeeded3D then return end
-
-	if A3DGroup.auditSignature ~= signature then
-
-		A3DGroup.auditSignature = signature
-		A3DGroup.auditList = nil
-		A3DGroup.auditNext = now + 1
-		return
-	end
-
-	local list = A3DGroup.auditList
-	if not list then
-		if now < A3DGroup.auditNext then return end
-		list = workspace:GetDescendants()
-		A3DGroup.auditList = list
-		A3DGroup.auditIndex = 1
-		A3DGroup.auditFound = 0
-	end
-
-	local partKey, className = signature.partKey, signature.className
-	local first = A3DGroup.auditIndex
-	local total = #list
-	local last = math.min(first + A3DGroup.auditChunk - 1, total)
-	for j = first, last do
-		local obj = list[j]
-		if obj.ClassName == className and A3DGroup.nameKey(obj.Name) == partKey and obj:IsDescendantOf(workspace) then
-			if not T3DRec[obj] then
-				add3DTarget(obj)
-				if T3DRec[obj] then A3DGroup.auditFound += 1 end
-			elseif not A3DGroup.index[obj] then
-				A3DGroup.register(obj)
-			end
-		end
-	end
-	A3DGroup.auditIndex = last + 1
-	if last >= total then
-		A3DGroup.auditList = nil
-		A3DGroup.auditNext = now + A3DGroup.auditInterval
-	end
-end
-
+-- DescendantAdded/Removing maintain the index; names are reconciled
+-- incrementally because renames do not fire either signal.
 function A3DGroup.sync(now)
 	local signature = A3DGroup.activeSignature
 	if not signature then return end
-	local partKey, className = signature.partKey, signature.className
-
 	if A3DGroup.appliedMode ~= Config.A3DFamilyMatch then A3DGroup.rebuild(signature) end
-
-	local list, index = A3DGroup.list, A3DGroup.index
-	local i = 1
-	while i <= A3DGroup.count do
-		local part = list[i]
-		local own = part and A3DGroup.sigOf[part] or signature
-		if part and part.Parent and part.ClassName == own.className and A3DGroup.sameName(own, part)
-			and part:IsDescendantOf(workspace) then
-			i += 1
-		else
-			local count = A3DGroup.count
-			local lastPart = list[count]
-			if part then
-				index[part] = nil
-				A3DGroup.sigOf[part] = nil
-			end
-			list[i] = lastPart
-			if lastPart and i ~= count then index[lastPart] = i end
-			list[count] = nil
-			A3DGroup.count = count - 1
-		end
+	local deadline = clock() + A3DGroup.syncBudget
+	local active = Target3D and Target3D.part
+	local own = active and A3DGroup.sigOf[active]
+	if own and active.Parent and not A3DGroup.sameName(own, active) then
+		A3DGroup.remove(active)
+		if T3DRec[active] then A3DGroup.rebucket(T3DRec[active]) end
 	end
-
-	local young = A3DGroup.young
-	local y = #young
-	while y >= 1 do
-		local entry = young[y]
-		local part = entry.part
-		local drop = false
-		if index[part] or not part.Parent or now > entry.expires then
-			drop = true
-		else
-			local rec = T3DRec[part]
-			if rec and A3DGroup.nameKey(part.Name) ~= rec.bucketName then A3DGroup.rebucket(rec) end
-			if A3DGroup.register(part) then drop = true end
-		end
-		if drop then
-			local last = #young
-			young[y] = young[last]
-			young[last] = nil
-		end
-		y -= 1
-	end
-
-	local byClass = T3DByNameClass[partKey]
-	local bucket = byClass and byClass[className]
-	if bucket and bucket.count > A3DGroup.count then
-		local n = bucket.count
-		local cursor = A3DGroup.syncCursor
-		if cursor > n then cursor = 1 end
-		local deadline = clock() + A3DGroup.syncBudget
-		local scanned = 0
-		while scanned < n do
-			local part = bucket.list[cursor]
-			if part and not index[part] then A3DGroup.register(part) end
+	local cursor = A3DGroup.syncCursor
+	for step = 1, math.min(A3DGroup.count, 64) do
+		if cursor > A3DGroup.count then cursor = 1 end
+		local part = A3DGroup.list[cursor]
+		local own = A3DGroup.sigOf[part] or signature
+		if part.Parent and part:IsDescendantOf(workspace) and A3DGroup.sameName(own, part) then
+			A3DGroup.setUnit(part, part:FindFirstAncestorOfClass("Model"))
 			cursor += 1
-			if cursor > n then cursor = 1 end
-			scanned += 1
-			if scanned % 16 == 0 and clock() > deadline then break end
+		else
+			A3DGroup.remove(part)
+			local rec = T3DRec[part]
+			if rec and part.Parent then A3DGroup.rebucket(rec) end
 		end
-		A3DGroup.syncCursor = cursor
+		if step % 16 == 0 and clock() >= deadline then break end
 	end
+	A3DGroup.syncCursor = cursor
 
-	for _, extra in ipairs(A3DGroup.extra) do
-		local byExtra = T3DByNameClass[extra.sig.partKey]
-		local extraBucket = byExtra and byExtra[extra.sig.className]
-		if extraBucket then
-			local n = extraBucket.count
-			local cursor = extra.cursor or 1
-			for _ = 1, math.min(n, 32) do
-				if cursor > n then cursor = 1 end
-				local part = extraBucket.list[cursor]
-				if part and not index[part] then A3DGroup.register(part) end
-				cursor += 1
-			end
-			extra.cursor = cursor
-		end
+	local families = 1 + #A3DGroup.extra
+	local family = A3DGroup.familyCursor
+	for _ = 1, families do
+		if family > families then family = 1 end
+		A3DGroup.scanBucket(family == 1 and signature or A3DGroup.extra[family - 1].sig, deadline)
+		family += 1
+		if clock() >= deadline then break end
 	end
+	A3DGroup.familyCursor = family
 
 	if T3DCount > 0 then
 		local cursor = A3DGroup.reconcileCursor
 		if cursor > T3DCount then cursor = 1 end
-		local deadline = clock() + A3DGroup.syncBudget
 		local steps = math.min(T3DCount, A3DGroup.reconcileBatch)
 		for step = 1, steps do
 			local rec = T3DList[cursor]
@@ -7010,12 +6931,10 @@ function A3DGroup.sync(now)
 			if T3DCount == 0 then break end
 			if advance then cursor += 1 end
 			if cursor > T3DCount then cursor = 1 end
-			if step % 32 == 0 and clock() > deadline then break end
+			if step % 16 == 0 and clock() > deadline then break end
 		end
 		A3DGroup.reconcileCursor = cursor
 	end
-
-	A3DGroup.audit(now)
 end
 
 A3DGroup.humCache = setmetatable({}, { __mode = "k" })
@@ -7209,6 +7128,14 @@ local function validate3DPart(part, now, manualSelection, matchedSelectedGroup)
 
 	local transparency = get3DTransparency(A3DGroup.visualPart(part))
 	local rec = T3DRec[part]
+	if not rec and Config.A3DTargetSource == "Memory" then
+		rec = A3DGroup.memoryRecords[part]
+		if not rec then
+			rec = { lastPosition = part.Position, lastSize = part.Size, lastChange = now,
+				minTransparency = transparency, lastTransparency = transparency }
+			A3DGroup.memoryRecords[part] = rec
+		end
+	end
 
 	if Config.A3DIgnoreFading and transparency >= Config.A3DFadeThreshold then
 		return false, "fading"
@@ -7245,30 +7172,7 @@ local function validate3DPart(part, now, manualSelection, matchedSelectedGroup)
 end
 
 local function get3DViewportCursor()
-
-	local camera = Camera
-	local x, y
-	if Config.CursorSource == "MouseXY" and camera then
-
-		local ok, mouseRay = pcall(function() return camera:ScreenPointToRay(Mouse.X, Mouse.Y) end)
-		if ok and mouseRay then
-			local projected = camera:WorldToViewportPoint(mouseRay.Origin + mouseRay.Direction * 64)
-			if projected.Z > 0 then x, y = projected.X, projected.Y end
-		end
-	end
-	if not x then
-		local ok, mouseRay = pcall(function() return Mouse.UnitRay end)
-		if ok and mouseRay and camera then
-			local probe = mouseRay.Origin + mouseRay.Direction * 64
-			local projected = camera:WorldToViewportPoint(probe)
-			if projected.Z > 0 then x, y = projected.X, projected.Y end
-		end
-	end
-	if not x then
-		local point = UserInputService:GetMouseLocation()
-		x, y = point.X, point.Y
-	end
-	return x + Config.CursorOffsetX, y + Config.CursorOffsetY
+	return getCursorXY()
 end
 
 local function get3DAimWorldPos(part, localOffset, explicitHit)
@@ -7545,7 +7449,7 @@ function A3DGroup.rawLineOfSight(part, aimWorld, cx, cy)
 	local camera = Camera
 	if not camera or not part or not part.Parent then return false end
 
-	local rec = T3DRec[part]
+	local rec = T3DRec[part] or A3DGroup.memoryRecords[part]
 	if rec and rec.wallFrame == FrameId then return rec.wallVisible end
 	local origin = camera:ViewportPointToRay(cx, cy).Origin
 	local targetModel = A3DGroup.unitModel(part)
@@ -7605,8 +7509,6 @@ end
 
 A3DGroup.worldMargin = 3
 A3DGroup.backdropRatio = 10
-A3DGroup.familyModelMemo = {}
-A3DGroup.familyModelFrame = -1
 A3DGroup.obstructPenalty = 1e5
 
 function A3DGroup.worldOrigin()
@@ -7695,8 +7597,6 @@ function A3DGroup.screenPoint(camera, world)
 	return px, py, onScreen, false
 end
 
-A3DGroup.unitMemo = {}
-A3DGroup.unitFrame = -1
 A3DGroup.unitSizeRatio = 4
 
 function A3DGroup.unitModel(part)
@@ -7704,26 +7604,7 @@ function A3DGroup.unitModel(part)
 	local model = part:FindFirstAncestorOfClass("Model")
 	if not model then return nil end
 	if model:FindFirstChildOfClass("Humanoid") then return model end
-	if A3DGroup.unitFrame ~= FrameId then
-		table.clear(A3DGroup.unitMemo)
-		A3DGroup.unitFrame = FrameId
-	end
-	local memo = A3DGroup.unitMemo
-	local cached = memo[model]
-	if cached == nil then
-		local members = 0
-		local list = A3DGroup.list
-		for i = 1, A3DGroup.count do
-			local member = list[i]
-			if member and member.Parent and member:FindFirstAncestorOfClass("Model") == model then
-				members += 1
-				if members > 1 then break end
-			end
-		end
-		cached = members <= 1
-		memo[model] = cached
-	end
-	return cached and model or nil
+	return (A3DGroup.modelCounts[model] or 0) <= 1 and model or nil
 end
 
 function A3DGroup.sizeWithin(hit, referenceSize)
@@ -7932,24 +7813,6 @@ function A3DGroup.scnEvaluate(part, now)
 	local sources = 0
 	local anchor = scn.anchor
 	local anchorAlive = anchor and anchor.Parent and anchor ~= part
-	local list, count = A3DGroup.list, A3DGroup.count
-	local limit = scn.links
-	for i = 1, count do
-		local other = list[i]
-		if other and other ~= part and other ~= anchor and state[other] == 1 and other.Parent then
-			local delta = other.Position - position
-			local distance = delta.X * delta.X + delta.Y * delta.Y + delta.Z * delta.Z
-			if sources < limit or distance < sourceDist[sources] then
-				local slot = sources < limit and sources + 1 or sources
-				if slot > sources then sources = slot end
-				while slot > 1 and sourceDist[slot - 1] > distance do
-					sourcePart[slot], sourceDist[slot] = sourcePart[slot - 1], sourceDist[slot - 1]
-					slot -= 1
-				end
-				sourcePart[slot], sourceDist[slot] = other, distance
-			end
-		end
-	end
 	local rays = 0
 	local linked = false
 	if anchorAlive then
@@ -7960,6 +7823,24 @@ function A3DGroup.scnEvaluate(part, now)
 		linked = A3DGroup.scnLink(scn.anchorPos, nil, part)
 	end
 	if not linked then
+		local list, count = A3DGroup.list, A3DGroup.count
+		local limit = scn.links
+		for i = 1, count do
+			local other = list[i]
+			if other and other ~= part and other ~= anchor and state[other] == 1 and other.Parent then
+				local delta = other.Position - position
+				local distance = delta.X * delta.X + delta.Y * delta.Y + delta.Z * delta.Z
+				if sources < limit or distance < sourceDist[sources] then
+					local slot = sources < limit and sources + 1 or sources
+					if slot > sources then sources = slot end
+					while slot > 1 and sourceDist[slot - 1] > distance do
+						sourcePart[slot], sourceDist[slot] = sourcePart[slot - 1], sourceDist[slot - 1]
+						slot -= 1
+					end
+					sourcePart[slot], sourceDist[slot] = other, distance
+				end
+			end
+		end
 		for k = 1, sources do
 			local source = sourcePart[k]
 			rays += 1
@@ -7994,7 +7875,8 @@ function A3DGroup.scnStep(now)
 	local cursor = scn.cursor
 	local scanned = 0
 	local interval = scn.interval
-	while scanned < count and rays > 0 and evals > 0 do
+	local deadline = clock() + 0.00075
+	while scanned < math.min(count, 128) and rays > 0 and evals > 0 do
 		if cursor > count then cursor = 1 end
 		local part = list[cursor]
 		cursor += 1
@@ -8008,11 +7890,12 @@ function A3DGroup.scnStep(now)
 			if due then
 				evals -= 1
 				rays -= A3DGroup.scnEvaluate(part, now)
+				if clock() >= deadline then break end
 			end
 		end
 	end
 	scn.cursor = cursor
-	if now >= scn.countNext then
+	if count <= 128 and now >= scn.countNext then
 		scn.countNext = now + 0.25
 		local inside = 0
 		for i = 1, count do
@@ -8025,111 +7908,41 @@ end
 
 function A3DGroup.statusText()
 	local total = A3DGroup.count
+	if A3DGroup.sampleCount and A3DGroup.sampleCount < total then
+		return string.format(" x%d (%d checked/%d vis/%d fov)", total, A3DGroup.sampleCount, A3DGroup.validCount, A3DGroup.eligibleCount)
+	end
 	if A3DGroup.scnActive() and A3DGroup.scn.inCount ~= total then
 		return string.format(" x%d of %d (%d vis/%d fov)", A3DGroup.scn.inCount, total, A3DGroup.validCount, A3DGroup.eligibleCount)
 	end
 	return string.format(" x%d (%d vis/%d fov)", total, A3DGroup.validCount, A3DGroup.eligibleCount)
 end
 
-function A3DGroup.preferSmall(result, cx, cy)
-	local hit = result and result.Instance
-	local camera = Camera
-	if not hit or not camera or T3DCount == 0 or not hit:IsA("BasePart") then return result end
-	local hs = hit.Size
-	local hitMax = math.max(hs.X, hs.Y, hs.Z)
-	local origin = camera.CFrame.Position
-	local hitDistance = (result.Position - origin).Magnitude
-	local focal = camera.ViewportSize.Y / (2 * math.tan(math.rad(camera.FieldOfView) * 0.5))
-	if hitMax / math.max(hitDistance, 0.1) * focal < camera.ViewportSize.Y * 0.25 then return result end
-	local best, bestDistance = nil, A3DGroup.pickRadius() * 0.6
-	local now = clock()
-	for i = 1, T3DCount do
-		local rec = T3DList[i]
-		local part = rec and rec.part
-		if part and part ~= hit and part.Parent then
-			local size = part.Size
-			local partMax = math.max(size.X, size.Y, size.Z)
-			local depth = (part.Position - origin).Magnitude
-			if partMax * A3DGroup.backdropPick <= hitMax and depth <= hitDistance + partMax
-				and A3DGroup.inRange(part)
-				and validate3DPart(part, now, true) then
-				local point, onScreen = camera:WorldToViewportPoint(part.Position)
-				if onScreen and point.Z > 0 then
-					local dx, dy = point.X - cx, point.Y - cy
-					local distance = sqrt(dx * dx + dy * dy)
-					if distance < bestDistance then best, bestDistance = part, distance end
-				end
-			end
-		end
-	end
-	if best then return { Instance = best, Position = A3DGroup.cursorHitOn(best, cx, cy) or best.Position } end
-	return result
-end
-A3DGroup.backdropPick = 5
-
 function A3DGroup.broadReject(part, job)
 	local camera = Camera
 	if not camera then return false end
 	local size = part.Size
 	local radius = sqrt(size.X * size.X + size.Y * size.Y + size.Z * size.Z) * 0.5
-	local position = part.Position
-	local cf = camera.CFrame
-	local depth = (position - cf.Position):Dot(cf.LookVector)
-	if depth <= radius * 1.05 + 0.5 then return false end
-	local center = camera:WorldToViewportPoint(position)
-	local edge = camera:WorldToViewportPoint(position + cf.RightVector * radius)
-	if center.Z <= 0 or edge.Z <= 0 then return false end
-	local pixelRadius = math.abs(edge.X - center.X) * 1.5 + 8
-	return math.abs(center.X - job.cx) > job.width * 0.5 + pixelRadius
-		or math.abs(center.Y - job.cy) > job.height * 0.5 + pixelRadius
+	local center = camera:WorldToViewportPoint(part.Position)
+	if center.Z < -radius then return true end
+	if center.Z <= radius + 0.5 then return false end
+	local offset = math.max(math.abs(center.X - job.midX), math.abs(center.Y - job.midY))
+	local pixelRadius = (job.focal + offset) * radius / (center.Z - radius) + 8
+	local margin = job.cursorArea and sqrt(job.nearestD2) or 0
+	return math.abs(center.X - job.cx) > math.max(margin, job.width * 0.5 + pixelRadius)
+		or math.abs(center.Y - job.cy) > math.max(margin, job.height * 0.5 + pixelRadius)
 end
 
 function A3DGroup.refinePick(job)
-	local cands = job.cands
-	local count = cands and #cands or 0
-	if count == 0 then return nil end
-	local pool = cands
-	if Config.A3DWallCheck then
-		pool = {}
-		for i = 1, count do
-			local candidate = cands[i]
-			local part = candidate.part
-			if part and part.Parent
-				and A3DGroup.hasCursorLineOfSight(part, get3DAimWorldPos(part, nil), job.cx, job.cy) then
-				pool[#pool + 1] = candidate
-			end
-		end
-		if #pool == 0 then return nil end
-	end
-	local floorSize = math.max(Config.A3DMinSize, 1)
-	local smallest = math.huge
-	for i = 1, #pool do
-		local size = pool[i].size
-		if size >= floorSize and size < smallest then smallest = size end
+	local pool = job.cands
+	local floorSize, smallest = math.max(Config.A3DMinSize, 1), math.huge
+	for _, c in ipairs(pool) do
+		if c.part.Parent and c.size >= floorSize and c.size < smallest then smallest = c.size end
 	end
 	local limit = smallest * A3DGroup.backdropRatio
-
-	local preferClear = not Config.A3DWallCheck
 	local best, bestScore = nil, math.huge
-	local bestClearScore = math.huge
-	for i = 1, #pool do
-		local candidate = pool[i]
-		if candidate.size < limit or smallest == math.huge then
-			local score = candidate.dCursor
-			if preferClear then
-				if score < bestClearScore then
-					local part = candidate.part
-					if part and part.Parent
-						and not A3DGroup.rawLineOfSight(part, get3DAimWorldPos(part, nil), job.cx, job.cy) then
-						score += A3DGroup.obstructPenalty
-					else
-						bestClearScore = score
-					end
-				else
-					score = nil
-				end
-			end
-			if score and score < bestScore then best, bestScore = candidate, score end
+	for _, c in ipairs(pool) do
+		if c.part.Parent and c.size < limit and c.score < bestScore then
+			best, bestScore = c, c.score
 		end
 	end
 	return best
@@ -8294,7 +8107,7 @@ end
 local A3DFamilyCandidatePool = {}
 local A3DFamilyPoolUsed = 0
 
-function A3DGroup.pickBest(cx, cy, now, currentPart, list, count)
+function A3DGroup.pickBest(cx, cy, now, currentPart, list, count, liveCurrent)
 	list = list or A3DGroup.list
 	local best, bestScore = nil, math.huge
 	local currentCandidate
@@ -8317,12 +8130,29 @@ function A3DGroup.pickBest(cx, cy, now, currentPart, list, count)
 	local scenarioOn = list == A3DGroup.list and A3DGroup.scnActive()
 	local scenarioState = A3DGroup.scn.state
 
+	local owner = list == A3DGroup.list and A3DGroup or A3DGroup.mem
+	local total = familyCount
+	local batched = total > 128
+	local pinned = batched and currentPart and owner.index[currentPart] ~= nil
+	local cursor = owner.pickCursor or 1
+	if cursor > total then cursor = 1 end
+	local deadline = batched and clock() + 0.0015
+	familyCount = math.min(total, 128)
 	for i = 1, familyCount do
-		local part = list[i]
+		local part
+		if not batched then
+			part = list[i]
+		elseif i == 1 and pinned then
+			part = currentPart
+		else
+			if pinned and list[cursor] == currentPart then cursor = cursor % total + 1 end
+			part = list[cursor]
+			cursor = cursor % total + 1
+		end
 		local cached = A3DFamilyCandidatePool[i]
 		if part and part.Parent then
 			local candidate = (not scenarioOn or scenarioState[part] == 1)
-				and make3DCandidate(part, now, cx, cy, true, cached) or nil
+				and ((part == currentPart and liveCurrent) or make3DCandidate(part, now, cx, cy, true, cached)) or nil
 			if candidate then
 				A3DFamilyCandidatePool[i] = candidate
 				validCount += 1
@@ -8358,7 +8188,13 @@ function A3DGroup.pickBest(cx, cy, now, currentPart, list, count)
 		else
 			if cached then cached.part, cached.bodyPart = nil, nil end
 		end
+		if batched and i % 8 == 0 and clock() >= deadline then
+			familyCount = i
+			break
+		end
 	end
+	owner.pickCursor = batched and cursor or 1
+	owner.sampleCount = familyCount
 
 	if preferClear and currentCandidate and currentCandidate.wallState == 0 and not currentCandidate.world then
 		A3DGroup.candidateObstructed(currentCandidate, cx, cy)
@@ -8714,6 +8550,7 @@ function A3DGroup.memStop()
 	mem.count = 0
 	mem.running = false
 	mem.appliedPart = nil
+	table.clear(A3DGroup.memoryRecords)
 end
 
 function A3DGroup.memRefreshPart()
@@ -8752,7 +8589,14 @@ function A3DGroup.memSync()
 	if mem.appliedSource ~= source then
 		local first = mem.appliedSource == nil
 		mem.appliedSource = source
-		if not first and Config.A3DMaster then A3DGroup.memSwitchSource() end
+		if Config.A3DMaster then
+			if not first then A3DGroup.memSwitchSource() end
+			if source == "Memory" then
+				if Is3DSeedRunning or HasSeeded3D or T3DCount > 0 then clear3DCache() end
+			else
+				start3DSeed()
+			end
+		end
 	end
 	if Config.A3DMaster and source == "Memory" then
 		if not mem.running then A3DGroup.memStart() end
@@ -8820,13 +8664,23 @@ local function gather3DTargets()
 		scanCount = A3DGroup.count
 		scanGroup = true
 	end
-	for i = 1, scanCount do
+	local active = Target3D and Target3D.part
+	local pinned = active and (scanGroup and A3DGroup.index[active] or not scanGroup and T3DRec[active])
+	local batched = scanCount > 256
+	local cursor = batched and A3DGroup.autoCursor or 1
+	if cursor > scanCount then cursor = 1 end
+	local deadline = batched and now + 0.0015
+	for i = 1, math.min(scanCount, 256) do
 		local part
-		if scanGroup then
-			part = A3DGroup.list[i]
+		if batched and i == 1 and pinned then
+			part = active
 		else
-			local rec = T3DList[i]
-			part = rec and rec.part
+			part = scanGroup and A3DGroup.list[cursor] or T3DList[cursor].part
+			cursor = cursor % scanCount + 1
+			if batched and pinned and part == active then
+				part = scanGroup and A3DGroup.list[cursor] or T3DList[cursor].part
+				cursor = cursor % scanCount + 1
+			end
 		end
 		local candidate
 		if part and part.Parent and (not scanGroup or A3DGroup.scnAllows(part)) then
@@ -8842,7 +8696,9 @@ local function gather3DTargets()
 			for key, value in pairs(candidate) do slot[key] = value end
 			if Target3D and Target3D.part == slot.part then gCur3D = slot end
 		end
+		if batched and i % 16 == 0 and clock() >= deadline then break end
 	end
+	A3DGroup.autoCursor = batched and cursor or 1
 	for i = count + 1, Pool3DUsed do
 		Pool3D[i].part, Pool3D[i].bodyPart = nil, nil
 	end
@@ -9210,82 +9066,37 @@ end
 A3DGroup.hitParams = RaycastParams.new()
 A3DGroup.hitParams.FilterType = Enum.RaycastFilterType.Include
 
-function A3DGroup.cursorHitOn(part, cx, cy)
-	local camera = Camera
-	if not (camera and part and part.Parent and part:IsA("BasePart")) then return nil end
-	local ok, ray = pcall(camera.ViewportPointToRay, camera, cx, cy)
-	if not ok or not ray then return nil end
+function A3DGroup.pickLocal(part, ray)
 	local params = A3DGroup.hitParams
 	params.FilterDescendantsInstances = { part }
 	local hit = workspace:Raycast(ray.Origin, ray.Direction * A3DGroup.rayDistance(), params)
-	if hit and hit.Instance == part then return hit.Position end
-	local cf, half = part.CFrame, part.Size * 0.5
+	params.FilterDescendantsInstances = {}
+	local cf = part.CFrame
+	if hit and hit.Instance == part then return cf:PointToObjectSpace(hit.Position) end
+	-- Non-queryable parts can still be found by the area picker. Use the
+	-- first box intersection instead of projecting through to its center.
+	local intersects, t = H2D.lim.rayBox(ray.Origin, ray.Direction, cf, part.Size)
+	if intersects then return cf:PointToObjectSpace(ray.Origin + ray.Direction * t) end
 	local origin = cf:PointToObjectSpace(ray.Origin)
 	local direction = cf:VectorToObjectSpace(ray.Direction)
-	local t = math.max(0, -origin:Dot(direction))
-	local point = origin + direction * t
-	point = Vector3.new(
-		math.clamp(point.X, -half.X, half.X),
-		math.clamp(point.Y, -half.Y, half.Y),
-		math.clamp(point.Z, -half.Z, half.Z)
-	)
-	return cf:PointToWorldSpace(point)
+	return origin + direction * math.max(0, -origin:Dot(direction))
 end
 
-local function projectedTargetResult(cx, cy)
-	local camera = Camera
-	if not camera then return nil end
-	local bestPart, bestPosition, bestDistance = nil, nil, A3DGroup.pickRadius()
-	local now = clock()
-	for i = 1, T3DCount do
-		local rec = T3DList[i]
-		local part = rec and rec.part
-		if part and part.Parent and validate3DPart(part, now, true) then
-			local distanceFromCamera = (part.Position - camera.CFrame.Position).Magnitude
-			if A3DGroup.inRange(part) then
-				local point, onScreen = camera:WorldToViewportPoint(part.Position)
-				if onScreen and point.Z > 0 then
-					local dx, dy = point.X - cx, point.Y - cy
-					local distance = sqrt(dx * dx + dy * dy)
-					if distance <= bestDistance then
-						bestPart, bestPosition, bestDistance = part, part.Position, distance
-					end
-				end
-			end
-		end
-	end
-	if bestPart then return { Instance = bestPart, Position = A3DGroup.cursorHitOn(bestPart, cx, cy) or bestPosition } end
-	return nil
-end
-
-local function getManual3DSelection(cx, cy)
+function A3DGroup.directPick(cx, cy)
 	local method = Config.A3DSelectionMethod
-	local result, blocked, blockedAny = nil, false, false
-
-	if method == "Mouse.UnitRay" or method == "Hybrid" then
-		result, blocked = raycastUnderCursor(cx, cy, "Mouse.UnitRay")
-		if result then return result end
-		blockedAny = blockedAny or blocked
+	if method == "Screen Projection" then return end
+	local hit
+	if method == "Mouse.Target / Mouse.Hit" then
+		hit = mouseTargetResult()
+	else
+		-- cx/cy already include the configured cursor offsets and inset.
+		hit = raycastUnderCursor(cx, cy, method == "Hybrid" and "Viewport Raycast" or method)
 	end
-	if method == "Mouse.Target / Mouse.Hit" or method == "Hybrid" then
-		result = mouseTargetResult()
-		if result then return result end
-	end
-	if method == "Viewport Raycast" or method == "Hybrid" then
-		result, blocked = raycastUnderCursor(cx, cy, "Viewport Raycast")
-		if result then return result end
-		blockedAny = blockedAny or blocked
-	end
-	if method == "Screen Raycast" or method == "Hybrid" then
-		result, blocked = raycastUnderCursor(cx, cy, "Screen Raycast")
-		if result then return result end
-		blockedAny = blockedAny or blocked
-	end
-
-	if (method == "Screen Projection" or method == "Hybrid") and not blockedAny then
-		return projectedTargetResult(cx, cy)
-	end
-	return nil
+	local part = hit and hit.Instance
+	if not part or part:IsA("Terrain") or part:FindFirstAncestor("LogicAvatar")
+		or not A3DGroup.inRange(part) or (Config.A3DSkipBackdrops and A3DGroup.isBackdrop(part)) then return end
+	local offset = part.CFrame:PointToObjectSpace(hit.Position)
+	return { part = part, norm = A3DGroup.normalized(part, offset) }
 end
 
 local function releaseTarget3D()
@@ -9321,74 +9132,38 @@ end
 
 local function finishPick(job)
 	PickJob = nil
-	local best
-	if job.hitbox then
-
-		best = A3DGroup.refinePick(job)
-	else
-		best = job.bestInFOV or job.bestAny
-	end
-	if best and best.part and Config.A3DSkipBackdrops and A3DGroup.isBackdrop(best.part) then best = nil end
-	if job.cursorArea and not (best and best.part and best.part.Parent) then
-
-		A3DGroup.selectByRay(job.cx, job.cy, job.previousTarget)
+	local best = job.direct or A3DGroup.refinePick(job)
+	if job.cursorArea and not (best and best.part.Parent) then best = job.nearest end
+	local part = best and best.part
+	if not part or not part.Parent or not part:IsDescendantOf(workspace) or not A3DGroup.inRange(part)
+		or (not job.direct and not validate3DPart(part, clock(), true)) then return end
+	if Config.A3DMulti and A3DGroup.activeSignature and A3DGroup.index[part] then
+		if A3DGroup.releaseFamily(A3DGroup.sigOf[part] or A3DGroup.activeSignature) then
+			Target3D = nil
+			onSelected3D()
+		else
+			releaseTarget3D()
+		end
 		return
 	end
-	if best and best.part and best.part.Parent then
-		if job.manual and Config.A3DMulti and A3DGroup.activeSignature and A3DGroup.index[best.part] then
-			if A3DGroup.releaseFamily(A3DGroup.sigOf[best.part] or A3DGroup.activeSignature) then
-				Target3D = nil
-				onSelected3D()
-			else
-				releaseTarget3D()
-			end
-			return
-		end
-		if job.hitbox and job.previousTarget == best.part then
-			releaseTarget3D()
-			return
-		end
-		if job.manual and Config.A3DMulti and A3DGroup.activeSignature then
-			local hitPosition = A3DGroup.cursorHitOn(best.part, job.cx, job.cy)
-			local offset = hitPosition and best.part.CFrame:PointToObjectSpace(hitPosition) or nil
-			if A3DGroup.addExtra(best.part, A3DGroup.signature(best.part), offset) then
-				Target3D = {
-					part = best.part,
-					localOffset = Config.A3DAimPoint == "HitPoint" and offset or nil,
-					acquired = clock(),
-					manual = true,
-					groupSignature = A3DGroup.activeSignature,
-					selNorm = A3DGroup.normalizeOffset(best.part, offset),
-				}
-				onSelected3D()
-			end
-			return
-		end
-		if job.manual then
-			if H2D.count > 0 then H2D.clearAll() end
-			A3DTrackActive = false
-			A3DTrackHeld = false
-		end
-		local groupSignature = job.manual and A3DGroup.signature(best.part) or nil
-
-		local localOffset = nil
-		local selOffset = nil
-		if job.cursorArea or job.manual then
-			local hitPosition = A3DGroup.cursorHitOn(best.part, job.cx, job.cy)
-			if hitPosition then selOffset = best.part.CFrame:PointToObjectSpace(hitPosition) end
-			if Config.A3DAimPoint == "HitPoint" then localOffset = selOffset end
-		end
-		Target3D = {
-			part = best.part,
-			localOffset = localOffset,
-			acquired = clock(),
-			manual = job.manual == true,
-			groupSignature = groupSignature,
-			selNorm = A3DGroup.normalizeOffset(best.part, selOffset),
-		}
-		if groupSignature then A3DGroup.begin(best.part, groupSignature, selOffset) end
-		onSelected3D()
+	if job.previousTarget == part then releaseTarget3D(); return end
+	local norm = best.norm
+	local offset = norm * part.Size
+	local signature = A3DGroup.signature(part)
+	if Config.A3DMulti and A3DGroup.activeSignature then
+		if not A3DGroup.addExtra(part, signature, offset) then return end
+		A3DGroup.picked, A3DGroup.pickedNorm = part, norm
+	else
+		if H2D.count > 0 then H2D.clearAll() end
+		A3DTrackActive, A3DTrackHeld = false, false
+		A3DGroup.begin(part, signature, offset)
 	end
+	Target3D = {
+		part = part, selNorm = norm, manual = true, acquired = clock(),
+		localOffset = Config.A3DAimPoint == "HitPoint" and offset or nil,
+		groupSignature = A3DGroup.activeSignature,
+	}
+	onSelected3D()
 end
 
 H2D.hover = { next = 0, obj = nil, part = nil, list = {} }
@@ -9617,80 +9392,10 @@ function H2D.hoverStep(camera)
 	end
 end
 
-function A3DGroup.selectByRay(cx, cy, previousTarget)
-	local result = A3DGroup.preferSmall(getManual3DSelection(cx, cy), cx, cy)
-	if result and result.Instance and Config.A3DSkipBackdrops and A3DGroup.isBackdrop(result.Instance) then result = nil end
-	if result and result.Instance and result.Instance:IsA("BasePart") then
-		local hitPart = result.Instance
-		if Config.A3DMulti and A3DGroup.activeSignature and A3DGroup.index[hitPart] then
-			if A3DGroup.releaseFamily(A3DGroup.sigOf[hitPart] or A3DGroup.activeSignature) then
-				Target3D = nil
-				onSelected3D()
-			else
-				releaseTarget3D()
-			end
-			return
-		end
-		if previousTarget == hitPart then
-			releaseTarget3D()
-			return
-		end
-		if not HasSeeded3D then start3DSeed() end
-		local localOffset = hitPart.CFrame:PointToObjectSpace(result.Position)
-		if Config.A3DMulti and A3DGroup.activeSignature then
-			if A3DGroup.addExtra(hitPart, A3DGroup.signature(hitPart), localOffset) then
-				Target3D = {
-					part = hitPart,
-					localOffset = Config.A3DAimPoint == "HitPoint" and localOffset or nil,
-					acquired = clock(),
-					manual = true,
-					groupSignature = A3DGroup.activeSignature,
-					selNorm = A3DGroup.normalizeOffset(hitPart, localOffset),
-				}
-				onSelected3D()
-			end
-			return
-		end
-		if H2D.count > 0 then H2D.clearAll() end
-		A3DTrackActive = false
-		A3DTrackHeld = false
-		local groupSignature = A3DGroup.signature(result.Instance)
-		Target3D = {
-			part = result.Instance,
-			localOffset = localOffset,
-			acquired = clock(),
-			manual = true,
-			groupSignature = groupSignature,
-			selNorm = A3DGroup.normalizeOffset(result.Instance, localOffset),
-		}
-		A3DGroup.begin(result.Instance, groupSignature, localOffset)
-		onSelected3D()
-	else
-		if not HasSeeded3D then start3DSeed() end
-		local snapshot
-		if HasSeeded3D then
-			snapshot = table.create(T3DCount)
-			for i = 1, T3DCount do snapshot[i] = T3DList[i] end
-		end
-		PickJob = {
-			list = snapshot,
-			n = snapshot and #snapshot or 0,
-			i = 1,
-			waitingForSeed = not HasSeeded3D,
-			cx = cx,
-			cy = cy,
-			manual = true,
-			bestInFOV = nil,
-			scoreInFOV = math.huge,
-			bestAny = nil,
-			scoreAny = math.huge,
-		}
-	end
-end
-
 local function acquireBest3D()
 	if not Camera then return false end
 	if Config.A3DTargetSource == "Memory" then return A3DGroup.memAcquire() end
+	if PickJob then return false end
 	local savedGroupSignature = (A3DLostTargetIdentity and A3DLostTargetIdentity.groupSignature)
 		or A3DGroup.activeSignature
 	gather3DTargets()
@@ -9716,130 +9421,85 @@ local function acquireBest3D()
 	return true
 end
 
+-- A miss or expanded selection uses the live part index, not a second
+-- copy of the map. Each candidate retains its point from the test frame.
 local function pickJobStep()
 	local job = PickJob
 	if not job then return end
-	if not Config.A3DMaster or not Camera then PickJob = nil; return end
-	if job.hitbox and not job.cursorArea and not Config.A3DHitboxSelection then PickJob = nil; return end
-
-	if job.waitingForSeed then
-		if not HasSeeded3D then return end
-		job.list = table.create(T3DCount)
-		for index = 1, T3DCount do job.list[index] = T3DList[index] end
-		job.n = #job.list
-		job.i = 1
-		job.waitingForSeed = false
-	end
-	local list, n, i = job.list, job.n, job.i
-	local bestInFOV, scoreInFOV = job.bestInFOV, job.scoreInFOV
-	local bestAny, scoreAny = job.bestAny, job.scoreAny
-
-	local deadline = clock() + (job.hitbox and 0.006 or 0.0015)
-	local count = 0
-	while i <= n do
-		local rec = list[i]
-		i += 1
-		if rec and rec.part and rec.part.Parent then
-			local candidate
-			if job.hitbox then
-				local part = rec.part
-				if not A3DGroup.broadReject(part, job) and validate3DPart(part, clock(), true) then
-					local withinWorldRange = A3DGroup.inRange(part)
-					if withinWorldRange and A3DHitbox.test(part, job.cx, job.cy, job.shape, job.width, job.height) then
-
-						local point = Camera:WorldToViewportPoint(get3DAimWorldPos(part, nil))
-						if point.Z > 0 then
-							local dx, dy = point.X - job.cx, point.Y - job.cy
-							candidate = {
-								part = part,
-								dCursor = sqrt(dx * dx + dy * dy),
-								size = math.max(part.Size.X, part.Size.Y, part.Size.Z),
-								dCenter = 0,
-								inFOV = true,
-								inHitbox = true,
-							}
+	if not Config.A3DMaster or Camera ~= job.camera or Config.A3DTargetSource == "Memory"
+		or (not job.cursorArea and not Config.A3DHitboxSelection) then PickJob = nil; return end
+	local now = clock()
+	local deadline = now + 0.0015
+	local n = math.min(job.n or T3DCount, T3DCount)
+	local pending = job.pending
+	for step = 1, 2048 do
+		local rec
+		if #pending > 0 then
+			rec = table.remove(pending)
+			if T3DRec[rec.part] ~= rec then rec = nil end
+		elseif job.i <= n then
+			rec = T3DList[job.i]
+			job.i += 1
+		else
+			break
+		end
+		local part = rec and rec.part
+		if part and part.Parent and not A3DGroup.broadReject(part, job) and A3DGroup.inRange(part)
+			and not (Config.A3DSkipBackdrops and A3DGroup.isBackdrop(part)) and validate3DPart(part, now, true) then
+			local point, visible = Camera:WorldToViewportPoint(part.Position)
+			if point.Z > 0 then
+				local dx, dy = point.X - job.cx, point.Y - job.cy
+				local d2 = dx * dx + dy * dy
+				local near = job.cursorArea and visible and d2 <= job.nearestD2
+				local inside = A3DHitbox.test(part, job.cx, job.cy, job.shape, job.width, job.height)
+				if near or inside then
+					local norm = A3DGroup.normalized(part, A3DGroup.pickLocal(part, job.ray))
+					local world = part.CFrame:PointToWorldSpace(norm * part.Size)
+					if A3DGroup.hasCursorLineOfSight(part, world, job.cx, job.cy) then
+						local size = part.Size
+						local c = { part = part, norm = norm, dCursor = sqrt(d2), size = math.max(size.X, size.Y, size.Z) }
+						if near then job.nearest, job.nearestD2 = c, d2 end
+						if inside then
+							local clear = Config.A3DWallCheck or A3DGroup.rawLineOfSight(part, world, job.cx, job.cy)
+							c.score = c.dCursor + (clear and 0 or A3DGroup.obstructPenalty)
+							job.cands[#job.cands + 1] = c
 						end
 					end
 				end
-			elseif job.manual then
-				local part = rec.part
-				if validate3DPart(part, clock(), true) then
-					local point, onScreen = Camera:WorldToViewportPoint(part.Position)
-					if onScreen and point.Z > 0 then
-						local dx, dy = point.X - job.cx, point.Y - job.cy
-						local distance = sqrt(dx * dx + dy * dy)
-						if distance <= A3DGroup.pickRadius() then
-							candidate = { part = part, dCursor = distance, size = math.max(part.Size.X, part.Size.Y, part.Size.Z), dCenter = distance, inFOV = true }
-						end
-					end
-				end
-			else
-				candidate = make3DCandidate(rec.part, clock(), job.cx, job.cy)
-			end
-			if candidate and job.hitbox and job.cands then job.cands[#job.cands + 1] = candidate end
-			local candidateInRange = candidate and (job.hitbox or candidate.dCursor <= A3DGroup.pickRadius())
-			if candidateInRange then
-				local mode = job.hitbox and 1 or (job.manual and 1 or (Config.A3DGlobalMode and 1 or (A3D_PRIORITY[Config.A3DPriority] or 1)))
-				local score = job.hitbox and candidate.dCursor or a3dCandidateScore(candidate, mode)
-				if job.manual or Config.A3DGlobalMode or candidate.inFOV then
-					if score < scoreInFOV then
-						bestInFOV, scoreInFOV = candidate, score
-					end
-				elseif not Config.A3DOnlyInFOV and score < scoreAny then
-					bestAny, scoreAny = candidate, score
-				end
 			end
 		end
-		count += 1
-		if count >= 96 then
-			count = 0
-			if clock() > deadline then break end
-		end
+		if step % 16 == 0 and clock() >= deadline then break end
 	end
-	job.i = i
-	job.bestInFOV, job.scoreInFOV = bestInFOV, scoreInFOV
-	job.bestAny, job.scoreAny = bestAny, scoreAny
-	if i > n then finishPick(job) end
+	if job.i > n and #pending == 0 and (job.n or HasSeeded3D) then finishPick(job) end
 end
 
 local function toggleTarget3D()
-
 	PickJob = nil
-	local previousTarget = Target3D and Target3D.part
+	if not Camera then return end
+	local previous = Target3D and Target3D.part
 	local cx, cy = get3DViewportCursor()
-
 	local cursorArea = not Config.A3DHitboxSelection
-	local shape, width, height
-	if cursorArea then
-		shape, width, height = "Square", A3DHitbox.cursorAreaSize, A3DHitbox.cursorAreaSize
-	else
-		shape, width, height = A3DHitbox.dimensions()
+	-- Resolve a real surface hit inside InputBegan, before seeding or
+	-- waiting for a render step. Expanded PartCenter retains area ranking.
+	if cursorArea or Config.A3DSelectAt == "HitPoint" then
+		local direct = A3DGroup.directPick(cx, cy)
+		if direct and (Config.A3DSelectAt == "HitPoint" or not A3DGroup.isBackdrop(direct.part)) then
+			finishPick({ direct = direct, previousTarget = previous })
+			return
+		end
 	end
+	local shape, width, height = A3DHitbox.dimensions()
+	if cursorArea then shape, width, height = "Square", A3DHitbox.cursorAreaSize, A3DHitbox.cursorAreaSize end
+	local radius = A3DGroup.pickRadius()
+	local ray = Camera:ViewportPointToRay(cx, cy)
+	local viewport = Camera.ViewportSize
 	if not HasSeeded3D then start3DSeed() end
-	local snapshot
-	if HasSeeded3D then
-		snapshot = table.create(T3DCount)
-		for i = 1, T3DCount do snapshot[i] = T3DList[i] end
-	end
 	PickJob = {
-		list = snapshot,
-		n = snapshot and #snapshot or 0,
-		i = 1,
-		waitingForSeed = not HasSeeded3D,
-		cx = cx,
-		cy = cy,
-		manual = true,
-		hitbox = true,
-		cursorArea = cursorArea,
-		cands = {},
-		shape = shape,
-		width = width,
-		height = height,
-		previousTarget = previousTarget,
-		bestInFOV = nil,
-		scoreInFOV = math.huge,
-		bestAny = nil,
-		scoreAny = math.huge,
+		camera = Camera, ray = ray, n = HasSeeded3D and T3DCount or nil, i = 1,
+		midX = viewport.X * 0.5, midY = viewport.Y * 0.5,
+		focal = viewport.Y * 0.5 / math.tan(math.rad(Camera.FieldOfView) * 0.5),
+		cx = cx, cy = cy, cursorArea = cursorArea, cands = {}, pending = {}, nearestD2 = radius * radius,
+		shape = shape, width = width, height = height, previousTarget = previous,
 	}
 end
 
@@ -12919,7 +12579,7 @@ local function aim3DStep(dt)
 
 			A3DGroup.sync(now)
 			A3DGroup.scnStep(now)
-			bestFamily, currentFamily = A3DGroup.pickBest(cx, cy, now, currentValid and currentPart or nil)
+			bestFamily, currentFamily = A3DGroup.pickBest(cx, cy, now, currentValid and currentPart or nil, nil, nil, currentBody)
 		end
 
 		if bestFamily and currentFamily and Config.A3DSticky and trackingActive
@@ -12985,7 +12645,7 @@ local function aim3DStep(dt)
 		end
 		local onlySelected = (Config.A3DOnlySelected or H2D.count > 0) and not memoryMode
 		if onlySelected and Target3D and not Target3D.manual then Target3D = nil end
-		local shouldScan = not A3DAutoAcquireSuppressed
+		local shouldScan = not PickJob and not A3DAutoAcquireSuppressed
 			and scanDue and not keepStickyTarget and not onlySelected
 		if shouldScan then
 			gather3DTargets()
@@ -14681,6 +14341,7 @@ function Theme.termRun(line)
 	elseif cmd == "cache" then
 		if string.lower(args[2] or "") == "rescan" then
 			clear3DCache()
+			if Config.A3DTargetSource == "Memory" then return P("Player cache cleared. Memory uses the player list.", Theme.Accent) end
 			if Config.A3DMaster then start3DSeed() end
 			return P("3D cache cleared" .. (Config.A3DMaster and ", scanning the workspace again" or ". Turn on 3D Aim to scan again"), Theme.Accent)
 		end
@@ -15694,7 +15355,7 @@ Theme.help = {
 	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 	A3DCursorPart = "Named parts use their centers regardless of Select At. Selected Hitpoint uses your exact pick. Numbered choices run in order. Dynamic Closest Part picks the nearest enabled choice.",
 	A3DAimPoint = "PartCenter uses the center of the chosen part. Random Point picks a new spot each time tracking starts and holds it until the target changes. HitPoint is available only with Select With Cursor. NPCs use Body Parts.",
-	A3DSelectAt = "Place the selection marker at the original click or the center. In General, Aim At controls object tracking and Body Parts controls character tracking.",
+	A3DSelectAt = "HitPoint keeps the selection marker on the spot you clicked as the part moves or rotates. PartCenter marks its center. To track that spot, use Aim At > HitPoint for objects or Body Parts > Selected Hitpoint for characters.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
 	A3DLimitNoTrack = "Touch the target first. You can then move freely inside its silhouette. Limit Hold returns to the edge unless Flick Adjustment takes over.",
@@ -33106,7 +32767,6 @@ do
 				Flick3DState.resetTrigger()
 				A3DTrackActive = false
 				A3DTrackHeld = false
-				stop3DSeed()
 				clear3DCache()
 				releaseTarget3D()
 			end
@@ -35045,7 +34705,7 @@ do
 			A3DAutoAcquireSuppressed = false; start3DSeed()
 			A3DTrackActive = Config.A3DEnabled and Config.A3DMode == "Toggle"
 		else
-			stop3DSeed(); clear3DCache()
+			clear3DCache()
 		end
 		if pending.A3DMaster == false then
 			A3DTrackActive, A3DTrackHeld = false, false
@@ -35087,7 +34747,7 @@ do
 				A3DAutoAcquireSuppressed = false; start3DSeed()
 				A3DTrackActive = Config.A3DEnabled and Config.A3DMode == "Toggle"
 			else
-				stop3DSeed(); clear3DCache()
+				clear3DCache()
 			end
 		end
 		if touched.A3DMaster and not Config.A3DMaster then
@@ -36818,7 +36478,8 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 	if Config.A3DMaster then
 
 		local cursorSource = Config.A3DTargetSource ~= "Memory"
-		if cursorSource and Config.A3DKey ~= Enum.KeyCode.Unknown and kc == Config.A3DKey then
+		if cursorSource and Config.A3DKey ~= Enum.KeyCode.Unknown and inputIs(input, Config.A3DKey)
+			and not mouseBlocked and not pointerOverWindow() then
 			if not consumed2D and not Flick3DState.selectCleared and Config.A3DSelectMode ~= "2D" then toggleTarget3D() end
 		elseif (Config.A3DTrackKey ~= Config.A3DKey or not cursorSource)
 			and not mouseBlocked and inputIs(input, Config.A3DTrackKey) then
