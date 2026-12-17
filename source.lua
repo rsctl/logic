@@ -26075,7 +26075,8 @@ do
 		local names = { [LocalPlayer.Name:lower()] = true, [user:lower()] = true }
 		local displays = { [LocalPlayer.DisplayName:lower()] = true, [(display:gsub(utf8.char(0xE000), "")):lower()] = true }
 		local ambiguous, handles = {}, {}
-		for _, p in ipairs(Players:GetPlayers()) do
+		local roster = Players:GetPlayers()
+		for _, p in ipairs(roster) do
 			if p ~= LocalPlayer then
 				local other = Alias.sessions["p" .. p.UserId]
 				handles[p.Name:lower()] = true
@@ -26086,7 +26087,7 @@ do
 				end
 			end
 		end
-		return { names = names, displays = displays, ambiguous = ambiguous, handles = handles, aliasId = aliasId and tostring(aliasId), user = user, display = display }
+		return { playerCount = #roster, names = names, displays = displays, ambiguous = ambiguous, handles = handles, aliasId = aliasId and tostring(aliasId), user = user, display = display }
 	end
 
 	function UI.text(d)
@@ -28810,27 +28811,38 @@ do
 		return view.layout == layout
 	end
 
-	function UI.place(view, parent)
+	function UI.place(view, parent, playerCount)
 		local row, layout = view.row or view.template, view.layout
-		local order, bottom, positions = row.LayoutOrder, row.Position.Y.Offset, {}
-		local columns = {}
+		local menu = view.area == "menu"
+		local width = menu and parent.AbsoluteSize.X
+		local changed = menu and (view.playerCount ~= playerCount or view.width ~= width or view.revision ~= UI.revision)
+		if changed then
+			-- Membership changes invalidate the scroll cache, not the cloned cards.
+			view.lastOrder, view.slots, view.height = nil, nil, nil
+			if view.width ~= width then view.grid = nil end
+			view.playerCount, view.revision, view.width = playerCount, UI.revision, width
+		end
+		local order, bottom, positions = nil, nil, {}
+		local columns, levels = {}, {}
 		for _, other in ipairs(parent:GetChildren()) do
 			if other:IsA("GuiObject") and other.Visible and not UI.mounts[other] then
-				order = math.max(order, other.LayoutOrder)
+				order = math.max(order or other.LayoutOrder, other.LayoutOrder)
 				if not layout and other.ClassName == row.ClassName then
-					table.insert(positions, other.Position.Y.Offset)
-					if view.area == "menu" and other.Position.X.Scale == 0 and other.Position.Y.Scale == 0 then
-						columns[other.Position.X.Offset] = other.Position.Y.Offset
+					local y = other.Position.Y.Offset
+					if not levels[y] then positions[#positions + 1], levels[y] = y, true end
+					if menu and other.Position.X.Scale == 0 and other.Position.Y.Scale == 0 then
+						local x = other.Position.X.Offset
+						columns[x] = math.max(columns[x] or y, y)
 					end
-					bottom = math.max(bottom, other.Position.Y.Offset)
+					bottom = math.max(bottom or y, y)
 				end
 			end
 		end
-		if view.scroll then
-			-- Recycling the first visible row must not change the last slot.
+		order, bottom = order or 0, bottom or row.Position.Y.Offset
+		if view.scroll and view.detached and not changed and not UI.settling then
 			order = math.max(order, view.lastOrder or order)
-			view.lastOrder = order
 		end
+		view.lastOrder = order
 		local step = row.Size.Y.Offset > 0 and row.Size.Y.Offset or (view.rowHeight or row.AbsoluteSize.Y)
 		if not layout then
 			table.sort(positions)
@@ -28841,6 +28853,19 @@ do
 		for x in pairs(columns) do xs[#xs + 1] = x end
 		table.sort(xs)
 		for i, x in ipairs(xs) do if columns[x] == bottom then lastCol = i end end
+		-- For manually positioned People cards, remember the grid geometry.
+		-- A partially rendered roster cannot tell us the last occupied cell.
+		local grid
+		if menu and not layout and #xs > 0 then
+			if not view.detached and (not view.grid or #xs >= #view.grid.xs) then
+				local old = view.grid
+				view.grid = { xs = xs, top = positions[1], step = #positions > 1 and step or (old and old.step or step) }
+			end
+		end
+		if menu and not layout and view.grid and playerCount then
+			grid = view.grid
+			step = grid.step
+		end
 		local count = 0
 		for _, fake in ipairs(Alias.fakes) do
 			local clone = view.copies[fake]
@@ -28852,14 +28877,17 @@ do
 				else
 					local pos = row.Position
 					local target = UDim2.new(pos.X.Scale, pos.X.Offset, pos.Y.Scale, bottom + step * count)
-					if #xs > 1 then
+					if grid then
+						local slot = playerCount + count - 1
+						target = UDim2.fromOffset(grid.xs[(slot % #grid.xs) + 1], grid.top + math.floor(slot / #grid.xs) * step)
+					elseif #xs > 1 then
 						local slot = lastCol + count - 1
 						target = UDim2.fromOffset(xs[(slot % #xs) + 1], bottom + math.floor(slot / #xs) * step)
 					end
-					if view.scroll then
+					if view.scroll and not grid then
 						view.slots = view.slots or {}
 						local saved = view.slots[count]
-						if view.detached and saved then target = saved end
+						if view.detached and saved and not UI.settling then target = saved end
 						view.slots[count] = target
 					end
 					if clone.Position ~= target then clone.Position = target end
@@ -28875,8 +28903,9 @@ do
 		end
 		local rows = #xs > 1 and math.floor((lastCol + count - 1) / #xs) or count
 		local height = layout and layout.AbsoluteContentSize.Y or bottom + step * (rows + 1)
+		if grid then height = grid.top + step * math.ceil((playerCount + count) / #grid.xs) end
 		if view.scroll then
-			if view.detached and view.count == count then height = math.max(height, view.height or 0) end
+			if not changed and not UI.settling and view.detached and view.count == count then height = math.max(height, view.height or 0) end
 			view.height, view.count = height, count
 		end
 		if parent:IsA("ScrollingFrame") then
@@ -28921,6 +28950,7 @@ do
 
 	function UI.release(parent, view)
 		UI.views[parent] = nil
+		if view.resize then view.resize:Disconnect() end
 		UI.unlinkRow(view)
 		for fake in pairs(view.copies) do UI.unmount(view, fake) end
 		if view.template then view.template:Destroy() end
@@ -28943,6 +28973,7 @@ do
 			clone.Name = area == "list" and "LocalFakePlayer" or "LocalFakeLabel"
 			Alias.fakeClick(clone, fake, view)
 			clone.Parent = parent
+			UI.savePath(view.pathKind .. " fake", clone)
 			if area == "list" then task.spawn(pcall, Alias.fakeIcon, clone, fake) end
 			return true
 		end)
@@ -28952,7 +28983,31 @@ do
 		end
 	end
 
+	-- Keep paths only. Roblox destroys many People instances on menu close.
+	function UI.savePath(kind, node)
+		if not node then return end
+		local ok, full = pcall(node.GetFullName, node)
+		if not ok then return end
+		UI.savedPaths = UI.savedPaths or {}
+		UI.savedPaths[kind] = full
+	end
+
+	function Alias.copyUIPaths()
+		if UI.active then UI.sync() end
+		local unique, lines = {}, {}
+		for kind, path in pairs(UI.savedPaths or {}) do unique[kind .. "  " .. path] = true end
+		for line in pairs(UI.paths) do unique[line] = true end
+		for line in pairs(unique) do lines[#lines + 1] = line end
+		if #lines == 0 then
+			Theme.notify("Fake Players", "Enable Larp Tool, add a fake player, then open People or the leaderboard before copying.")
+			return
+		end
+		table.sort(lines)
+		Alias.copyText(table.concat(lines, "\n"), "UI paths", "Fake Players")
+	end
+
 	function UI.record(kind, source)
+		UI.savePath(kind, source)
 		local ok, path = pcall(function() return source:GetFullName() end)
 		if ok and not UI.paths[kind .. "  " .. path] and UI.pathCount < 32 then
 			UI.paths[kind .. "  " .. path] = true
@@ -28971,15 +29026,23 @@ do
 			view.parent, view.rowHeight, view.identity = parent, pick.row.AbsoluteSize.Y, me
 			view.scroll = pick.area == "menu" and UI.scrollHost(parent) or nil
 			UI.views[parent] = view
+			if view.area == "menu" and view.layout then
+				pcall(function() view.resize = view.layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(UI.queue) end)
+			end
 			Alias.learnRow(pick.row, view)
 			local grid = view.layout and view.layout:IsA("UIGridLayout")
-			UI.record(pick.area == "list" and "Tab" or (grid and "People (grid)" or "People (list)"), pick.row)
+			local kind = pick.area == "list" and "Tab" or (grid and "People (grid)" or "People (list)")
+			view.pathKind = kind
+			UI.record(kind, pick.row)
+			UI.savePath(kind .. " container", parent)
+			UI.savePath(kind .. " layout", view.layout)
+			UI.savePath(kind .. " scroll", view.scroll)
 		end
 		for _, fake in ipairs(Alias.fakes) do
 			local ok, err = pcall(UI.mount, view, fake, view.identity)
 			if not ok then UI.problem(err) end
 		end
-		UI.place(view, parent)
+		UI.place(view, parent, me.playerCount)
 	end
 
 	function UI.problem(err)
@@ -29013,6 +29076,7 @@ do
 		if not GuiService.MenuIsOpen then return end
 		for title in pairs(UI.headings) do
 			if Alias.onScreen(title) then
+				UI.savePath("In this server", title)
 				local p = title.Parent
 				while p and p ~= Gui and not p:IsA("LayerCollector") do
 					UI.sections[p] = true
@@ -29034,6 +29098,21 @@ do
 		end)
 	end
 
+	function UI.rosterChanged()
+		if not UI.active then return end
+		UI.revision = (UI.revision or 0) + 1
+		local token = {}
+		UI.settling = token
+		UI.queue()
+		-- PlayerRemoving precedes both the roster update and the menu redraw.
+		task.delay(0.4, function()
+			if UI.settling ~= token or not UI.active then return end
+			UI.revision = UI.revision + 1
+			UI.settling = nil
+			UI.sync()
+		end)
+	end
+
 	function UI.start()
 		UI.active, UI.indexing, UI.pathCount = true, true, 0
 		UI.signals[1] = Gui.DescendantAdded:Connect(function(item)
@@ -29047,6 +29126,8 @@ do
 		end)
 		if GuiService.MenuOpened then UI.signals[3] = GuiService.MenuOpened:Connect(UI.queue) end
 		if GuiService.MenuClosed then UI.signals[4] = GuiService.MenuClosed:Connect(UI.queue) end
+		if Players.PlayerAdded then UI.signals[#UI.signals + 1] = Players.PlayerAdded:Connect(UI.rosterChanged) end
+		if Players.PlayerRemoving then UI.signals[#UI.signals + 1] = Players.PlayerRemoving:Connect(UI.rosterChanged) end
 		local ok, items = pcall(Gui.GetDescendants, Gui)
 		if ok then
 			for _, item in ipairs(items) do pcall(UI.observe, item) end
@@ -29092,6 +29173,9 @@ do
 			if not item.Parent or not item:IsDescendantOf(Gui) then
 				UI.inputs[item] = nil
 			else
+				if GuiService.MenuIsOpen and UI.handle(text, me) == "exact" and UI.scope(item) == "menu" then
+					UI.savePath("People username", item)
+				end
 				local ok, pick = pcall(UI.candidate, item, me, memo, text)
 				if not ok then UI.problem(pick)
 				elseif pick then
@@ -29154,7 +29238,7 @@ do
 	end
 
 	function UI.stop()
-		UI.active, UI.pending, UI.indexing = false, nil, false
+		UI.active, UI.pending, UI.indexing, UI.settling = false, nil, false, nil
 		for _, signal in ipairs(UI.signals) do signal:Disconnect() end
 		if Alias.dropInput then Alias.dropInput:Disconnect(); Alias.dropInput = nil end
 		if Alias.dropState then Alias.fakeDropClose(true) end
@@ -29706,16 +29790,9 @@ do
 			end },
 		}
 		if #Alias.fakes > 0 then
-			table.insert(specs, { "Copy Template Paths", function()
+			table.insert(specs, { "Copy UI Paths", function()
 				Theme.closeContextMenu()
-				local paths = {}
-				for path in pairs(UI.paths) do table.insert(paths, path) end
-				if #paths == 0 then
-					Theme.notify("Fake Players", "Enable Larp Tool and open Tab or People to load your own card first.")
-					return
-				end
-				table.sort(paths)
-				Alias.copyText(table.concat(paths, "\n"), "Local template paths", "Fake Players")
+				Alias.copyUIPaths()
 			end })
 			table.insert(specs, { "Bring All to Me", function()
 				Theme.closeContextMenu()
@@ -34300,6 +34377,7 @@ do
 	Theme.explain(p, "Adds a local character. Open the player list (Tab) or People (Esc) to show a copy of your own row or card with their details. If your row is unavailable, Logic waits for it. Open your own name once in Tab to copy its menu and action style. Friend, block and report actions are local simulations. Right-click a character here to edit it. Turning off Larp Tool hides the copies.")
 	alias.fakePanel(p)
 	createButton(p, "Add Fake Player", Theme.Elem, function() alias.fakeAddPrompt() end)
+	createButton(p, "Copy UI Paths", Theme.Elem, alias.copyUIPaths)
 
 	createSection(p, "Status")
 	alias.status = Theme.note(p, "Off", Theme.Text)
