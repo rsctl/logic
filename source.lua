@@ -26053,7 +26053,8 @@ do
 	-- One source per roster. A fake, a popup and Logic's own player picker are never donors.
 	local UI = { views = {}, inputs = {}, signals = {}, drop = {}, mounts = {}, paths = {}, pathCount = 0, headings = {}, sections = {} }
 	local myId = tostring(LocalPlayer.UserId)
-	local entryName = "playerentry_" .. myId
+	local nativeEntry = "PlayerEntry_" .. myId
+	local entryName = nativeEntry:lower()
 	local labelName = "playerlabel" .. LocalPlayer.Name:lower()
 
 	function UI.ours(node)
@@ -26074,10 +26075,11 @@ do
 		local aliasId = session and entry and entry.thumbs and entry.userId
 		local names = { [LocalPlayer.Name:lower()] = true, [user:lower()] = true }
 		local displays = { [LocalPlayer.DisplayName:lower()] = true, [(display:gsub(utf8.char(0xE000), "")):lower()] = true }
-		local ambiguous, handles = {}, {}
+		local ambiguous, handles, peers = {}, {}, {}
 		local roster = Players:GetPlayers()
 		for _, p in ipairs(roster) do
 			if p ~= LocalPlayer then
+				peers[tostring(p.UserId)] = true
 				local other = Alias.sessions["p" .. p.UserId]
 				handles[p.Name:lower()] = true
 				ambiguous[p.DisplayName:lower()], ambiguous[p.Name:lower()] = true, true
@@ -26087,7 +26089,7 @@ do
 				end
 			end
 		end
-		return { playerCount = #roster, names = names, displays = displays, ambiguous = ambiguous, handles = handles, aliasId = aliasId and tostring(aliasId), user = user, display = display }
+		return { playerCount = #roster, peers = peers, names = names, displays = displays, ambiguous = ambiguous, handles = handles, aliasId = aliasId and tostring(aliasId), user = user, display = display }
 	end
 
 	function UI.text(d)
@@ -26139,6 +26141,13 @@ do
 		return url:match("[?&]userid=(%d+)")
 	end
 
+	-- The legacy tree and the Foundation reskin are mounted separately.
+	-- Do not depend on the intervening scroll / two-tab wrappers.
+	function UI.listRoot(item)
+		return item:FindFirstAncestor("PlayerList") or item:FindFirstAncestor("PlayerListReskin")
+			or item:FindFirstAncestor("PlayerListMaster") or item:FindFirstAncestor("Leaderboard")
+	end
+
 	-- player_<n> can be a row index. Never treat it as proof of identity.
 	function UI.owner(row)
 		local name = row.Name:lower()
@@ -26173,11 +26182,19 @@ do
 		return parent and (n == "image" or n == "thumbnail") and parent.Name:lower():find("avatar", 1, true) ~= nil
 	end
 
+	-- In-experience combined names can differ from both Player names.
+	-- Only the exact self entry can resolve an otherwise unknown name.
+	function UI.combinedLabel(item, text, me)
+		return item.Name == "PlayerName" and text ~= "" and not text:find("@", 1, true)
+			and not me.ambiguous[text] and item:FindFirstAncestor(nativeEntry) ~= nil
+	end
+
 	function UI.inspect(row, area, me)
 		local own = UI.owner(row)
 		if own == false then return end
 		local nodes = row:GetDescendants()
 		local display, unique, handle, avatar, portrait = false, false, nil, false, false
+		local primary, priority = nil, 0
 		local sig = { area, row.ClassName, tostring(row.Size), tostring(#nodes), me.user, me.display }
 		table.insert(nodes, 1, row)
 		for _, d in ipairs(nodes) do
@@ -26188,16 +26205,22 @@ do
 				local text = UI.text(d)
 				local match = UI.handle(text, me)
 				if match == "other" then return end
+				local known = me.displays[text] or me.names[text]
+				local alternate = own and not known and (UI.shortName(d, text, me)
+					or (area == "list" and UI.combinedLabel(d, text, me)))
 				if match then
 					if match == "exact" or not handle then handle = match end
-				elseif me.displays[text] or me.names[text] then
+				elseif known or alternate then
 					display = true
-					if not me.ambiguous[text] then unique = true end
-				elseif UI.shortName(d, text, me) and own then
-					display = true
+					if known and not me.ambiguous[text] then unique = true end
 				end
-				if match or me.displays[text] or me.names[text] then
+				if match or known or alternate then
 					table.insert(sig, d.Name .. "=" .. text)
+					if area == "list" then
+						local name = d.Name:lower()
+						local rank = match and 1 or (name == "playername" or name == "displayname" or name == "displaynamelabel") and 3 or 2
+						if rank > priority then primary, priority = d, rank end
+					end
 				end
 			elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
 				local id = UI.avatarId(d.Image)
@@ -26213,7 +26236,9 @@ do
 		if area == "auto" and not ((display or portrait) and (handle == "exact" or avatar or own)) then return end
 		if not (own or avatar or handle == "exact" or (unique and (area == "list" or handle == "prefix" or (area == "menu" and portrait)))) then return end
 		local score = (own and 80 or 0) + (avatar and 16 or 0) + (handle and 8 or 0) + (display and 4 or 0) + (portrait and 6 or 0)
-		return score, table.concat(sig, "|")
+		local method = own and (row.Name:lower() == entryName and "PlayerEntry" or "ID")
+			or (avatar and "avatar") or (handle == "exact" and "username") or "unique name"
+		return score, table.concat(sig, "|"), method, primary
 	end
 
 	-- Accept repeated player surfaces only. Ignore mentions, settings prompts and single-user actions.
@@ -26228,7 +26253,8 @@ do
 				or n == "localfakelabel" or n == "logicfakedrop" or n == "logicfakedropdown" then return end
 			if n == entryName or n == labelName or n == "playerlabel" .. myId then
 				fixed = node
-			elseif n:find("chat", 1, true)
+			elseif n == "titleplayer" or n == "titlebar" or n == "teamentry" or n == "contextmenu"
+				or n:find("chat", 1, true)
 				or n:find("report", 1, true) or n:find("invite", 1, true) or n:find("prompt", 1, true)
 				or n:find("notification", 1, true) or n:find("inspect", 1, true) or n:find("dropdown", 1, true)
 				or n:find("developerconsole", 1, true) or n:find("playercontext", 1, true)
@@ -26239,13 +26265,17 @@ do
 				or n == "people" or n:find("peoplepage", 1, true) or n == "peoplelist" or n == "peoplegrid"
 				or n == "playergrid" or n == "playercards" or n == "playerlistcontent" or n == "playerslist" then
 				if area ~= "menu" then area, boundary = "menu", node end
-			elseif not area and (n == "playerlist" or n == "playerlistmaster" or n == "leaderboard") then
+			elseif n == "playerlistreskin" or n == "playerlistmaster" or n == "leaderboard"
+				or (n == "playerlist" and (not area or node:IsA("LayerCollector"))) then
 				area, boundary = "list", node
 			end
 			node = node.Parent
 		end
 		if node ~= Gui then return end
-		if fixed then return fixed.Name:lower() == entryName and "list" or "menu", boundary, fixed end
+		if fixed then
+			if fixed.Name:lower() == entryName then return "list", boundary, fixed end
+			if area ~= "list" then return "menu", boundary, fixed end
+		end
 		if not area and shell then
 			return "auto", shell
 		end
@@ -26255,14 +26285,17 @@ do
 	function UI.candidate(item, me, memo, text)
 		text = text or UI.text(item)
 		local match = UI.handle(text, me)
-		if not (me.displays[text] or me.names[text] or (match and match ~= "other") or UI.shortName(item, text, me)) then return end
+		if not (me.displays[text] or me.names[text] or (match and match ~= "other") or UI.shortName(item, text, me)
+			or UI.combinedLabel(item, text, me)) then return end
 		local area, boundary, fixed = UI.scope(item)
 		if not area or not Alias.onScreen(item) then return end
 		if area == "auto" and not GuiService.MenuIsOpen then return end
 		local best, node = nil, fixed or item
+		local tab = area == "list"
 		while node and node ~= boundary and node ~= Gui do
 			local parent = node.Parent
 			if not parent or parent == Gui then break end
+			local team = tab and parent.Name:lower():match("^teamlist_")
 			if node:IsA("GuiObject") and not node:IsA("ScrollingFrame") and not node:IsA("TextLabel") then
 				local layout = parent:FindFirstChildWhichIsA("UIGridLayout") or parent:FindFirstChildWhichIsA("UIListLayout")
 				local marker = UI.owner(node)
@@ -26270,23 +26303,36 @@ do
 				local n = node.Name:lower()
 				local card = marker or n:match("^player_%d+$") or n:find("playercard", 1, true)
 					or n == "playerrow" or n == "playercell" or n == "usercard"
+				local horizontal = layout and layout:IsA("UIListLayout") and Enum.FillDirection
+					and layout.FillDirection == Enum.FillDirection.Horizontal
 				local tile = area == "menu" and (parent == boundary or parent.Name:lower():find("grid", 1, true))
-				if fixed or layout or parent:IsA("ScrollingFrame") or card or tile then
+				-- A scrolling viewport may contain a single wrapper around ALL
+				-- entries. A validated child of its list layout wins over it.
+				if tab and best and best.layout and best.row.Parent == node and parent:IsA("ScrollingFrame")
+					and not (card or team) then break end
+				if fixed or team or (layout and not (tab and horizontal)) or parent:IsA("ScrollingFrame") or card or tile then
 					if memo[node] == nil then
-						local score, sig = UI.inspect(node, area, me)
+						local score, sig, method, primary = UI.inspect(node, area, me)
 						if score then
 							if layout then score = score + (layout:IsA("UIGridLayout") and 12 or 1) end
 							if card or tile then score = score + 4 end
+							if tab then
+								-- A name stack also has a layout. Prefer the whole entry,
+								-- with its original click surface, stats and padding.
+								if team then score = score + 32 end
+								if parent:IsA("ScrollingFrame") then score = score + 12 end
+								if layout and not horizontal then score = score + 6 end
+							end
 						end
-						memo[node] = score and { row = node, area = area == "auto" and "menu" or area, score = score, sig = sig, layout = layout } or false
+						memo[node] = score and { row = node, area = area == "auto" and "menu" or area, score = score, sig = sig, layout = layout, method = method, label = primary or item } or false
 					end
 					local pick = memo[node]
 					if pick and (not best or pick.score > best.score) then best = pick end
 					if layout and layout:IsA("UIGridLayout") then return pick or nil end
-					if card and pick and (layout or parent:IsA("ScrollingFrame") or parent == boundary) then return pick end
+					if not tab and card and pick and (layout or parent:IsA("ScrollingFrame") or parent == boundary) then return pick end
 				end
 			end
-			if fixed or parent:IsA("ScrollingFrame") then break end
+			if fixed or team or parent:IsA("ScrollingFrame") then break end
 			node = parent
 		end
 		return best
@@ -28168,6 +28214,8 @@ do
 	-- including any outer styling wrapper, independently of internal UI names.
 	function UI.actionKind(d)
 		if not (d:IsA("TextLabel") or d:IsA("TextButton")) then return end
+		if d:FindFirstAncestor("PlayerHeader") then return end
+		if d.Name == "Text" and d:FindFirstAncestor("InspectButton") then return "examine" end
 		local text = UI.text(d)
 		if text == "examine avatar" or text == "inspect avatar" or text == "examinar avatar"
 			or text == "inspeccionar avatar" or text == "ver avatar" then return "examine" end
@@ -28226,7 +28274,8 @@ do
 			end
 			local hover = item.row:FindFirstChild("HoverBackground", true)
 			if hover and hover:IsA("GuiObject") then
-				local field = hover:IsA("ImageLabel") and hover.Image ~= "" and "ImageTransparency" or "BackgroundTransparency"
+				local square = item.row:FindFirstChild("Divider") ~= nil
+				local field = not square and hover:IsA("ImageLabel") and hover.Image ~= "" and "ImageTransparency" or "BackgroundTransparency"
 				hover[field] = 1
 				button.MouseEnter:Connect(function() hover[field] = Alias.dropHoverT or 0.92 end)
 				button.MouseLeave:Connect(function() hover[field] = 1 end)
@@ -28266,6 +28315,8 @@ do
 		UI.clearDrop()
 		UI.lastDrop, UI.dropSig = drop, sig
 		UI.record("Menu", drop)
+		UI.savePath("Menu header", drop:FindFirstChild("PlayerHeader", true))
+		UI.savePath("Menu action", examine and examine.row)
 		copy.Archivable = true
 		if examine then
 			local h = examine.row.AbsoluteSize.Y
@@ -28305,7 +28356,6 @@ do
 			if not row then
 				row = base:Clone()
 				if not row then return nil end
-				row.Name = kind
 				local nodes = row:GetDescendants()
 				table.insert(nodes, 1, row)
 				for _, d in ipairs(nodes) do
@@ -28333,6 +28383,7 @@ do
 						end
 					end
 				end
+				row.Name = kind:sub(1, 1):upper() .. kind:sub(2) .. "Button"
 				row.Parent = container
 				added = added + 1
 			elseif (kind == "friend" and fake.friend) or (kind == "block" and fake.blocked) then
@@ -28342,6 +28393,26 @@ do
 				row.LayoutOrder = first + index - 1
 			else
 				row.Position = start + UDim2.fromOffset(0, step * (index - 1))
+			end
+		end
+		-- Self's InspectButton is the last button. Only the final action
+		-- keeps its rounded image. Other actions use a flat fill and rule.
+		local header = copy:FindFirstChild("PlayerHeader", true)
+		local divider = header and header:FindFirstChild("Divider", true)
+		if divider and divider:IsA("Frame") and added > 0 and base.Name == "InspectButton" then
+			for kind, item in pairs(UI.actions(copy)) do
+				local row = item.row
+				if kind ~= "report" and row:IsA("ImageButton") and not row:FindFirstChild("Divider") then
+					for _, layerName in ipairs({ "ColorBackground", "HoverBackground" }) do
+						local layer = row:FindFirstChild(layerName)
+						if layer and layer:IsA("ImageLabel") then
+							layer.BackgroundTransparency, layer.ImageTransparency = layer.ImageTransparency, 1
+						end
+					end
+					row.BackgroundTransparency, row.ImageTransparency = row.ImageTransparency, 1
+					local rule = divider:Clone()
+					if rule then rule.Parent = row end
+				end
 			end
 		end
 		local delta = step * added
@@ -28380,7 +28451,7 @@ do
 			inner.AnchorPoint, inner.Position, inner.Size = Vector2.new(0, 0), UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1)
 			inner.Parent = copy
 		end
-		local list = (anchor and (anchor:FindFirstAncestor("PlayerList") or anchor:FindFirstAncestor("Leaderboard"))) or Gui:FindFirstChild("PlayerList")
+		local list = (anchor and UI.listRoot(anchor)) or Gui:FindFirstChild("PlayerList") or Gui:FindFirstChild("PlayerListReskin")
 		local clipping = list and list:FindFirstChild("ScrollingFrameClippingFrame", true)
 		local parent = clipping and clipping.Parent or Alias.dropParent
 		local inList = anchor and anchor.Parent and parent and parent.Parent and list and (parent == list or parent:IsDescendantOf(list))
@@ -28631,13 +28702,15 @@ do
 					pcall(function() family = d.FontFace.Family end)
 					local handle = UI.handle(text, me)
 					if family:find("BuilderIcons", 1, true) then
-						if area == "list" then d.TextTransparency = 1 end
+						-- Preserve non-identity glyphs, including stat icons.
 					elseif handle and handle ~= "other" and text:find("(@", 1, true) then
 						value = display .. " (@" .. username .. ")"
 					elseif handle and handle ~= "other" and text:find("%s@") then
 						value = display .. (text:find("\n", 1, true) and "\n@" or " @") .. username
 					elseif handle and handle ~= "other" then
 						value = "@" .. username
+					elseif area == "list" and name == "namelabel" and me.displays[text] then
+						value = display
 					elseif name == "namelabel" and (UI.shortName(d, text, me) or (me.displays[text] and not me.names[text])) then
 						value = display
 					elseif name == "usernamelabel" or name == "username" or name == "namelabel" then
@@ -28666,8 +28739,6 @@ do
 					elseif UI.portrait(d)
 						or (name == "icon" and clone.Name:lower():match("^playerlabel")) then
 						d.Image, d.ImageTransparency = image, 0
-					elseif area == "list" and (name == "playericon" or name == "membershipicon" or name == "statusicon") then
-						d.ImageTransparency = 1
 					end
 				elseif d:IsA("ViewportFrame") and area ~= "tag" then
 					d.ImageTransparency = 1
@@ -28681,7 +28752,11 @@ do
 					picture.Parent = d
 				end
 				if d:IsA("GuiObject") then
-					if name == "hoverbackground" or name == "selectionbackground" then
+					if area == "list" and (name == "playericon" or name == "membershipicon" or name == "statusicon"
+						or name == "verifiedbadge" or name == "verifiedicon") then
+						-- Transparency alone leaves an empty slot in the horizontal layout.
+						d.Visible = false
+					elseif name == "hoverbackground" or name == "selectionbackground" then
 						d.BackgroundTransparency = 1
 						if d:IsA("ImageLabel") then d.ImageTransparency = 1 end
 					elseif name == "muteselfbutton" or name == "selfindicator" or name == "youlabel" then
@@ -28811,7 +28886,55 @@ do
 		return view.layout == layout
 	end
 
-	function UI.place(view, parent, playerCount)
+	-- Match the same leaf in an identically structured entry. The template
+	-- always comes from self; only read typography from a known teammate.
+	function UI.tabLeaf(view, root)
+		for _, name in ipairs(view.namePath) do
+			root = root:FindFirstChild(name)
+			if not root then return end
+		end
+		if root.ClassName == view.label.ClassName then return root end
+	end
+
+	UI.tabTextProps = { "FontFace", "TextSize", "TextColor3", "TextTransparency", "TextStrokeColor3", "TextStrokeTransparency" }
+	function UI.tabTypography(view, peer)
+		local source = peer or view.label
+		local style, changed = view.textStyle or {}, not view.textStyle
+		for _, prop in ipairs(UI.tabTextProps) do
+			local value = source[prop]
+			if not peer and prop == "FontFace" and view.row.Name:lower() == entryName and value
+				and (value.Weight == Enum.FontWeight.Medium or value.Weight == Enum.FontWeight.Bold) then
+				local ok, regular = pcall(Font.new, value.Family, Enum.FontWeight.Regular, value.Style)
+				if ok then value = regular end
+			end
+			if style[prop] ~= value then style[prop], changed = value, true end
+		end
+		if peer and view.styleSource ~= peer then UI.savePath("Tab typography", peer) end
+		view.styleSource, view.textStyle = peer, style
+		return changed
+	end
+
+	-- TeamListView inserts dividers BETWEEN entries, outside the cloned row.
+	function UI.tabDivider(view, fake, template, order)
+		local line = view.lines and view.lines[fake]
+		if line and (not template or line.Parent ~= view.parent) then
+			line:Destroy()
+			view.lines[fake], line = nil, nil
+		end
+		if not template then return end
+		if not line then
+			line = Instance.new("Frame")
+			line.Name = "LocalFakeDivider"
+			view.lines = view.lines or {}
+			view.lines[fake] = line
+		end
+		line.Size, line.AnchorPoint, line.BorderSizePixel = template.Size, template.AnchorPoint, template.BorderSizePixel
+		line.BackgroundColor3, line.BackgroundTransparency = template.BackgroundColor3, template.BackgroundTransparency
+		line.ZIndex, line.LayoutOrder = template.ZIndex, order
+		if not line.Parent then line.Parent = view.parent end
+	end
+
+	function UI.place(view, parent, playerCount, me)
 		local row, layout = view.row or view.template, view.layout
 		local menu = view.area == "menu"
 		local width = menu and parent.AbsoluteSize.X
@@ -28823,9 +28946,20 @@ do
 			view.playerCount, view.revision, view.width = playerCount, UI.revision, width
 		end
 		local order, bottom, positions = nil, nil, {}
+		local peer, divider
 		local columns, levels = {}, {}
 		for _, other in ipairs(parent:GetChildren()) do
-			if other:IsA("GuiObject") and other.Visible and not UI.mounts[other] then
+			if other:IsA("GuiObject") and other.Visible and not UI.mounts[other] and other.Name ~= "LocalFakeDivider" then
+				if not menu and other ~= row then
+					if not peer and other.ClassName == row.ClassName then
+						local id = other.Name:lower():match("^playerentry_(%-?%d+)$") or other:GetAttribute("UserId") or other:GetAttribute("PlayerId")
+						if id and me.peers[tostring(id)] then peer = UI.tabLeaf(view, other) end
+					end
+					if layout and not divider and other:IsA("Frame")
+						and (other.Name:match("^Divider_%d+$") or other.Name:match("^TopDiv_%d+$")) then
+						divider = other
+					end
+				end
 				order = math.max(order or other.LayoutOrder, other.LayoutOrder)
 				if not layout and other.ClassName == row.ClassName then
 					local y = other.Position.Y.Offset
@@ -28866,13 +29000,29 @@ do
 			grid = view.grid
 			step = grid.step
 		end
+		local restyle = not menu and UI.tabTypography(view, peer)
+		if divider and divider ~= view.divider then UI.savePath("Tab divider", divider) end
+		view.divider = divider
 		local count = 0
 		for _, fake in ipairs(Alias.fakes) do
 			local clone = view.copies[fake]
 			if clone and clone.Parent == parent then
 				count = count + 1
+				if not menu and (restyle or not view.styled[clone]) then
+					local label = UI.tabLeaf(view, clone)
+					if label then
+						local rest = Alias.cloneRest[clone]
+						local path = Alias.pathOf(clone, label) .. "|"
+						for prop, value in pairs(view.textStyle) do
+							label[prop] = value
+							if rest and rest[path .. prop] ~= nil then rest[path .. prop] = value end
+						end
+						view.styled[clone] = true
+					end
+				end
 				if layout then
-					local rank = math.min(2147483647, order + count)
+					local rank = math.min(2147483647, order + count * (divider and 2 or 1))
+					if not menu then UI.tabDivider(view, fake, divider, rank - 1) end
 					if clone.LayoutOrder ~= rank then clone.LayoutOrder = rank end
 				else
 					local pos = row.Position
@@ -28936,6 +29086,8 @@ do
 			local button = fake.friendButtons[i]
 			if not button.Parent or button:IsDescendantOf(clone) then table.remove(fake.friendButtons, i) end
 		end
+		if view.lines then UI.tabDivider(view, fake, nil) end
+		if view.styled then view.styled[clone] = nil end
 		view.copies[fake], Alias.cloneRest[clone] = nil, nil
 		pcall(function() clone:Destroy() end)
 		UI.mounts[clone] = nil
@@ -29026,7 +29178,15 @@ do
 			view.parent, view.rowHeight, view.identity = parent, pick.row.AbsoluteSize.Y, me
 			view.scroll = pick.area == "menu" and UI.scrollHost(parent) or nil
 			UI.views[parent] = view
-			if view.area == "menu" and view.layout then
+			if view.area == "list" then
+				view.namePath, view.styled = {}, {}
+				local node = view.label
+				while node and node ~= view.row do
+					table.insert(view.namePath, 1, node.Name)
+					node = node.Parent
+				end
+			end
+			if view.layout then
 				pcall(function() view.resize = view.layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(UI.queue) end)
 			end
 			Alias.learnRow(pick.row, view)
@@ -29036,13 +29196,18 @@ do
 			UI.record(kind, pick.row)
 			UI.savePath(kind .. " container", parent)
 			UI.savePath(kind .. " layout", view.layout)
-			UI.savePath(kind .. " scroll", view.scroll)
+			UI.savePath(kind .. " scroll", view.scroll or UI.scrollHost(parent))
+			if pick.area == "list" then
+				UI.savePath("Tab root", UI.listRoot(pick.row))
+				UI.savePath("Tab name", pick.label)
+				UI.savePath("Tab source (" .. pick.method .. ")", pick.row)
+			end
 		end
 		for _, fake in ipairs(Alias.fakes) do
 			local ok, err = pcall(UI.mount, view, fake, view.identity)
 			if not ok then UI.problem(err) end
 		end
-		UI.place(view, parent, me.playerCount)
+		UI.place(view, parent, me.playerCount, me)
 	end
 
 	function UI.problem(err)
@@ -29057,9 +29222,9 @@ do
 		local text = item:IsA("TextLabel") or item:IsA("TextButton") or item:IsA("TextBox")
 		local name = item.Name:lower()
 		local popup = name:find("dropdown", 1, true) or name:find("playercontext", 1, true)
-			or name:find("playermenu", 1, true) or name:find("playerpopover", 1, true)
+			or name:find("playermenu", 1, true) or name:find("playerpopover", 1, true) or name == "contextmenu"
 		if not (text or popup) or UI.ours(item) then return end
-		local list = item:FindFirstAncestor("PlayerList") or item:FindFirstAncestor("Leaderboard")
+		local list = UI.listRoot(item)
 		if popup and item:IsA("GuiObject") and (list or name:find("player", 1, true)) then UI.drop[item] = true end
 		if text then
 			local t = UI.text(item)
@@ -29139,11 +29304,11 @@ do
 
 	function UI.indexDrop(item, me)
 		if UI.actionKind(item) ~= "examine" or not Alias.onScreen(item) then return end
-		local list = item:FindFirstAncestor("PlayerList") or item:FindFirstAncestor("Leaderboard")
+		local list = UI.listRoot(item)
 		local node = item.Parent
 		while list and node and node ~= list do
-			if UI.drop[node] or node.Name == "InnerFrame" or node:IsA("ScrollingFrame") then return end
-			if node:IsA("GuiObject") and node.AbsoluteSize.X <= 650 and node.AbsoluteSize.Y > item.AbsoluteSize.Y
+			if UI.drop[node] or node:IsA("ScrollingFrame") then return end
+			if node.Name ~= "InnerFrame" and node:IsA("GuiObject") and node.AbsoluteSize.X <= 650 and node.AbsoluteSize.Y > item.AbsoluteSize.Y
 				and node.AbsoluteSize.Y <= 540 and UI.inspect(node, "drop", me) then
 				UI.drop[node] = true
 				return
@@ -29164,8 +29329,10 @@ do
 					UI.headings[item] = nil
 				end
 				if me.names[text] or me.displays[text] or text:find("@", 1, true) or text:find("…", 1, true)
-					or text:find("...", 1, true) then labels[item] = text end
-				if text:find("avatar", 1, true) then pcall(UI.indexDrop, item, me) end
+					or text:find("...", 1, true) or UI.combinedLabel(item, text, me) then labels[item] = text end
+				if text:find("avatar", 1, true) or (item.Name == "Text" and item:FindFirstAncestor("InspectButton")) then
+					pcall(UI.indexDrop, item, me)
+				end
 			end
 		end
 		UI.indexSections()
@@ -29218,7 +29385,8 @@ do
 					view.detached, view.sig = false, pick.sig
 					view.rowHeight = pick.row.AbsoluteSize.Y
 				end
-			elseif not pick or pick.row ~= view.row or pick.sig ~= view.sig or pick.layout ~= view.layout then
+			elseif not pick or pick.row ~= view.row or pick.sig ~= view.sig or pick.layout ~= view.layout
+				or (view.area == "list" and pick.label ~= view.label) then
 				UI.release(parent, view)
 			end
 		end
