@@ -27622,11 +27622,12 @@ do
 	end
 
 	function Alias.fakeProfile(fake)
-		local service = game:GetService("GuiService")
 		local A = WorldState.avatar
 		local desc = fake.look and A.descOf and A.descOf[fake.look]
-		if desc and pcall(service.InspectPlayerFromHumanoidDescription, service, desc, Alias.fakeShown(fake)) then return end
-		pcall(service.InspectPlayerFromUserId, service, fake.thumbId or fake.userId)
+		if desc and pcall(function() GuiService:InspectPlayerFromHumanoidDescription(desc, Alias.fakeShown(fake)) end) then return true end
+		local ok = pcall(function() GuiService:InspectPlayerFromUserId(fake.thumbId or fake.userId) end)
+		if not ok then Theme.notify("Larp Tool", "Roblox could not open the avatar inspector.") end
+		return ok
 	end
 
 	function Alias.fakeFont(weight)
@@ -27748,7 +27749,7 @@ do
 		for key, value in pairs(diff) do
 			local path, prop = key:match("^(.*)|([^|]+)$")
 			local inst = path and index[path]
-			if inst then
+			if inst and not UI.tabInk[inst] then
 				local v = value
 				if restore then v = rest and rest[key] end
 				if v ~= nil then pcall(function() inst[prop] = v end) end
@@ -27758,18 +27759,20 @@ do
 
 	function Alias.learnRow(row, view)
 		Alias.rowRest[row] = Alias.snap(row)
-		view.enter = row.MouseEnter:Connect(function()
-			task.delay(0.15, function()
-				if row.Parent and UI.views[row.Parent] == view and Alias.rowRest[row] then
+		local function sample(entering)
+			local ticket = {}
+			view.sample = ticket
+			task.delay(entering and 0.15 or 0.35, function()
+				if view.sample ~= ticket or view.row ~= row or not row.Parent or UI.views[row.Parent] ~= view then return end
+				if entering then
 					view.hover = Alias.diff(Alias.rowRest[row], Alias.snap(row)) or view.hover
+				else
+					Alias.rowRest[row] = Alias.snap(row)
 				end
 			end)
-		end)
-		view.leave = row.MouseLeave:Connect(function()
-			task.delay(0.35, function()
-				if row.Parent and UI.views[row.Parent] == view then Alias.rowRest[row] = Alias.snap(row) end
-			end)
-		end)
+		end
+		view.enter = row.MouseEnter:Connect(function() sample(true) end)
+		view.leave = row.MouseLeave:Connect(function() sample(false) end)
 	end
 
 	function Alias.hover(clone, key, on)
@@ -28351,6 +28354,25 @@ do
 		Alias.dropOpened(fake, shield, box, anchor)
 	end
 
+	UI.tabInk = setmetatable({}, { __mode = "k" })
+	function UI.blankTabIcon(root)
+		local nodes = root:GetDescendants()
+		table.insert(nodes, 1, root)
+		for _, node in ipairs(nodes) do
+			if node:IsA("GuiObject") then
+				UI.tabInk[node] = true
+				node.BackgroundTransparency = 1
+				if node:IsA("ImageLabel") or node:IsA("ImageButton") or node:IsA("ViewportFrame") then
+					node.ImageTransparency = 1
+				elseif node:IsA("TextLabel") or node:IsA("TextButton") then
+					node.TextTransparency, node.TextStrokeTransparency = 1, 1
+				end
+			elseif node:IsA("UIStroke") then
+				node.Enabled = false
+			end
+		end
+	end
+
 	function Alias.fakeTexts(clone, fake, area, me)
 		me = me or UI.me()
 		local display, username = Alias.fakeShown(fake), fake.name
@@ -28429,9 +28451,7 @@ do
 					picture.Parent = d
 				end
 				if d:IsA("GuiObject") then
-					if area == "list" and (name == "playericon" or name == "membershipicon" or name == "statusicon"
-						or name == "verifiedbadge" or name == "verifiedicon") then
-						-- Transparency alone leaves an empty slot in the horizontal layout.
+					if area == "list" and (name == "verifiedbadge" or name == "verifiedicon") then
 						d.Visible = false
 					elseif name == "hoverbackground" or name == "selectionbackground" then
 						d.BackgroundTransparency = 1
@@ -28439,6 +28459,15 @@ do
 					elseif name == "muteselfbutton" or name == "selfindicator" or name == "youlabel" then
 						d.Visible = false
 					end
+				end
+			end
+		end
+		if area == "list" then
+			-- Hiding a row icon with Visible=false collapses its layout slot.
+			for _, node in ipairs(nodes) do
+				local n = node.Name:lower()
+				if node.Parent and (n == "playericon" or n == "membershipicon" or n == "statusicon") then
+					UI.blankTabIcon(node)
 				end
 			end
 		end
@@ -28455,12 +28484,441 @@ do
 		return node == Gui
 	end
 
+	-- The People name opens a local profile. Avatar clicks use Roblox's
+	-- inspector, just like the leaderboard's Examine Avatar action.
+	function UI.closeProfile()
+		local profile = UI.profile
+		if not profile then return end
+		UI.profile = nil
+		UI.mounts[profile.root] = nil
+		profile.root:Destroy()
+		UI.refreshHover()
+	end
+
+	function UI.profileSpanish()
+		for label in pairs(UI.headings) do
+			if label.Parent and (label:IsA("TextLabel") or label:IsA("TextButton")) then
+				local title = UI.text(label)
+				if title == "en este servidor" then return true end
+				if title == "in this server" then return false end
+			end
+		end
+		local ok, locale = pcall(function() return game:GetService("LocalizationService").RobloxLocaleId end)
+		return ok and locale:sub(1, 2):lower() == "es"
+	end
+
+	function UI.fillProfile(profile)
+		local fake, root = profile.card.fake, profile.root
+		local es = UI.profileSpanish()
+		local function active()
+			return UI.profile == profile and root.Parent and GuiService.MenuIsOpen
+		end
+		local function frame(class, name, parent, x, y, w, h, z)
+			local node = Instance.new(class)
+			node.Name, node.BackgroundTransparency, node.BorderSizePixel = name, 1, 0
+			node.Position, node.Size, node.ZIndex = UDim2.fromOffset(x, y), UDim2.fromOffset(w, h), z or root.ZIndex + 2
+			if node:IsA("TextButton") then node.Text = "" end
+			node.Parent = parent
+			return node
+		end
+		local function round(node, r)
+			Instance.new("UICorner", node).CornerRadius = UDim.new(0, r)
+		end
+		local regular, bold = Alias.fakeFont(Enum.FontWeight.Regular), Alias.fakeFont(Enum.FontWeight.Bold)
+		local white = Color3.fromRGB(247, 247, 248)
+		local function text(parent, name, value, x, y, w, h, size, strong)
+			local label = frame("TextLabel", name, parent, x, y, w, h, root.ZIndex + 4)
+			label.Text, label.TextSize, label.TextColor3 = value, size, white
+			label.TextXAlignment, label.TextTruncate = Enum.TextXAlignment.Left, Enum.TextTruncate.AtEnd
+			local face = strong and bold or regular
+			if face then label.FontFace = face end
+			return label
+		end
+		local body = frame("ScrollingFrame", "ProfileContent", root, 0, 0, 0, 0)
+		body.Size = UDim2.fromScale(1, 1)
+		body.ScrollingDirection, body.ScrollBarThickness = Enum.ScrollingDirection.Y, 4
+		body.CanvasSize = UDim2.fromOffset(0, 455)
+		local back = frame("TextButton", "Back", body, 0, 2, 44, 44)
+		local arrow = text(back, "Chevron", "‹", 0, -1, 44, 44, 36)
+		arrow.TextXAlignment = Enum.TextXAlignment.Center
+		back.Activated:Connect(UI.closeProfile)
+		local portrait = frame("ImageButton", "Headshot", body, 46, 50, 88, 88)
+		portrait.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150"
+		portrait.BackgroundColor3, portrait.BackgroundTransparency = Color3.fromRGB(32, 34, 38), 0.1
+		round(portrait, 44)
+		local function inspect()
+			if not active() then return end
+			UI.closeProfile()
+			Alias.fakeProfile(fake)
+		end
+		portrait.Activated:Connect(inspect)
+		local display = text(body, "DisplayName", Alias.fakeShown(fake), 146, 71, 240, 26, 20, true)
+		local handle = text(body, "Username", "@" .. fake.name, 146, 97, 240, 22, 15)
+		handle.TextColor3 = Color3.fromRGB(205, 207, 211)
+		local add = frame("TextButton", "Friend", body, 0, 74, 120, 40)
+		add.BackgroundColor3, add.BackgroundTransparency = Color3.fromRGB(51, 95, 255), 0
+		add.TextSize, add.TextColor3 = 16, white
+		if regular then add.FontFace = regular end
+		round(add, 8)
+		local function friendText()
+			add.Text = fake.friend and (es and "Cancelar" or "Cancel") or (es and "Añadir" or "Add")
+		end
+		friendText()
+		add.Activated:Connect(function()
+			if not active() then return end
+			Alias.fakeFriend(fake)
+			friendText()
+		end)
+		local stats = frame("ScrollingFrame", "SocialCounts", body, 46, 154, 0, 36)
+		stats.ScrollingDirection, stats.ScrollBarThickness = Enum.ScrollingDirection.X, 0
+		stats.AutomaticCanvasSize, stats.CanvasSize = Enum.AutomaticSize.X, UDim2.fromOffset(0, 0)
+		local row = Instance.new("UIListLayout", stats)
+		row.FillDirection, row.SortOrder, row.Padding = Enum.FillDirection.Horizontal, Enum.SortOrder.LayoutOrder, UDim.new(0, 6)
+		local title = text(body, "CurrentOutfit", es and "Ropa actual" or "Currently Wearing", 46, 209, 350, 28, 20, true)
+		local strip = frame("ScrollingFrame", "Items", body, 46, 251, 0, 186)
+		strip.ScrollingDirection, strip.ScrollBarThickness = Enum.ScrollingDirection.X, 3
+		strip.CanvasSize = UDim2.fromOffset(0, 0)
+		local status = text(body, "OutfitStatus", es and "Cargando…" or "Loading…", 46, 252, 320, 30, 15)
+		local function resize()
+			local width = root.AbsoluteSize.X
+			local compact = width < 510
+			local inset, side, btn = compact and 16 or 46, compact and 64 or 88, compact and 84 or 120
+			local left = inset + side + 12
+			portrait.Position, portrait.Size = UDim2.fromOffset(inset, 94 - side / 2), UDim2.fromOffset(side, side)
+			add.Position, add.Size = UDim2.new(1, -btn - inset, 0, 74), UDim2.fromOffset(btn, 40)
+			for _, label in ipairs({ display, handle }) do
+				label.Position = UDim2.fromOffset(left, label.Position.Y.Offset)
+				label.Size = UDim2.new(1, -(left + btn + inset + 8), 0, label.Size.Y.Offset)
+			end
+			for _, node in ipairs({ stats, title, strip, status }) do
+				node.Position = UDim2.fromOffset(inset, node.Position.Y.Offset)
+				node.Size = UDim2.new(1, -(inset + 12), 0, node.Size.Y.Offset)
+			end
+		end
+		resize()
+		root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+
+		-- Social counts belong to the account; clothes belong to the selected look.
+		local info = fake.profileCounts
+		if not info or clock() - info.at > 60 or info.user ~= fake.userId then
+			info = { at = clock(), user = fake.userId }
+			fake.profileCounts = info
+		end
+		for i, spec in ipairs({
+			{ "friends", es and "Amigos" or "Friends" },
+			{ "followers", es and "Seguidores" or "Followers" },
+			{ "followings", es and "Siguiendo" or "Following" },
+		}) do
+			task.spawn(function()
+				if not active() then return end
+				local key = spec[1]
+				local count = info[key]
+				if not count then
+					local data = WorldState.httpJson("https://friends.roblox.com/v1/users/" .. tostring(info.user) .. "/" .. key .. "/count")
+					count = type(data) == "table" and tonumber(data.count)
+					if count and count >= 0 then info[key] = count end
+				end
+				if not active() or not count or count < 0 then return end
+				local chip = text(stats, key, tostring(count) .. " " .. spec[2], 0, 0, 0, 32, 15)
+				chip.LayoutOrder, chip.AutomaticSize = i, Enum.AutomaticSize.X
+				chip.BackgroundColor3, chip.BackgroundTransparency = white, 0.90
+				local pad = Instance.new("UIPadding", chip)
+				pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 12), UDim.new(0, 12)
+				round(chip, 16)
+			end)
+		end
+
+		task.spawn(function()
+			if not active() then return end
+			local ok, ids = pcall(WorldState.avatarWearing, fake.thumbId or fake.userId)
+			if not active() then return end
+			if not ok or not ids or #ids == 0 then
+				status.Text = es and "Ropa no disponible" or "Outfit unavailable"
+				return
+			end
+			status.Visible = false
+			strip.CanvasSize = UDim2.fromOffset(#ids * 132 - 11, 0)
+			local tiles = {}
+			for i, id in ipairs(ids) do
+				local tile = frame("ImageButton", "Item_" .. tostring(id), strip, (i - 1) * 132, 0, 121, 121, root.ZIndex + 3)
+				tile.BackgroundColor3, tile.BackgroundTransparency = white, 0.91
+				tile.Image = "rbxthumb://type=Asset&id=" .. tostring(id) .. "&w=150&h=150"
+				round(tile, 8)
+				tile.Activated:Connect(inspect)
+				tiles[i] = {
+					title = text(tile, "Name", "…", 0, 126, 121, 24, 16, true),
+					price = text(tile, "Price", "", 0, 153, 121, 22, 16),
+				}
+			end
+			local index = 0
+			for _ = 1, math.min(3, #ids) do
+				task.spawn(function()
+					while active() and index < #ids do
+						index = index + 1
+						local tile, id = tiles[index], ids[index]
+						local success, item = pcall(WorldState.avatarItemInfo, id)
+						if not active() then return end
+						tile.title.Text = success and item and item.name or ("#" .. tostring(id))
+						local price = success and item and item.price
+						if price then
+							tile.price.Text = price == 0 and (es and "Gratis" or "Free") or (utf8.char(0xE002) .. " " .. tostring(price))
+						end
+					end
+				end)
+			end
+		end)
+	end
+
+	function UI.openProfile(card)
+		local host = card.root.Parent
+		while host and host ~= Gui and not host:IsA("ScreenGui") do host = host.Parent end
+		if not host or host == Gui then host = Screen end
+		UI.closeProfile()
+		local root = Instance.new("TextButton")
+		root.Name, root.Text, root.AutoButtonColor = "LogicPeopleProfile", "", false
+		root.ZIndex, root.Size, root.BorderSizePixel = 10000, UDim2.fromScale(1, 1), 0
+		root.BackgroundColor3, root.BackgroundTransparency = Color3.fromRGB(7, 10, 16), 0.04
+		local profile = { root = root, card = card }
+		UI.profile, UI.mounts[root] = profile, true
+		local ok, err = pcall(function()
+			root.Parent = host
+			UI.fillProfile(profile)
+		end)
+		if not ok then UI.closeProfile(); UI.problem(err) end
+	end
+
+	-- A People card can be one button, several nested buttons, or a frame
+	-- with a layout. Route one release using the real, clipped screen bounds.
+	UI.cards = {}
+	function UI.inside(node, point)
+		local p, s = node.AbsolutePosition, node.AbsoluteSize
+		return point.X >= p.X and point.Y >= p.Y and point.X < p.X + s.X and point.Y < p.Y + s.Y
+	end
+
+	function UI.hitNode(node, point)
+		if not UI.inside(node, point) then return false end
+		while node and node ~= Gui do
+			if node:IsA("GuiObject") then
+				if not node.Visible or ((node.ClipsDescendants or node:IsA("ScrollingFrame")) and not UI.inside(node, point)) then return false end
+			elseif node:IsA("LayerCollector") and not node.Enabled then return false end
+			node = node.Parent
+		end
+		return node == Gui
+	end
+
+	function UI.cardAt(point)
+		if UI.profile or not GuiService.MenuIsOpen or not point then return end
+		for root, card in pairs(UI.cards) do
+			if UI.hitNode(root, point) then
+				-- Respect popovers above the roster, even if MouseLeave never fired.
+				local ok, stack = pcall(function() return Gui:GetGuiObjectsAtPosition(point.X, point.Y) end)
+				if ok then
+					for _, hit in ipairs(stack) do
+						if hit == root or hit:IsDescendantOf(root) then break end
+						if hit.Active and not root:IsDescendantOf(hit) then return end
+					end
+				end
+				for _, node in ipairs(card.friends) do
+					if UI.hitNode(node, point) then return card, "friend" end
+				end
+				for _, node in ipairs(card.names) do
+					if UI.hitNode(node, point) then return card, "name" end
+				end
+				return card, "avatar"
+			end
+		end
+	end
+
+	function UI.cardHover(card, zone)
+		local old = UI.hovered
+		if old == card and (not card or card.zone == zone) then return end
+		if old then
+			for node, props in pairs(old.restore) do
+				if node.Parent then
+					for prop, value in pairs(props) do node[prop] = value end
+				end
+			end
+			old.restore, old.zone = {}, nil
+		end
+		UI.hovered = card
+		if not card then return end
+		card.zone = zone
+		local function paint(node, prop, value)
+			local original = node[prop]
+			if original == nil or original == value then return end
+			local state = card.restore[node] or {}
+			if state[prop] == nil then state[prop] = original end
+			card.restore[node], node[prop] = state, value
+		end
+		local white = Color3.new(1, 1, 1)
+		local function tint(node, strength)
+			local learned = card.view.hover
+			if learned and node == card.surface then
+				local path = Alias.pathOf(card.root, node) .. "|"
+				local applied = false
+				for _, prop in ipairs({ "BackgroundTransparency", "BackgroundColor3", "ImageColor3", "ImageTransparency" }) do
+					local value = learned[path .. prop]
+					if value ~= nil then
+						paint(node, prop, value)
+						applied = true
+					end
+				end
+				if applied then return end
+			end
+			if node.BackgroundTransparency == 1 then
+				paint(node, "BackgroundColor3", white)
+				paint(node, "BackgroundTransparency", 1 - strength)
+			elseif node.BackgroundColor3 then
+				paint(node, "BackgroundColor3", node.BackgroundColor3:Lerp(white, strength))
+			end
+		end
+		-- Paint an existing surface. A new child would become another grid cell.
+		if card.highlight then
+			paint(card.highlight, "Visible", true)
+			if card.highlight:IsA("ImageLabel") and card.highlight.Image ~= "" then
+				paint(card.highlight, "ImageTransparency", 0.90)
+			else
+				tint(card.highlight, 0.10)
+			end
+		else
+			tint(card.surface, 0.10)
+		end
+		if zone == "name" then
+			for _, label in ipairs(card.names) do
+				paint(label, "TextColor3", white)
+				paint(label, "TextTransparency", 0)
+			end
+		elseif zone == "friend" then
+			for _, button in ipairs(card.friends) do tint(button, 0.16) end
+		end
+	end
+
+	function UI.mousePoint()
+		return UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+	end
+
+	function UI.refreshHover()
+		if UI.hoverQueued or not next(UI.cards) or UI.profile then return end
+		UI.hoverQueued = true
+		task.defer(function()
+			UI.hoverQueued = nil
+			if not next(UI.cards) then return end
+			if UI.touching or UI.profile or (UI.press and UI.press.cancelled) then UI.cardHover(nil) return end
+			UI.cardHover(UI.cardAt(UI.mousePoint()))
+		end)
+	end
+
+	function UI.openCard(card, zone)
+		if UI.cards[card.root] ~= card or not GuiService.MenuIsOpen or UI.profile then return end
+		UI.cardHover(nil)
+		if zone == "friend" then
+			Alias.fakeFriend(card.fake)
+		elseif zone == "name" then
+			UI.openProfile(card)
+		else
+			Alias.fakeProfile(card.fake)
+		end
+	end
+
+	function UI.pointerBegan(input)
+		local kind = input.UserInputType
+		local touch = kind == Enum.UserInputType.Touch
+		if not touch and kind ~= Enum.UserInputType.MouseButton1 then return end
+		if UI.press or UI.profile or not next(UI.cards) then return end
+		local p = input.Position
+		local card, zone = UI.cardAt(p)
+		if not card then return end
+		UI.touching = touch
+		UI.press = { card = card, zone = zone, input = input, touch = touch, x = p.X, y = p.Y }
+		if touch then UI.cardHover(card, zone) end
+	end
+
+	function UI.moved(press, point)
+		local dx, dy = point.X - press.x, point.Y - press.y
+		return dx * dx + dy * dy > (press.touch and 144 or 64)
+	end
+
+	function UI.pointerChanged(input)
+		local press = UI.press
+		local mouse = input.UserInputType == Enum.UserInputType.MouseMovement
+		if mouse then UI.touching = nil; UI.refreshHover() end
+		if press and ((mouse and not press.touch) or input == press.input) and UI.moved(press, input.Position) then
+			press.cancelled = true
+			UI.cardHover(nil)
+		end
+	end
+
+	function UI.pointerEnded(input)
+		local press = UI.press
+		if not press or (press.touch and input ~= press.input)
+			or (not press.touch and input.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
+		UI.press = nil
+		if press.touch then UI.cardHover(nil) else UI.refreshHover() end
+		if press.cancelled or UI.moved(press, input.Position) then return end
+		local card, zone = UI.cardAt(input.Position)
+		if card == press.card and zone == press.zone then UI.openCard(card, zone) end
+	end
+
+	function UI.wireCard(clone, fake, view)
+		local card = { root = clone, fake = fake, view = view, names = {}, friends = {}, surface = clone, restore = {} }
+		UI.cards[clone] = card
+		local nodes = clone:GetDescendants()
+		table.insert(nodes, 1, clone)
+		local shown = Alias.fakeShown(fake):gsub(utf8.char(0xE000), ""):lower()
+		local handle = "@" .. fake.name:lower()
+		for _, node in ipairs(nodes) do
+			local name = node.Name:lower()
+			local zone
+			if node ~= clone and (node:IsA("TextLabel") or node:IsA("TextButton") or node:IsA("TextBox")) then
+				local text = UI.text(node)
+				if text ~= "" and (text == shown or text == handle or text == fake.name:lower()
+					or text:find(handle, 1, true) or name == "displaynamelabel" or name == "usernamelabel" or name == "namelabel") then
+					card.names[#card.names + 1] = node
+					zone = "name"
+				end
+			end
+			if node:IsA("GuiObject") then
+				if name == "hoverbackground" then card.highlight = node end
+				if name == "background" or name == "cardbackground" then card.surface = node end
+			end
+			if node:IsA("GuiButton") then
+				node.AutoButtonColor = false
+				if node ~= clone and name:find("friend", 1, true) then
+					zone = "friend"
+					card.friends[#card.friends + 1] = node
+					fake.friendButtons = fake.friendButtons or {}
+					table.insert(fake.friendButtons, node)
+				elseif node ~= clone and name:find("name", 1, true) then
+					zone = "name"
+				end
+				-- Mouse and touch use one shared release, even for nested buttons.
+				node.Activated:Connect(function(input)
+					if input and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1) then return end
+					UI.openCard(card, zone or "avatar")
+				end)
+			end
+		end
+		clone.InputBegan:Connect(UI.pointerBegan)
+		clone.MouseEnter:Connect(UI.refreshHover)
+		clone.MouseLeave:Connect(UI.refreshHover)
+		for _, field in ipairs({ "AbsolutePosition", "AbsoluteSize", "Visible" }) do
+			pcall(function() clone:GetPropertyChangedSignal(field):Connect(UI.refreshHover) end)
+		end
+		if view.scroll and not view.cardScroll then
+			view.cardScroll = view.scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+				if UI.press then UI.press.cancelled = true end
+				UI.refreshHover()
+			end)
+		end
+		Alias.fakeFriendIcons(fake)
+	end
+
 	function Alias.fakeClick(clone, fake, view)
-		local area = view.area
+		if view.area == "menu" then return UI.wireCard(clone, fake, view) end
 		local function open()
 			if not UI.mounts[clone] then return end
 			Alias.dropTarget = clone
-			local ok, err = pcall(Alias.fakeDrop, fake, area == "list" and clone or nil)
+			local ok, err = pcall(Alias.fakeDrop, fake, clone)
 			Alias.dropTarget = nil
 			if not ok then UI.problem(err) end
 		end
@@ -28468,13 +28926,7 @@ do
 		table.insert(buttons, 1, clone)
 		for _, d in ipairs(buttons) do
 			if d:IsA("GuiButton") then
-				if area == "menu" and d ~= clone and d.Name:lower():find("friend", 1, true) then
-					fake.friendButtons = fake.friendButtons or {}
-					table.insert(fake.friendButtons, d)
-					d.Activated:Connect(function() Alias.fakeFriend(fake) end)
-				else
-					d.Activated:Connect(open)
-				end
+				d.Activated:Connect(open)
 			end
 		end
 		if not clone:IsA("GuiButton") then
@@ -28591,6 +29043,42 @@ do
 		return changed
 	end
 
+	-- Some compact templates omit the local icon entirely. Match the leading
+	-- text edge of a real row, relative to that row, without moving its stats.
+	function UI.tabAlign(view, clone, label, source, sourceRow)
+		if not (label and source and sourceRow and sourceRow.Parent and clone.AbsoluteSize.X > 0) then return end
+		local w = sourceRow.AbsoluteSize.X
+		if w <= 0 or label.AbsoluteSize.X <= 0 or source.AbsoluteSize.X <= 0 then return end
+		local x = source.AbsolutePosition.X - sourceRow.AbsolutePosition.X
+		local localX = label.AbsolutePosition.X - clone.AbsolutePosition.X
+		if x < 0 or x > w * 0.75 then return end
+		local state = view.inset[clone]
+		local delta = x * clone.AbsoluteSize.X / w - localX
+		local srcPad = source:FindFirstChildOfClass("UIPadding")
+		local dstPad = label:FindFirstChildOfClass("UIPadding")
+		if not state and not srcPad and not dstPad and math.abs(delta) < 1 then return end
+		local scale, node = 1, label
+		while node and node ~= Gui do
+			local factor = node:FindFirstChildOfClass("UIScale")
+			if factor then scale = scale * factor.Scale end
+			node = node.Parent
+		end
+		scale = math.max(0.01, scale)
+		local base = state and state.base or (dstPad and dstPad.PaddingLeft) or UDim.new(0, 0)
+		if srcPad then
+			local left = srcPad.PaddingLeft
+			delta = delta + (source.AbsoluteSize.X * left.Scale + scale * left.Offset) * clone.AbsoluteSize.X / w
+		end
+		delta = delta - (label.AbsoluteSize.X * base.Scale + scale * base.Offset)
+		if math.abs(delta) > clone.AbsoluteSize.X * 0.50 or (not state and math.abs(delta) < 1) then return end
+		if not state then
+			state = { padding = dstPad or Instance.new("UIPadding", label), base = base }
+			view.inset[clone] = state
+		end
+		local target = base.Offset + math.floor(delta / scale + 0.5)
+		if state.padding.PaddingLeft.Offset ~= target then state.padding.PaddingLeft = UDim.new(base.Scale, target) end
+	end
+
 	-- TeamListView inserts dividers BETWEEN entries, outside the cloned row.
 	function UI.tabDivider(view, fake, template, order)
 		local line = view.lines and view.lines[fake]
@@ -28623,14 +29111,14 @@ do
 			view.playerCount, view.revision, view.width = playerCount, UI.revision, width
 		end
 		local order, bottom, positions = nil, nil, {}
-		local peer, divider
+		local peer, peerRow, divider
 		local columns, levels = {}, {}
 		for _, other in ipairs(parent:GetChildren()) do
 			if other:IsA("GuiObject") and other.Visible and not UI.mounts[other] and other.Name ~= "LocalFakeDivider" then
 				if not menu and other ~= row then
 					if not peer and other.ClassName == row.ClassName then
 						local id = other.Name:lower():match("^playerentry_(%-?%d+)$") or other:GetAttribute("UserId") or other:GetAttribute("PlayerId")
-						if id and me.peers[tostring(id)] then peer = UI.tabLeaf(view, other) end
+						if id and me.peers[tostring(id)] then peer, peerRow = UI.tabLeaf(view, other), other end
 					end
 					if layout and not divider and other:IsA("Frame")
 						and (other.Name:match("^Divider_%d+$") or other.Name:match("^TopDiv_%d+$")) then
@@ -28685,9 +29173,10 @@ do
 			local clone = view.copies[fake]
 			if clone and clone.Parent == parent then
 				count = count + 1
-				if not menu and (restyle or not view.styled[clone]) then
+				if not menu then
 					local label = UI.tabLeaf(view, clone)
-					if label then
+					UI.tabAlign(view, clone, label, peer or view.label, peer and peerRow or row)
+					if label and (restyle or not view.styled[clone]) then
 						local rest = Alias.cloneRest[clone]
 						local path = Alias.pathOf(clone, label) .. "|"
 						for prop, value in pairs(view.textStyle) do
@@ -28759,12 +29248,19 @@ do
 		local st = Alias.dropState
 		if st and (st.target == clone or st.anchor == clone) then Alias.fakeDropClose(true) end
 		if Alias.dropTarget == clone then Alias.dropTarget = nil end
+		local card = UI.cards[clone]
+		if card then
+			if UI.hovered == card then UI.cardHover(nil) end
+			if UI.press and UI.press.card == card then UI.press = nil end
+			if UI.profile and UI.profile.card == card then UI.closeProfile() end
+			UI.cards[clone] = nil
+		end
 		for i = #(fake.friendButtons or {}), 1, -1 do
 			local button = fake.friendButtons[i]
 			if not button.Parent or button:IsDescendantOf(clone) then table.remove(fake.friendButtons, i) end
 		end
 		if view.lines then UI.tabDivider(view, fake, nil) end
-		if view.styled then view.styled[clone] = nil end
+		if view.styled then view.styled[clone], view.inset[clone] = nil, nil end
 		view.copies[fake], Alias.cloneRest[clone] = nil, nil
 		pcall(function() clone:Destroy() end)
 		UI.mounts[clone] = nil
@@ -28774,12 +29270,13 @@ do
 		if view.enter then view.enter:Disconnect() end
 		if view.leave then view.leave:Disconnect() end
 		if view.row then Alias.rowRest[view.row] = nil end
-		view.row, view.enter, view.leave = nil, nil, nil
+		view.row, view.enter, view.leave, view.sample = nil, nil, nil, nil
 	end
 
 	function UI.release(parent, view)
 		UI.views[parent] = nil
 		if view.resize then view.resize:Disconnect() end
+		if view.cardScroll then view.cardScroll:Disconnect() end
 		UI.unlinkRow(view)
 		for fake in pairs(view.copies) do UI.unmount(view, fake) end
 		if view.template then view.template:Destroy() end
@@ -28856,7 +29353,7 @@ do
 			view.scroll = pick.area == "menu" and UI.scrollHost(parent) or nil
 			UI.views[parent] = view
 			if view.area == "list" then
-				view.namePath, view.styled = {}, {}
+				view.namePath, view.styled, view.inset = {}, {}, {}
 				local node = view.label
 				while node and node ~= view.row do
 					table.insert(view.namePath, 1, node.Name)
@@ -28967,7 +29464,17 @@ do
 			end
 		end)
 		if GuiService.MenuOpened then UI.signals[3] = GuiService.MenuOpened:Connect(UI.queue) end
-		if GuiService.MenuClosed then UI.signals[4] = GuiService.MenuClosed:Connect(UI.queue) end
+		if GuiService.MenuClosed then
+			UI.signals[4] = GuiService.MenuClosed:Connect(function()
+				UI.press, UI.touching = nil, nil
+				UI.cardHover(nil)
+				UI.closeProfile()
+				UI.queue()
+			end)
+		end
+		UI.signals[#UI.signals + 1] = UserInputService.InputBegan:Connect(UI.pointerBegan)
+		UI.signals[#UI.signals + 1] = UserInputService.InputChanged:Connect(UI.pointerChanged)
+		UI.signals[#UI.signals + 1] = UserInputService.InputEnded:Connect(UI.pointerEnded)
 		if Players.PlayerAdded then UI.signals[#UI.signals + 1] = Players.PlayerAdded:Connect(UI.rosterChanged) end
 		if Players.PlayerRemoving then UI.signals[#UI.signals + 1] = Players.PlayerRemoving:Connect(UI.rosterChanged) end
 		local ok, items = pcall(Gui.GetDescendants, Gui)
@@ -29084,6 +29591,9 @@ do
 
 	function UI.stop()
 		UI.active, UI.pending, UI.indexing, UI.settling = false, nil, false, nil
+		UI.press, UI.touching = nil, nil
+		UI.cardHover(nil)
+		UI.closeProfile()
 		for _, signal in ipairs(UI.signals) do signal:Disconnect() end
 		if Alias.dropInput then Alias.dropInput:Disconnect(); Alias.dropInput = nil end
 		if Alias.dropState then Alias.fakeDropClose(true) end
