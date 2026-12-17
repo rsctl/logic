@@ -2766,7 +2766,7 @@ Theme.globalKeys = {
 }
 Theme.unsavedKeys = {
 	A3DMaster = true, A3DEnabled = true,
-	AvatarViewRig = true, WWaypointSelected = true,
+	WWaypointSelected = true,
 }
 function Theme.skipProfileKey(key, gameConfig)
 	if key == "A3DMaster" and gameConfig then return false end
@@ -24087,22 +24087,34 @@ function WorldState.avatarRemember(look, desc)
 	A.descOf[look] = desc
 end
 
-function WorldState.avatarPutOn(look, fromServer)
+function WorldState.avatarValidRig(rig, fallback)
+	if rig == "R6" or rig == "R15" then return rig end
+	return fallback == "R15" and "R15" or "R6"
+end
+
+function WorldState.avatarPutOn(look, fromServer, savedRig)
 	local A = WorldState.avatar
-	if fromServer then
+	if savedRig == "R6" or savedRig == "R15" then
+		A.wornRig = savedRig
+	elseif fromServer then
 		-- Server Players wears the outfit on the live rig. The Avatar tab's
 		-- preview choice must not force classic scales on an R15 character.
 		local char = LocalPlayer.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		A.wornRig = hum and hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
 	else
-		A.wornRig = Config.AvatarViewRig
+		A.wornRig = WorldState.avatarValidRig(Config.AvatarViewRig)
 	end
 	WorldState.avatarRemember(look, WorldState.avatarDescFor(look))
-	local ok = WorldState.avatarWear(LocalPlayer.Character, look)
+	-- Keep the intended outfit and rig together, including if the character
+	-- is still spawning or the live appearance application yields.
 	A.wornLook = look
-	A.viewTab = "current"
-	WorldState.avatarTabPaint()
+	local ok = WorldState.avatarWear(LocalPlayer.Character, look)
+	if A.wornLook == look then
+		A.viewTab = "current"
+		WorldState.avatarTabPaint()
+		if WorldState.avatarRecord then WorldState.avatarRecord() end
+	end
 	return ok
 end
 
@@ -24114,7 +24126,7 @@ end
 function WorldState.avatarTabRig()
 	local A = WorldState.avatar
 	if A.viewTab == "current" then
-		if A.wornLook then return A.wornRig or "R15" end
+		if A.wornLook then return WorldState.avatarValidRig(A.wornRig, "R15") end
 		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
 		return hum and hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
 	end
@@ -24130,7 +24142,9 @@ function WorldState.avatarRigToggle()
 		A.wornRig = want
 		WorldState.avatarRemember(target, WorldState.avatarDescFor(target))
 		A.editTarget = target
+		if A.wornLook and WorldState.avatarRecord then WorldState.avatarRecord() end
 		WorldState.avatarRewear()
+		if WorldState.avatarRecord then WorldState.avatarRecord() end
 		WorldState.avatarStatus("Current avatar uses the " .. want .. " shape.")
 		return
 	end
@@ -24376,6 +24390,7 @@ function WorldState.avatarCopy(wear, fromServer)
 		return
 	end
 	local A = WorldState.avatar
+	A.savedRequest = nil
 	local current = A.look and A.look:GetAttribute("User")
 	if wear ~= false and current and tostring(current):lower() == name:lower() then
 		local log = {}
@@ -24802,6 +24817,7 @@ end
 
 function WorldState.avatarReset()
 	local A = WorldState.avatar
+	A.savedRequest = nil
 	local log = {}
 	WorldState.avatarSet(log, A, "look", nil)
 	WorldState.avatarSet(log, A, "desc", nil)
@@ -31202,8 +31218,8 @@ function WorldState.savedRead()
 	end
 end
 
-function WorldState.avatarSnapshot(look, desc)
-	local data = { fields = {}, colors = {}, accessories = {} }
+function WorldState.avatarSnapshot(look, desc, rig)
+	local data = { fields = {}, colors = {}, accessories = {}, rig = WorldState.avatarValidRig(rig, Config.AvatarViewRig) }
 	for _, field in ipairs(WorldState.avatarSaveFields) do
 		local ok, value = pcall(function() return desc[field] end)
 		if ok and type(value) == "number" then data.fields[field] = value end
@@ -31263,27 +31279,36 @@ end
 
 function WorldState.avatarRecord()
 	local A = WorldState.avatar
+	-- A config may still be rebuilding its outfit asynchronously. Do not
+	-- overwrite that snapshot with the previously equipped avatar.
+	if A.savedRequest then return end
 	local value = ""
 	local worn = A.wornLook
 	local wornDesc = WorldState.avatarDescFor(worn)
 	if worn and wornDesc then
 		local ok, raw = pcall(function()
 			return game:GetService("HttpService"):JSONEncode({
-				name = tostring(worn:GetAttribute("User") or worn.Name), desc = WorldState.avatarSnapshot(worn, wornDesc),
+				name = tostring(worn:GetAttribute("User") or worn.Name),
+				desc = WorldState.avatarSnapshot(worn, wornDesc, A.wornRig),
 			})
 		end)
-		if ok then value = raw end
+		if not ok then return end
+		value = raw
 	end
 	A.recorded = value
 	Config.AvatarWorn = value
 end
 
-function WorldState.avatarRecallWorn()
+function WorldState.avatarRecallWorn(fromProfile)
 	local A = WorldState.avatar
 	local value = tostring(Config.AvatarWorn or "")
-	if value == (A.recorded or "") then return end
+	if value == (A.recorded or "") then
+		if not fromProfile or not A.savedRequest or A.savedRequest.expected == value then return end
+	end
 	A.recorded = value
+	A.savedRequest = nil
 	if value == "" then
+		A.wornRig = nil
 		if A.worn or A.wornLook then
 			A.worn = false
 			A.wornLook = nil
@@ -31315,13 +31340,21 @@ function WorldState.savedRecall()
 	local ok, list = pcall(function() return game:GetService("HttpService"):JSONDecode(value) end)
 	if not ok or type(list) ~= "table" then return end
 	local known = {}
-	for _, e in ipairs(S.list) do known[tostring(e.id or e.name)] = true end
+	for _, e in ipairs(S.list) do known[tostring(e.id or e.name)] = e end
 	local added = false
 	for _, e in ipairs(list) do
-		if type(e) == "table" and type(e.name) == "string" and type(e.desc) == "table" and not known[tostring(e.id or e.name)] then
-			table.insert(S.list, e)
-			known[tostring(e.id or e.name)] = true
-			added = true
+		if type(e) == "table" and type(e.name) == "string" and type(e.desc) == "table" then
+			local key = tostring(e.id or e.name)
+			local existing = known[key]
+			if not existing then
+				table.insert(S.list, e)
+				known[key] = e
+				added = true
+			elseif (e.desc.rig == "R6" or e.desc.rig == "R15") and existing.desc.rig ~= e.desc.rig then
+				-- An older local copy may lack the rig included in this profile.
+				existing.desc.rig = e.desc.rig
+				added = true
+			end
 		end
 	end
 	if added then
@@ -31357,6 +31390,15 @@ function WorldState.savedAdd(which)
 		WorldState.avatarStatus(which == "current" and "Your current avatar could not be read." or "Load or preview an avatar first, then save it.")
 		return
 	end
+	local rig = WorldState.avatarValidRig(Config.AvatarViewRig)
+	if which == "current" then
+		if A.wornLook then
+			rig = WorldState.avatarValidRig(A.wornRig, "R15")
+		else
+			local hum = look:FindFirstChildOfClass("Humanoid")
+			if hum then rig = hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15" end
+		end
+	end
 	local S = WorldState.savedAvatars
 	local user = tostring(look:GetAttribute("User") or look.Name)
 	local base, name, n = user, user, 1
@@ -31370,7 +31412,7 @@ function WorldState.savedAdd(which)
 	local source = (look ~= A.look or look:GetAttribute("Source") == "Character") and "character" or "user"
 	table.insert(S.list, {
 		id = tostring(os.time()) .. "-" .. tostring(math.random(1000, 9999)),
-		name = name, user = user, userId = okId and id or nil, desc = WorldState.avatarSnapshot(look, desc), source = source,
+		name = name, user = user, userId = okId and id or nil, desc = WorldState.avatarSnapshot(look, desc, rig), source = source,
 	})
 	S.selected = #S.list
 	WorldState.savedWrite()
@@ -31385,21 +31427,40 @@ end
 
 function WorldState.savedApply(entry, wear, quiet)
 	local A = WorldState.avatar
-	local options = type(entry.desc.options) == "table" and entry.desc.options or nil
-	if options then
-		if type(options.emotes) == "boolean" then Config.AvatarEmotes = options.emotes end
-		if type(options.animations) == "boolean" then Config.AvatarAnimations = options.animations end
-		if type(options.proportions) == "boolean" then Config.AvatarKeepProportions = options.proportions end
-		task.defer(refreshAll)
+	local rig = WorldState.avatarValidRig(entry.desc.rig, Config.AvatarViewRig)
+	local request = { expected = quiet and Config.AvatarWorn or nil }
+	A.savedRequest = request
+	local function active()
+		return not A.closed and A.savedRequest == request
+			and (not quiet or Config.AvatarWorn == request.expected)
 	end
+	local options = type(entry.desc.options) == "table" and entry.desc.options or nil
 	WorldState.avatarStatus("Loading " .. entry.name .. "...")
 	task.spawn(function()
 		local desc = WorldState.avatarFromSnapshot(entry.desc)
+		-- R15 is the editable source used by avatarSource/avatarRig.
+		-- The saved rig controls the actual visual shape and R6 preview;
+		-- a raw R6 source would lose R15 body parts and layered items.
 		local look = WorldState.avatarBuild(desc, "R15")
+		if not active() then
+			if look then look:Destroy() end
+			desc:Destroy()
+			if A.savedRequest == request then A.savedRequest = nil end
+			return
+		end
 		if not look then
+			A.savedRequest = nil
+			desc:Destroy()
 			WorldState.avatarStatus("Roblox could not build " .. entry.name .. ".")
 			return
 		end
+		if options then
+			if type(options.emotes) == "boolean" then Config.AvatarEmotes = options.emotes end
+			if type(options.animations) == "boolean" then Config.AvatarAnimations = options.animations end
+			if type(options.proportions) == "boolean" then Config.AvatarKeepProportions = options.proportions end
+			task.defer(refreshAll)
+		end
+		if not quiet then Config.AvatarViewRig = rig end
 		A.descOf = A.descOf or setmetatable({}, { __mode = "k" })
 		A.descOf[look] = desc
 		look.Name = entry.user or entry.name
@@ -31415,15 +31476,41 @@ function WorldState.savedApply(entry, wear, quiet)
 		WorldState.avatarSet(log, A, "worn", wear ~= false)
 		A.selected = nil
 		A.open[look] = true
+		A.serverPreview = nil
 		WorldState.avatarCommit((wear ~= false and "Load " or "Preview ") .. entry.name, log)
+		local worn
 		if wear ~= false then
-			if WorldState.avatarPutOn(look) then
+			worn = WorldState.avatarPutOn(look, false, rig)
+			if not active() then
+				if A.savedRequest == request then A.savedRequest = nil end
+				return
+			end
+			if worn then
 				WorldState.avatarStatus("Wearing " .. entry.name .. ".")
 			else
 				WorldState.avatarStatus("Saved. It will be applied when you spawn.")
 			end
 		else
 			WorldState.avatarStatus("Previewing " .. entry.name .. ". Double-click it to wear it.")
+		end
+		A.savedRequest = nil
+		if wear ~= false then
+			WorldState.avatarRecord()
+			local char = LocalPlayer.Character
+			if not worn and char and not A.applied[char] then
+				task.spawn(function()
+					local deadline = clock() + 8
+					while not A.closed and LocalPlayer.Character == char and char.Parent
+						and A.wornLook == look and A.wornRig == rig and not A.savedRequest and clock() < deadline do
+						if char:FindFirstChildOfClass("Humanoid") and char:FindFirstChild("Head")
+							and (char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso")) then
+							if A.applied[char] then return end
+							if WorldState.avatarWear(char, look) then return end
+						end
+						task.wait(0.25)
+					end
+				end)
+			end
 		end
 		WorldState.avatarView()
 		WorldState.avatarExplorer()
@@ -31635,7 +31722,8 @@ function WorldState.savedRender()
 		r.name.Text = entry.name
 		local count = #(type(entry.desc.accessories) == "table" and entry.desc.accessories or {})
 		local items = count == 1 and "1 accessory" or (count .. " accessories")
-		r.sub.Text = "@" .. tostring(entry.user or "?") .. "  |  " .. items
+		local rig = entry.desc.rig
+		r.sub.Text = "@" .. tostring(entry.user or "?") .. ((rig == "R6" or rig == "R15") and ("  |  " .. rig) or "") .. "  |  " .. items
 		Theme.personPill(r, nil, false)
 		Theme.personState(r, picked, r.hover)
 		if not picked then
@@ -32820,6 +32908,7 @@ do
 	createButton(p, "Save Avatar", Theme.Elem, function() WorldState.savedMenu() end)
 	table.insert(p.keys, "AvatarWorn")
 	table.insert(p.keys, "AvatarSaved")
+	table.insert(p.keys, "AvatarViewRig")
 	register(function()
 		WorldState.avatarRecallWorn()
 		WorldState.savedRecall()
@@ -34921,6 +35010,12 @@ do
 			if Theme.skipProfileKey(k, type(profile.game) == "table" and profile.game.gameId ~= nil) then
 			elseif compatible(k, v) then pending[k] = v else table.insert(skipped, tostring(k)) end
 		end
+		if pending.AvatarViewRig ~= nil then
+			pending.AvatarViewRig = WorldState.avatarValidRig(pending.AvatarViewRig, Defaults.AvatarViewRig)
+		elseif pending.AvatarWorn ~= nil then
+			-- Legacy profiles saved the outfit but omitted its rig.
+			pending.AvatarViewRig = Defaults.AvatarViewRig
+		end
 		if pending.A3DSelectAt == nil and pending.A3DAimPoint ~= nil and (tonumber(profile.version) or 0) < 6 then
 			pending.A3DSelectAt = Defaults.A3DSelectAt
 		end
@@ -34942,6 +35037,8 @@ do
 		Flick3DState.cancelGunPick()
 		releaseTarget3D(); H2D.clearAll(); Flick3DState.resetTrigger(); KeyHeld = false
 		local count = 0; for k, v in pairs(pending) do Config[k] = v; count += 1 end
+		if pending.AvatarWorn ~= nil then WorldState.avatarRecallWorn(true) end
+		if pending.AvatarViewRig ~= nil then task.defer(WorldState.avatarView) end
 		Theme.syncAimPoint()
 		Theme.keyClash()
 		if Config.A3DMaster then
