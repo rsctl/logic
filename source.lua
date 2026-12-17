@@ -23844,9 +23844,17 @@ function WorldState.avatarRemember(look, desc)
 	A.descOf[look] = desc
 end
 
-function WorldState.avatarPutOn(look)
+function WorldState.avatarPutOn(look, fromServer)
 	local A = WorldState.avatar
-	A.wornRig = Config.AvatarViewRig
+	if fromServer then
+		-- Server Players wears the outfit on the live rig. The Avatar tab's
+		-- preview choice must not force classic scales on an R15 character.
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		A.wornRig = hum and hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
+	else
+		A.wornRig = Config.AvatarViewRig
+	end
 	WorldState.avatarRemember(look, WorldState.avatarDescFor(look))
 	local ok = WorldState.avatarWear(LocalPlayer.Character, look)
 	A.wornLook = look
@@ -23883,6 +23891,7 @@ function WorldState.avatarRigToggle()
 		WorldState.avatarStatus("Current avatar uses the " .. want .. " shape.")
 		return
 	end
+	A.serverPreview = nil
 	Config.AvatarViewRig = Config.AvatarViewRig == "R15" and "R6" or "R15"
 	WorldState.avatarView()
 end
@@ -24117,7 +24126,7 @@ function WorldState.avatarRewear()
 	WorldState.avatarExplorer()
 end
 
-function WorldState.avatarCopy(wear)
+function WorldState.avatarCopy(wear, fromServer)
 	local name = tostring(Config.AvatarUsername or ""):match("^%s*(.-)%s*$")
 	if name == "" then
 		WorldState.avatarStatus("Type a username first.")
@@ -24128,7 +24137,7 @@ function WorldState.avatarCopy(wear)
 	if wear ~= false and current and tostring(current):lower() == name:lower() then
 		local log = {}
 		WorldState.avatarSet(log, A, "worn", true)
-		if WorldState.avatarPutOn(A.look) then
+		if WorldState.avatarPutOn(A.look, fromServer) then
 			WorldState.avatarStatus("Wearing " .. A.look.Name .. "'s avatar.")
 		else
 			WorldState.avatarStatus("Saved. It will be applied when you spawn.")
@@ -24158,8 +24167,9 @@ function WorldState.avatarCopy(wear)
 		A.selected = nil
 		A.open[look] = true
 		WorldState.avatarCommit((wear ~= false and "Load " or "Preview ") .. name, log)
+		A.serverPreview = fromServer and wear == false and look or nil
 		if wear ~= false then
-			if WorldState.avatarPutOn(look) then
+			if WorldState.avatarPutOn(look, fromServer) then
 				WorldState.avatarStatus("Wearing " .. name .. "'s avatar.")
 			else
 				WorldState.avatarStatus("Saved. It will be applied when you spawn.")
@@ -24700,7 +24710,7 @@ function WorldState.avatarLoadShown()
 	end
 	local log = {}
 	WorldState.avatarSet(log, A, "worn", true)
-	local ok = WorldState.avatarPutOn(A.look)
+	local ok = WorldState.avatarPutOn(A.look, A.serverPreview == A.look)
 	WorldState.avatarCommit("Wear " .. A.look.Name, log)
 	A.viewTab = "current"
 	WorldState.avatarTabPaint()
@@ -28004,6 +28014,7 @@ do
 		for _, view in pairs(UI.views) do
 			if view.area == "list" and view.row.Parent then row = view.row break end
 		end
+		sig = sig .. "|" .. tostring(drop.AbsoluteSize.X) .. "x" .. tostring(drop.AbsoluteSize.Y)
 		if UI.lastDrop == drop and UI.dropSig == sig and Alias.dropParent == drop.Parent then return end
 		if UI.lastDrop and UI.lastDrop.Parent and drop:IsDescendantOf(UI.lastDrop) then return end
 		local copy = UI.capture(drop)
@@ -28038,7 +28049,7 @@ do
 		local container = base.Parent
 		local layout = container:FindFirstChildWhichIsA("UIListLayout")
 		local h = base.Size.Y.Offset
-		local step = Alias.dropItemH or (h > 0 and h or 48)
+		local step = Alias.dropItemH or (h > 0 and h or 56)
 		if layout and layout.Padding then step = step + layout.Padding.Offset end
 		local first, start, added = base.LayoutOrder, base.Position, 0
 		for _, existing in pairs(have) do
@@ -28067,6 +28078,15 @@ do
 						glyph.AnchorPoint, glyph.Size, glyph.ZIndex = d.AnchorPoint, d.Size, d.ZIndex
 						glyph.LayoutOrder, glyph.TextColor3 = d.LayoutOrder, d.ImageColor3
 						d:Destroy()
+					end
+				end
+				if spec[1] == "person-plus" then
+					for _, glyph in ipairs(row:GetDescendants()) do
+						if glyph:IsA("TextLabel") and glyph.Text == "person-plus" then
+							glyph.TextTransparency = 1
+							Alias.friendOutline(glyph, UDim2.new(0.5, -12, 0.5, -12), glyph.ZIndex)
+							break
+						end
 					end
 				end
 				row.Parent = container
@@ -28176,12 +28196,37 @@ do
 			UI.menuHint = true
 			Theme.notify("Fake Players", "Open your own leaderboard menu once to use its layout.")
 		end
-		pcall(Alias.fakeDropCopy, fake, anchor)
+		local ok, err = pcall(Alias.fakeDropCopy, fake, anchor)
+		if not ok then UI.problem(err) end
+	end
+
+	-- The leaderboard uses a round profile symbol, unlike the blocky
+	-- person-plus glyph in the generic icon font.
+	function Alias.friendOutline(row, at, z)
+		z = z or 403
+		local icon = Instance.new("Frame")
+		icon.Name, icon.Size, icon.Position = "FriendIcon", UDim2.fromOffset(24, 24), at
+		icon.BackgroundTransparency, icon.ZIndex, icon.Parent = 1, z, row
+		local function shape(x, y, w, h, outline)
+			local node = Instance.new("Frame")
+			node.Position, node.Size = UDim2.fromOffset(x, y), UDim2.fromOffset(w, h)
+			node.BackgroundColor3, node.BorderSizePixel = Color3.new(1, 1, 1), 0
+			node.BackgroundTransparency, node.ZIndex, node.Parent = outline and 1 or 0, z + 1, icon
+			Instance.new("UICorner", node).CornerRadius = UDim.new(0.5, 0)
+			if outline then
+				local stroke = Instance.new("UIStroke")
+				stroke.Thickness, stroke.Color, stroke.Parent = 1.5, node.BackgroundColor3, node
+			end
+		end
+		shape(5, 3, 8, 8, true)
+		shape(2, 12, 14, 9, true)
+		shape(16, 8, 8, 2)
+		shape(19, 5, 2, 8)
 	end
 
 	function Alias.fakeDropCopy(fake, anchor)
 		Alias.fakeDropClose(true)
-		local width, headH, itemH = 300, 76, 48
+		local width, headH, itemH = 300, 64, 56
 		local items = {
 			{ fake.friend and "person-clock" or "person-plus", fake.friend and "Cancel friend request" or "Friend request", function() Alias.fakeFriend(fake) end },
 			{ "magnifying-glass-plus", "Examine Avatar", function() Alias.fakeProfile(fake) end },
@@ -28205,13 +28250,13 @@ do
 		box.AutoButtonColor = false
 		box.Selectable = false
 		box.Size = UDim2.fromOffset(width, headH + itemH * #items)
-		box.BackgroundColor3 = Color3.fromRGB(57, 59, 61)
-		box.BackgroundTransparency = 0.08
+		box.BackgroundColor3 = Color3.fromRGB(18, 18, 21)
+		box.BackgroundTransparency = 0.28
 		box.BorderSizePixel = 0
 		box.ZIndex = 401
 		box.ClipsDescendants = true
 		box.Parent = clip
-		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
+		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 4)
 		local origin = Screen.AbsolutePosition
 		local view = Screen.AbsoluteSize
 		local x, y
@@ -28228,29 +28273,43 @@ do
 		clip.Position = UDim2.fromOffset(x, y)
 		clip.Size = box.Size
 		box.Position = UDim2.new(1, 0, 0, 0)
-		local medium, bold = Alias.fakeFont(Enum.FontWeight.Medium), Alias.fakeFont(Enum.FontWeight.Bold)
+		local regular, bold = Alias.fakeFont(Enum.FontWeight.Regular), Alias.fakeFont(Enum.FontWeight.Bold)
+		local header = Instance.new("Frame")
+		header.Name = "PlayerHeader"
+		header.BackgroundColor3 = Color3.fromRGB(35, 37, 39)
+		header.BackgroundTransparency = 0.08
+		header.BorderSizePixel = 0
+		header.Size = UDim2.new(1, 0, 0, headH)
+		header.ClipsDescendants = true
+		header.ZIndex = 402
+		header.Parent = box
 		local thumb = Instance.new("ImageLabel")
-		thumb.Position = UDim2.fromOffset(8, 6)
-		thumb.Size = UDim2.fromOffset(64, 64)
-		thumb.BackgroundColor3 = Color3.fromRGB(80, 82, 86)
+		thumb.Name = "Avatar"
+		thumb.Size = UDim2.fromOffset(96, 96)
+		thumb.BackgroundTransparency = 1
 		thumb.BorderSizePixel = 0
 		thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150"
-		thumb.ZIndex = 402
-		thumb.Parent = box
-		Instance.new("UICorner", thumb).CornerRadius = UDim.new(0, 6)
-		for i, spec in ipairs({ { Alias.fakeShown(fake), bold, 20, Color3.new(1, 1, 1), 18 }, { "@" .. fake.name, medium, 16, Color3.fromRGB(190, 190, 190), 42 } }) do
+		thumb.ZIndex = 403
+		thumb.Parent = header
+		local fade = Instance.new("UIGradient")
+		fade.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.24, 0),
+			NumberSequenceKeypoint.new(0.82, 0), NumberSequenceKeypoint.new(1, 1),
+		})
+		fade.Parent = thumb
+		for i, spec in ipairs({ { Alias.fakeShown(fake), bold, 18, Color3.new(1, 1, 1), 12 }, { "@" .. fake.name, regular, 16, Color3.fromRGB(189, 190, 193), 34 } }) do
 			local label = Instance.new("TextLabel")
 			label.BackgroundTransparency = 1
-			label.Position = UDim2.fromOffset(84, spec[5])
-			label.Size = UDim2.new(1, -92, 0, 20)
+			label.Position = UDim2.fromOffset(106, spec[5])
+			label.Size = UDim2.new(1, -116, 0, 20)
 			label.TextXAlignment = Enum.TextXAlignment.Left
 			label.TextTruncate = Enum.TextTruncate.AtEnd
 			label.TextColor3 = spec[4]
 			label.TextSize = spec[3]
 			if spec[2] then label.FontFace = spec[2] else label.Font = i == 1 and Enum.Font.GothamBold or Enum.Font.Gotham end
 			label.Text = spec[1]
-			label.ZIndex = 402
-			label.Parent = box
+			label.ZIndex = 403
+			label.Parent = header
 		end
 		for i, spec in ipairs(items) do
 			local top = headH + itemH * (i - 1)
@@ -28258,7 +28317,7 @@ do
 			line.Position = UDim2.fromOffset(0, top)
 			line.Size = UDim2.new(1, 0, 0, 1)
 			line.BackgroundColor3 = Color3.new(1, 1, 1)
-			line.BackgroundTransparency = 0.85
+			line.BackgroundTransparency = 0.86
 			line.BorderSizePixel = 0
 			line.ZIndex = 402
 			line.Parent = box
@@ -28274,20 +28333,25 @@ do
 			row.Parent = box
 			row.MouseEnter:Connect(function() row.BackgroundTransparency = 0.92 end)
 			row.MouseLeave:Connect(function() row.BackgroundTransparency = 1 end)
-			local icon = Alias.fakeGlyph(row, spec[1], 24, UDim2.fromOffset(14, (itemH - 25) / 2))
-			icon.ZIndex = 403
+			local at = UDim2.fromOffset(16, (itemH - 26) / 2)
+			if spec[1] == "person-plus" then
+				Alias.friendOutline(row, at)
+			else
+				local icon = Alias.fakeGlyph(row, spec[1], 24, at)
+				icon.ZIndex = 403
+			end
 			local label = Instance.new("TextLabel")
 			label.BackgroundTransparency = 1
-			label.Position = UDim2.fromOffset(52, 0)
-			label.Size = UDim2.new(1, -60, 1, 0)
+			label.Position = UDim2.fromOffset(56, 0)
+			label.Size = UDim2.new(1, -68, 1, 0)
 			label.TextXAlignment = Enum.TextXAlignment.Left
 			label.TextColor3 = Color3.new(1, 1, 1)
 			label.TextSize = 18
-			if medium then label.FontFace = medium else label.Font = Enum.Font.GothamMedium end
+			if bold then label.FontFace = bold else label.Font = Enum.Font.GothamBold end
 			label.Text = spec[2]
 			label.ZIndex = 403
 			label.Parent = row
-			row.MouseButton1Click:Connect(function()
+			row.Activated:Connect(function()
 				Alias.fakeDropClose()
 				pcall(spec[3])
 			end)
@@ -28484,8 +28548,27 @@ do
 		view.field, view.written = field, nextSize
 	end
 
+	function UI.scrollHost(parent)
+		while parent and parent ~= Gui do
+			if parent:IsA("ScrollingFrame") then return parent end
+			parent = parent.Parent
+		end
+	end
+
+	function UI.keepRoster(parent, view)
+		if not view.scroll or not GuiService.MenuIsOpen or not Alias.onScreen(view.scroll) then return false end
+		local node = parent
+		while node and node ~= view.scroll do
+			if node:IsA("GuiObject") and not node.Visible then return false end
+			node = node.Parent
+		end
+		if not node or UI.scrollHost(parent) ~= view.scroll then return false end
+		local layout = parent:FindFirstChildWhichIsA("UIGridLayout") or parent:FindFirstChildWhichIsA("UIListLayout")
+		return view.layout == layout
+	end
+
 	function UI.place(view, parent)
-		local row, layout = view.row, view.layout
+		local row, layout = view.row or view.template, view.layout
 		local order, bottom, positions = row.LayoutOrder, row.Position.Y.Offset, {}
 		local columns = {}
 		for _, other in ipairs(parent:GetChildren()) do
@@ -28500,7 +28583,12 @@ do
 				end
 			end
 		end
-		local step = row.Size.Y.Offset > 0 and row.Size.Y.Offset or row.AbsoluteSize.Y
+		if view.scroll then
+			-- Recycling the first visible row must not change the last slot.
+			order = math.max(order, view.lastOrder or order)
+			view.lastOrder = order
+		end
+		local step = row.Size.Y.Offset > 0 and row.Size.Y.Offset or (view.rowHeight or row.AbsoluteSize.Y)
 		if not layout then
 			table.sort(positions)
 			local gap = positions[#positions] and positions[#positions-1] and bottom - positions[#positions-1]
@@ -28525,6 +28613,12 @@ do
 						local slot = lastCol + count - 1
 						target = UDim2.fromOffset(xs[(slot % #xs) + 1], bottom + math.floor(slot / #xs) * step)
 					end
+					if view.scroll then
+						view.slots = view.slots or {}
+						local saved = view.slots[count]
+						if view.detached and saved then target = saved end
+						view.slots[count] = target
+					end
 					if clone.Position ~= target then clone.Position = target end
 				end
 			end
@@ -28538,6 +28632,10 @@ do
 		end
 		local rows = #xs > 1 and math.floor((lastCol + count - 1) / #xs) or count
 		local height = layout and layout.AbsoluteContentSize.Y or bottom + step * (rows + 1)
+		if view.scroll then
+			if view.detached and view.count == count then height = math.max(height, view.height or 0) end
+			view.height, view.count = height, count
+		end
 		if parent:IsA("ScrollingFrame") then
 			if parent.AutomaticCanvasSize == Enum.AutomaticSize.None or parent.AutomaticCanvasSize == Enum.AutomaticSize.X then
 				UI.reserve(view, parent, "CanvasSize", height)
@@ -28571,11 +28669,16 @@ do
 		UI.mounts[clone] = nil
 	end
 
-	function UI.release(parent, view)
-		UI.views[parent] = nil
+	function UI.unlinkRow(view)
 		if view.enter then view.enter:Disconnect() end
 		if view.leave then view.leave:Disconnect() end
-		Alias.rowRest[view.row] = nil
+		if view.row then Alias.rowRest[view.row] = nil end
+		view.row, view.enter, view.leave = nil, nil, nil
+	end
+
+	function UI.release(parent, view)
+		UI.views[parent] = nil
+		UI.unlinkRow(view)
 		for fake in pairs(view.copies) do UI.unmount(view, fake) end
 		if view.template then view.template:Destroy() end
 		if view.field and parent.Parent and parent[view.field] == view.written then parent[view.field] = view.original end
@@ -28585,9 +28688,9 @@ do
 	end
 
 	function UI.mount(view, fake, me)
-		local row, area = view.row, view.area
+		local parent, area = view.parent, view.area
 		local current = view.copies[fake]
-		if current and current.Parent == row.Parent then return end
+		if current and current.Parent == parent then return end
 		UI.unmount(view, fake)
 		local clone = view.template:Clone()
 		if not clone then return end
@@ -28596,7 +28699,7 @@ do
 			if not Alias.fakeTexts(clone, fake, area, me) then return false end
 			clone.Name = area == "list" and "LocalFakePlayer" or "LocalFakeLabel"
 			Alias.fakeClick(clone, fake, view)
-			clone.Parent = row.Parent
+			clone.Parent = parent
 			if area == "list" then task.spawn(pcall, Alias.fakeIcon, clone, fake) end
 			return true
 		end)
@@ -28622,13 +28725,15 @@ do
 			template.Archivable = true
 			view = pick
 			view.template, view.copies = template, {}
+			view.parent, view.rowHeight, view.identity = parent, pick.row.AbsoluteSize.Y, me
+			view.scroll = pick.area == "menu" and UI.scrollHost(parent) or nil
 			UI.views[parent] = view
 			Alias.learnRow(pick.row, view)
 			local grid = view.layout and view.layout:IsA("UIGridLayout")
 			UI.record(pick.area == "list" and "Tab" or (grid and "People (grid)" or "People (list)"), pick.row)
 		end
 		for _, fake in ipairs(Alias.fakes) do
-			local ok, err = pcall(UI.mount, view, fake, me)
+			local ok, err = pcall(UI.mount, view, fake, view.identity)
 			if not ok then UI.problem(err) end
 		end
 		UI.place(view, parent)
@@ -28761,9 +28866,32 @@ do
 				node = node.Parent
 			end
 		end
+		-- A grid/list switch may reuse the scroller but replace its content.
+		local activeHosts = {}
+		for parent, pick in pairs(found) do
+			local host = pick.area == "menu" and UI.scrollHost(parent)
+			if host then activeHosts[host] = parent end
+		end
 		for parent, view in pairs(UI.views) do
 			local pick = found[parent]
-			if not pick or pick.row ~= view.row or pick.sig ~= view.sig or pick.layout ~= view.layout then
+			local replaced = not pick and view.scroll and activeHosts[view.scroll]
+			if not replaced and UI.keepRoster(parent, view) and (not pick or (pick.area == "menu" and pick.layout == view.layout)) then
+				-- Roblox can hide, recycle or destroy the local card while
+				-- scrolling. Keep its independent copies in the same container.
+				if not pick then
+					if view.row then UI.unlinkRow(view) end
+					view.detached = true
+					found[parent] = view
+				else
+					if view.row ~= pick.row then
+						UI.unlinkRow(view)
+						view.row = pick.row
+						Alias.learnRow(view.row, view)
+					end
+					view.detached, view.sig = false, pick.sig
+					view.rowHeight = pick.row.AbsoluteSize.Y
+				end
+			elseif not pick or pick.row ~= view.row or pick.sig ~= view.sig or pick.layout ~= view.layout then
 				UI.release(parent, view)
 			end
 		end
@@ -29120,7 +29248,7 @@ do
 			WorldState.avatar.peekOpen = true
 			WorldState.avatarLoadingNote(shown)
 		end
-		WorldState.avatarCopy(wear)
+		WorldState.avatarCopy(wear, true)
 		refreshAll()
 	end
 
@@ -33904,7 +34032,7 @@ do
 	local alias = WorldState.playerAlias
 	local p = newPage(WORLD, "Players General")
 	createSection(p, "Server Players")
-	Theme.explain(p, "Everyone in this server. Click a player for options. Avatar: Preview Avatar shows it in the Avatar View beside the menu (close it with the × in its corner), Load Avatar puts it on you. Larp Tool: change how they appear to you (name, username, character, badges). Copy: their username or user ID.")
+	Theme.explain(p, "Click a player to preview their avatar or wear it using Avatar > Keep My Proportions. You can also copy their username or user ID, or use Larp Tool to change their appearance locally.")
 	alias.buildList(p)
 	WorldState.avatar.peekFrame = p.frame
 
