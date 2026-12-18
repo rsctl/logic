@@ -28091,6 +28091,30 @@ do
 		end
 	end
 
+	-- The decoration is a separate, full-width image behind the portrait.
+	-- Leave native geometry intact if the template has a populated layer.
+	function UI.headerArt(header, zIndex)
+		local bg = header:FindFirstChild("Background")
+		if bg and bg:IsA("Frame") then
+			header = bg
+			bg = header:FindFirstChild("Background")
+		end
+		if bg and not (bg:IsA("ImageLabel") or bg:IsA("ImageButton")) then return end
+		if not bg then
+			if header:FindFirstChildWhichIsA("UIGridStyleLayout") then return end
+			bg = Instance.new("ImageLabel")
+			bg.Name, bg.BorderSizePixel, bg.BackgroundTransparency = "Background", 0, 1
+			bg.AnchorPoint, bg.Position = Vector2.new(0, 1), UDim2.fromScale(0, 1)
+			bg.Size = UDim2.fromScale(1, 1)
+			bg.ZIndex = zIndex or math.max(0, header.ZIndex - 1)
+			bg.Parent = header
+		end
+		if bg.Image == "" then bg.Image = "rbxasset://textures/ui/PlayerList/NewAvatarBackground.png" end
+		bg.Visible, bg.ImageTransparency = true, 0
+		header.BackgroundTransparency = 1
+		return bg
+	end
+
 	function Alias.dropFill(copy, fake)
 		local order = { "friend", "examine", "block", "report" }
 		local specs = {
@@ -28184,7 +28208,10 @@ do
 		end
 		corners(copy:FindFirstChild("InnerFrame", true) or copy)
 		corners(header)
-		if header and header:IsA("GuiObject") then header.ClipsDescendants = true end
+		if header and header:IsA("GuiObject") then
+			header.ClipsDescendants = true
+			UI.headerArt(header)
+		end
 		local last = UI.actions(copy).report
 		if last then corners(last.row) end
 		if header then
@@ -28461,41 +28488,25 @@ do
 		local regular, bold = Alias.fakeFont(Enum.FontWeight.Regular), Alias.fakeFont(Enum.FontWeight.Bold)
 		local header = Instance.new("Frame")
 		header.Name = "PlayerHeader"
-		header.BackgroundColor3 = Color3.fromRGB(35, 37, 39)
-		header.BackgroundTransparency = 0.08
+		header.BackgroundTransparency = 1
 		header.BorderSizePixel = 0
 		header.Size = UDim2.new(1, 0, 0, headH)
 		header.ClipsDescendants = true
 		header.ZIndex = 402
 		header.Parent = box
 		Instance.new("UICorner", header).CornerRadius = UDim.new(0, 5)
-		-- Keep the lower edge flush with the action separator.
-		local edge = Instance.new("Frame")
-		edge.Name, edge.BorderSizePixel = "HeaderEdge", 0
-		edge.BackgroundColor3, edge.BackgroundTransparency = header.BackgroundColor3, header.BackgroundTransparency
-		edge.Position, edge.Size = UDim2.new(0, 0, 1, -5), UDim2.new(1, 0, 0, 5)
-		edge.ZIndex, edge.Parent = header.ZIndex, header
+		UI.headerArt(header, header.ZIndex)
 		local thumb = Instance.new("ImageLabel")
-		thumb.Name = "Avatar"
-		thumb.Size = UDim2.fromOffset(96, headH)
-		thumb.ScaleType = Enum.ScaleType.Crop
-		Instance.new("UICorner", thumb).CornerRadius = UDim.new(0, 5)
-		thumb.BackgroundTransparency = 1
-		thumb.BorderSizePixel = 0
-		thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=420&h=420"
-		thumb.ZIndex = 403
-		thumb.Parent = header
-		local fade = Instance.new("UIGradient")
-		fade.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.24, 0),
-			NumberSequenceKeypoint.new(0.82, 0), NumberSequenceKeypoint.new(1, 1),
-		})
-		fade.Parent = thumb
+		thumb.Name, thumb.BackgroundTransparency, thumb.BorderSizePixel = "Avatar", 1, 0
+		thumb.Size = UDim2.fromOffset(headH, headH)
+		thumb.Position, thumb.AnchorPoint = UDim2.fromOffset(56, 0), Vector2.new(0.5, 0)
+		thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150"
+		thumb.ZIndex, thumb.Parent = 403, header
 		for i, spec in ipairs({ { Alias.fakeShown(fake), bold, 18, Color3.new(1, 1, 1), 12 }, { "@" .. fake.name, regular, 16, Color3.fromRGB(189, 190, 193), 34 } }) do
 			local label = Instance.new("TextLabel")
 			label.BackgroundTransparency = 1
-			label.Position = UDim2.fromOffset(106, spec[5])
-			label.Size = UDim2.new(1, -116, 0, 20)
+			label.Position = UDim2.fromOffset(107, spec[5])
+			label.Size = UDim2.new(1, -124, 0, 20)
 			label.TextXAlignment = Enum.TextXAlignment.Left
 			label.TextTruncate = Enum.TextTruncate.AtEnd
 			label.TextColor3 = spec[4]
@@ -29053,7 +29064,16 @@ do
 		if not intent or UI.navigation ~= intent or GuiService.MenuIsOpen then return end
 		UI.navigation = nil
 		if not UI.active or not Config.PlayerAliasEnabled or not table.find(Alias.fakes, intent.fake) then return end
-		if intent.zone == "name" then UI.openProfile(intent) else Alias.fakeProfile(intent.fake) end
+		if intent.zone == "name" then
+			UI.openProfile(intent)
+		elseif intent.zone == "avatar" then
+			Alias.fakeProfile(intent.fake)
+		elseif intent.zone == "friend" then
+			Alias.fakeFriend(intent.fake)
+		elseif intent.zone == "more" then
+			-- The People card no longer exists. Position the actions independently.
+			Alias.fakeDrop(intent.fake)
+		end
 	end
 
 	function UI.navigate(fake, zone)
@@ -29078,21 +29098,40 @@ do
 				task.delay(0.04, function() pcall(release, 0x1B) end)
 			end
 		end
-		task.defer(function()
-			if not pending() then return end
-			local ok, resumed = pcall(function()
-				local shell = Gui:FindFirstChild("RobloxGui")
-				local modules = shell and shell:FindFirstChild("Modules")
-				local settings = modules and modules:FindFirstChild("Settings")
-				local hub = settings and settings:FindFirstChild("SettingsHub")
-				if not hub or not hub:IsA("ModuleScript") then return false end
-				local controller = require(hub)
+		-- Use the controller bound to the active People page. On some clients
+		-- requiring SettingsHub alone returns an inactive instance.
+		local function closeThrough(module)
+			if not module or not module:IsA("ModuleScript") or not pending() then return false end
+			local ok, requested = pcall(function()
+				local api = require(module)
 				if not pending() or intent.sent then return false end
-				if not controller.SetVisibility and controller.HubRef then controller = controller.HubRef end
-				controller:SetVisibility(false)
+				local hub = api.HubRef or api
+				if not hub.SetVisibility or (hub.GetVisibility and not hub:GetVisibility()) then return false end
+				hub:SetVisibility(false, true)
 				return true
 			end)
-			if not ok or not resumed then resume() else pending() end
+			return ok and requested
+		end
+		task.defer(function()
+			if not pending() then return end
+			local shell = Gui:FindFirstChild("RobloxGui")
+			local modules = shell and shell:FindFirstChild("Modules")
+			local settings = modules and modules:FindFirstChild("Settings")
+			local pages = settings and settings:FindFirstChild("Pages")
+			local people = pages and (pages:FindFirstChild("PeopleWrapper") or pages:FindFirstChild("Players"))
+			local hub = settings and settings:FindFirstChild("SettingsHub")
+			local attempted = false
+			local function fallback()
+				if attempted or intent.sent or not pending() then return end
+				attempted = true
+				if not closeThrough(hub) then resume() end
+				pending()
+			end
+			-- Arm this before loading the page. A controller that is still
+			-- mounting must not hold the entire transition open.
+			if people then task.delay(0.15, fallback) end
+			if not closeThrough(people) then fallback() end
+			pending()
 		end)
 		task.delay(0.4, resume)
 		task.delay(0.7, pending)
@@ -29287,11 +29326,7 @@ do
 	function UI.openCard(card, zone)
 		if UI.cards[card.root] ~= card or not GuiService.MenuIsOpen or UI.profile or UI.navigation then return end
 		UI.cardHover(nil)
-		if zone == "friend" then
-			Alias.fakeFriend(card.fake)
-		else
-			UI.navigate(card.fake, zone)
-		end
+		UI.navigate(card.fake, zone)
 	end
 
 	function UI.pointerBegan(input)
@@ -29299,6 +29334,7 @@ do
 		local touch = kind == Enum.UserInputType.Touch
 		if not touch and kind ~= Enum.UserInputType.MouseButton1 then return end
 		if not touch then UI.mouse = input.Position end
+		UI.lastRelease = nil
 		if UI.press or UI.profile or not next(UI.cards) then return end
 		local p = input.Position
 		local card, zone = UI.cardAt(p)
@@ -29332,10 +29368,24 @@ do
 		if not press or (press.touch and input ~= press.input)
 			or (not press.touch and input.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
 		UI.press = nil
+		UI.lastRelease = input
 		if press.touch then UI.cardHover(nil) else UI.mouse = input.Position; UI.refreshHover() end
 		if press.cancelled or UI.moved(press, input.Position) then return end
 		local card, zone = UI.cardAt(input.Position)
 		if card == press.card and zone == press.zone then UI.openCard(card, zone) end
+	end
+
+	-- CoreGui can deliver Activated without the global InputEnded callback.
+	-- Use the same release rules and never reinterpret a cancelled drag.
+	function UI.cardActivated(card, zone, input)
+		if not input or (input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseButton1) then
+			UI.openCard(card, zone)
+		elseif UI.press then
+			if UI.press.card == card then UI.pointerEnded(input) end
+		elseif input ~= UI.lastRelease then
+			local hit, target = UI.cardAt(input.Position)
+			if hit == card then UI.openCard(card, target) end
+		end
 	end
 
 	-- Self cards typically have no friend action. Reuse an existing button
@@ -29377,8 +29427,7 @@ do
 		card.fake.friendButtons = card.fake.friendButtons or {}
 		table.insert(card.fake.friendButtons, button)
 		button.Activated:Connect(function(input)
-			if input and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1) then return end
-			UI.openCard(card, "friend")
+			UI.cardActivated(card, "friend", input)
 		end)
 	end
 
@@ -29459,8 +29508,7 @@ do
 				end
 				-- Mouse and touch use one shared release, even for nested buttons.
 				node.Activated:Connect(function(input)
-					if input and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1) then return end
-					UI.openCard(card, zone or "avatar")
+					UI.cardActivated(card, zone or "avatar", input)
 				end)
 			end
 		end
@@ -30048,7 +30096,7 @@ do
 		end
 		if GuiService.MenuClosed then
 			UI.signals[4] = GuiService.MenuClosed:Connect(function()
-				UI.press, UI.touching, UI.mouse = nil, nil, nil
+				UI.press, UI.touching, UI.mouse, UI.lastRelease = nil, nil, nil, nil
 				UI.cardHover(nil)
 				if UI.cardLayer then UI.cardLayer.clip:Destroy(); UI.cardLayer = nil end
 				local intent = UI.navigation
@@ -30178,7 +30226,7 @@ do
 	function UI.stop()
 		UI.navigation = nil
 		UI.active, UI.pending, UI.indexing, UI.settling = false, nil, false, nil
-		UI.press, UI.touching, UI.mouse = nil, nil, nil
+		UI.press, UI.touching, UI.mouse, UI.lastRelease = nil, nil, nil, nil
 		UI.cardHover(nil)
 		if UI.cardLayer then UI.cardLayer.clip:Destroy(); UI.cardLayer = nil end
 		UI.closeProfile()
