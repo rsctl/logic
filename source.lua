@@ -383,6 +383,9 @@ local Config = {
 	A3DPredWindow = 0.20,
 	A3DPredShowArea = false,
 	A3DPredArm = false,
+	A3DWideLead = false,
+	A3DWideLeadKey = Enum.KeyCode.Unknown,
+	A3DWideLeadPixels = 240,
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
 	A3DStartRadius = 100,
@@ -785,19 +788,44 @@ local Flick3DState = {
 
 Flick3DState.solara = { syntheticUntil = 0, warned = false, held = false,
 	frame = -1, identity = nil, nextClick = 0, lastClick = -math.huge, ray = RaycastParams.new() }
-function Flick3DState.solaraClick()
+function Flick3DState.solaraClick(shot)
 	local st = Flick3DState.solara
 	if Perf.uiBlock or UserInputService:GetFocusedTextBox() then return false end
 	if type(isrbxactive) == "function" then
 		local ok, active = pcall(isrbxactive)
 		if ok and not active then return false end
 	end
+	if st.pressing then return false end
+	-- Free-cursor games may sample the button once per frame. Split the
+	-- press and release when both operations are available.
+	if shot and not st.noSplit and Flick3DState.freeCursor() and type(mouse1press) == "function" and type(mouse1release) == "function" then
+		if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return false end
+		local release = mouse1release
+		st.syntheticUntil = clock() + 0.12
+		local ok, result = pcall(mouse1press)
+		if ok and result ~= false then
+			local function finishPress()
+				if st.pressing ~= finishPress then return end
+				st.pressing = nil
+				local released, result = pcall(release)
+				if not released or result == false then
+					st.noSplit = true
+					pcall(release)
+					warn("[Logic] Mouse release failed. Falling back to single clicks.")
+				end
+			end
+			st.pressing, st.lastClick = finishPress, clock()
+			task.delay(math.clamp((Flick3DState.frameDt or 1/60) * 1.5, 0.025, 0.06), finishPress)
+			return true
+		end
+	end
 	if type(mouse1click) ~= "function" then
 		if not st.warned then st.warned = true end
 		return false
 	end
 	st.syntheticUntil = clock() + 0.12
-	local ok, err = pcall(mouse1click)
+	local ok, result = pcall(mouse1click)
+	ok = ok and result ~= false
 	if ok then st.lastClick = clock() end
 	if not ok and not st.warned then st.warned = true end
 	return ok
@@ -10753,6 +10781,45 @@ function A3DGroup.leadArm(camera, part, base, lead)
 	return best
 end
 
+-- Only the final aim point moves. The normal predictor continues sampling
+-- so releasing the extra distance never resets its velocity or timing.
+function A3DGroup.wideStep(tracking)
+	local enabled = tracking and Config.A3DMaster and Config.A3DPredictionEnabled and Config.A3DPredictionPing
+		and Config.A3DWideLead and Config.A3DWideLeadKey ~= Enum.KeyCode.Unknown
+	if not enabled then A3DGroup.wideReleased, A3DGroup.wideSide, A3DGroup.wideReturn = nil, nil, nil end
+	local wide = enabled and not A3DGroup.wideReleased and not Flick3DState.flick3DPending
+	if wide ~= A3DGroup.wideActive then Flick3DState.lastAim = nil end
+	A3DGroup.wideActive = wide
+end
+
+function A3DGroup.wideOffset(camera, part, base, offset)
+	local aim = camera:WorldToViewportPoint(base + offset)
+	local size = camera.ViewportSize
+	if aim.Z <= 0 or aim.X < 4 or aim.X > size.X - 4 or size.Y < 8 then return offset end
+	local right = camera.CFrame.RightVector
+	local speed = part.AssemblyLinearVelocity:Dot(right)
+	local side = A3DGroup.wideSide or 1
+	if math.abs(speed) > 0.75 then side = speed < 0 and -1 or 1 end
+	if side ~= A3DGroup.wideSide then Flick3DState.lastAim = nil end
+	A3DGroup.wideSide = side
+	local px = math.min(Config.A3DWideLeadPixels, side > 0 and size.X - 4 - aim.X or aim.X - 4)
+	if Config.A3DOnlyInFOV and not Config.A3DGlobalMode and Config.A3DFOVOrigin ~= "ScreenCenter" then
+		-- Keep the original target inside the moving FOV, including non-circular shapes.
+		local origin = camera:WorldToViewportPoint(base)
+		local dx, dy = aim.X - origin.X + Config.A3DOffsetX, aim.Y - origin.Y + Config.A3DOffsetY
+		if not A3DGroup.inFOV(-dx - side * px, -dy) then
+			local lo, hi = 0, px
+			for _ = 1, 10 do
+				local mid = (lo + hi) * 0.5
+				if A3DGroup.inFOV(-dx - side * mid, -dy) then lo = mid else hi = mid end
+			end
+			px = math.max(0, lo - 8)
+		end
+	end
+	local units = 2 * aim.Z * math.tan(math.rad(camera.FieldOfView) * 0.5) / size.Y
+	return offset + right * (side * px * units)
+end
+
 function A3DGroup.leadFinal(camera, part, base, pred, rel)
 	local distance = (base - camera.CFrame.Position).Magnitude
 	local cap = math.clamp(distance * 0.3, 3, 14)
@@ -10771,6 +10838,7 @@ function A3DGroup.leadFinal(camera, part, base, pred, rel)
 		offset = offset.Unit * cap
 		A3DGroup.ppInfo.limited = true
 	end
+	if A3DGroup.wideActive then offset = A3DGroup.wideOffset(camera, part, base, offset) end
 	A3DGroup.leadShown = { model = part:FindFirstAncestorOfClass("Model"), offset = offset, at = clock(), weapon = st.weapon }
 	return base + offset
 end
@@ -12076,8 +12144,9 @@ function Flick3DState.unshift(camera, part, x, y)
 	x, y = x - (Config.A3DOffsetX or 0), y - (Config.A3DOffsetY or 0)
 	local shift = Flick3DState.predPart == part and Flick3DState.predShift
 	if shift and shift.Magnitude > 0.01 then
-		local a = camera:WorldToViewportPoint(part.Position)
-		local b = camera:WorldToViewportPoint(part.Position + shift)
+		local base = Flick3DState.predBase or part.Position
+		local a = camera:WorldToViewportPoint(base)
+		local b = camera:WorldToViewportPoint(base + shift)
 		if a.Z > 0 and b.Z > 0 then x, y = x - (b.X - a.X), y - (b.Y - a.Y) end
 	end
 	return x, y
@@ -12287,28 +12356,23 @@ function Flick3DState.cursorStale(camera)
 	return false
 end
 
-function Flick3DState.commitFlick3D(camera, part, anchorX, anchorY, finishReached)
-	if not Flick3DState.flick3DPending or Flick3DState.flick3DTarget ~= part
-		or not part or not part.Parent or camera ~= workspace.CurrentCamera
-		or not Flick3DState.shotAllowed()
-		or Perf.uiBlock or UserInputService:GetFocusedTextBox() then return false end
-	if Config.A3DRightClickStop and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
-		return false
+function Flick3DState.commitFlick3D(camera, target, part, aimX, aimY)
+	if not Flick3DState.flick3DPending or Flick3DState.flick3DTarget ~= target
+		or not target or not target.Parent or not part or not part.Parent or camera ~= workspace.CurrentCamera
+		or not Flick3DState.shotAllowed() or Perf.uiBlock or UserInputService:GetFocusedTextBox() then return false end
+	if Config.A3DRightClickStop and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return false end
+	-- Use one fresh viewport sample for both the finish radius and overlap.
+	local x, y = get3DViewportCursor()
+	if Config.A3DTrackingMethod == "Camera" and not Flick3DState.freeCursor() then
+		local vs = camera.ViewportSize
+		x, y = vs.X * 0.5, vs.Y * 0.5
 	end
-	if Flick3DState.cursorStale(camera) then return true end
-	if Config.A3DFlickAnyPart or Config.A3DShotConfirm then
-		if Config.A3DTrackingMethod == "Camera" and not Flick3DState.freeCursor() then
-			local vs = camera.ViewportSize
-			anchorX, anchorY = vs.X * 0.5, vs.Y * 0.5
-		else
-			local pos = UserInputService:GetMouseLocation()
-			anchorX, anchorY = pos.X, pos.Y
-		end
+	local radius = math.max(1, Config.A3DShotFinishRadius)
+	local inside = (aimX - x)^2 + (aimY - y)^2 <= radius * radius
+	if not Flick3DState.reached(camera, part, x, y, inside) then
+		return Flick3DState.cursorStale(camera)
 	end
-	if not Flick3DState.reached(camera, part, anchorX, anchorY, finishReached) then return false end
-	if Flick3DState.solaraClick() then
-		Flick3DState.finishFlick3D()
-	end
+	if Flick3DState.solaraClick(true) then Flick3DState.finishFlick3D() end
 	return true
 end
 function Flick3DState.heldTool()
@@ -12421,6 +12485,7 @@ local function aim3DStep(dt)
 	if not dt or dt > 0.05 then dt = 0.05 end
 	Flick3DState.frameDt = math.clamp(rawDt > 0 and rawDt or 1 / 60, 1 / 240, 1 / 20)
 	A3DGroup.memSync()
+	A3DGroup.wideStep(isA3DTrackingActive())
 
 	if not Config.A3DMaster then
 		setA3DMarker(false)
@@ -12582,7 +12647,7 @@ local function aim3DStep(dt)
 			bestFamily, currentFamily = A3DGroup.pickBest(cx, cy, now, currentValid and currentPart or nil, nil, nil, currentBody)
 		end
 
-		if bestFamily and currentFamily and Config.A3DSticky and trackingActive
+		if bestFamily and currentFamily and (Config.A3DSticky or A3DGroup.wideActive or (currentPart and A3DGroup.wideReturn == currentPart)) and trackingActive
 			and not A3DGroup.startStrict()
 			and bestFamily.part ~= currentPart
 			and not (currentFamily.world and not bestFamily.world) then
@@ -12664,6 +12729,7 @@ local function aim3DStep(dt)
 
 	local part = Target3D and Target3D.part
 	if not part or not part.Parent then
+		A3DGroup.wideStep(false)
 		if Dyn.root or Dyn.motion or Dyn.body then Dyn.clear() end
 		if A3DGroup.pp.root then A3DGroup.clearPrediction() end
 		setA3DMarker(false)
@@ -12804,6 +12870,7 @@ local function aim3DStep(dt)
 	end
 	local trackDX, trackDY = aimX - trackAnchorX, aimY - trackAnchorY
 	local trackDistance = sqrt(trackDX * trackDX + trackDY * trackDY)
+	if A3DGroup.wideReturn and (Target3D.part ~= A3DGroup.wideReturn or trackDistance <= 8 or now >= A3DGroup.wideUntil) then A3DGroup.wideReturn = nil end
 	local markerX, markerY = aimX, aimY
 	setA3DMarker(Config.A3DMarkers and Config.A3DShowMarker and trackingActive and not behindCamera, markerX, markerY)
 	A3DGroup.selMarker(camera, part, not trackingActive and not behindCamera, familyAimOffset)
@@ -12840,11 +12907,10 @@ local function aim3DStep(dt)
 		if limitMode == "pause" then return true end
 	end
 
-	local shotPending = Flick3DState.flick3DPending and Flick3DState.flick3DTarget == part
+	local shotPending = Flick3DState.flick3DPending and Flick3DState.flick3DTarget == Target3D.part
 	local flickProfile = shotPending and "A3DShot" or "A3DFlick"
 	if shotPending and not rmbHeld and (not Config.A3DLimitNoTrack or contact) then
-		if Flick3DState.commitFlick3D(camera, part, trackAnchorX, trackAnchorY,
-			trackDistance <= math.max(1, Config.A3DShotFinishRadius)) then
+		if Flick3DState.commitFlick3D(camera, Target3D.part, part, aimX, aimY) then
 			return true
 		end
 	end
@@ -12997,10 +13063,12 @@ local function aim3DStep(dt)
 			local appliedX, appliedY
 			sx, sy, appliedX, appliedY = Flick3DState.lockedCounts(camera, sx, sy, Config.A3DFreeDynamic)
 			if sx ~= 0 or sy ~= 0 then
+				if shotPending then Flick3DState.noteMove(camera, sx, sy) end
 				if moveCursor(sx, sy, flicking and "3D flick" or "3D tracking") then
 					Dyn.output(appliedX or stepX, appliedY or stepY)
+				elseif shotPending then
+					Flick3DState.moveFrame = nil
 				end
-				if shotPending then Flick3DState.noteMove(camera, sx, sy) end
 			end
 		end
 	end
@@ -17031,10 +17099,16 @@ local MouseBindNames = {
 	[Enum.UserInputType.MouseButton3] = "Middle Click",
 }
 
-Theme.keySide = { ToggleKey = "2D", HitboxKey = "2D", A3DTrackKey = "3D", A3DKey = "3D", A3DShotKey = "3D", A3DSpinKey = "3D" }
-Theme.keyNames = { ToggleKey = "2D Aim Assist", HitboxKey = "2D Select Key", A3DTrackKey = "3D Aim Assist", A3DKey = "3D Select Key", A3DShotKey = "3D Flick Shot", A3DSpinKey = "3D 360 Spin" }
+Theme.keySide = { ToggleKey = "2D", HitboxKey = "2D", A3DTrackKey = "3D", A3DKey = "3D", A3DShotKey = "3D", A3DSpinKey = "3D", A3DWideLeadKey = "3D" }
+Theme.keyNames = { ToggleKey = "2D Aim Assist", HitboxKey = "2D Select Key", A3DTrackKey = "3D Aim Assist", A3DKey = "3D Select Key", A3DShotKey = "3D Flick Shot", A3DSpinKey = "3D 360 Spin", A3DWideLeadKey = "3D Wide Lead X" }
 function Theme.keyConflict(key, value)
 	if not Theme.keySide[key] or value == nil or value == Enum.KeyCode.Unknown then return nil end
+	if Theme.keySide[key] == "3D" then
+		for other, side in pairs(Theme.keySide) do
+			if side == "3D" and other ~= key and (key == "A3DWideLeadKey" or other == "A3DWideLeadKey")
+				and Config[other] == value then return Theme.keyNames[other] end
+		end
+	end
 	if Config.A3DTargetSource ~= "Memory" then
 		if key == "A3DTrackKey" and value == Config.A3DKey then return Theme.keyNames.A3DKey end
 		if key == "A3DKey" and value == Config.A3DTrackKey then return Theme.keyNames.A3DTrackKey end
@@ -34020,6 +34094,15 @@ do
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
 			createToggle(p, "Show Hit Area", "A3DPredShowArea")
 			createToggle(p, "Lead Arm", "A3DPredArm")
+			Theme.keyToggle(p, "Wide Lead X", "A3DWideLead", "A3DWideLeadKey", nil, nil, {
+				mouse = true,
+				desc = "Start tracking farther ahead horizontally. Press the assigned key to return to normal Adaptive Lead until tracking stops. Set a key to activate it.",
+			})
+			Theme.conditional(p, function() return Config.A3DWideLead end, function()
+				createSlider(p, "Extra X (px)", "A3DWideLeadPixels", 20, 600, 5, {
+					desc = "Extra horizontal distance in the direction of motion. Screen edges and your active FOV limit the shift.",
+				})
+			end)
 		end)
 		do
 			local info = Instance.new("TextLabel")
@@ -34063,6 +34146,11 @@ do
 					if d.reachable == false then text = text .. "  |  Travel unavailable" end
 					if W.kind == "Projectile" and W.speed > 0 then text = text .. string.format("  |  Bullet %.0f st/s", W.speed) end
 					if W.learned and W.weight > 0 then text = text .. string.format("  |  Timing vs RTT %+.0f ms (%.0f%% weight)", W.learned * 1000, W.weight * 100) end
+				end
+				if Config.A3DWideLead then
+					local state = Config.A3DWideLeadKey == Enum.KeyCode.Unknown and "bind a key"
+						or A3DGroup.wideReleased and "normal" or A3DGroup.wideActive and "wide" or "ready"
+					text = text .. "  |  Lead X " .. state
 				end
 				-- Break between metrics instead of separating numbers from units.
 				local width = info.AbsoluteSize.X / math.max(WindowScale.Scale, 0.01) - 8
@@ -34283,6 +34371,7 @@ Categories[MOVE].active = "Character Movement"
 
 local IsDestroyed = false
 local function selfDestruct()
+	if Flick3DState.solara.pressing then Flick3DState.solara.pressing() end
 	if IsDestroyed then return end
 	IsDestroyed = true
 	if Theme.windowFinish and Theme.winAnim then Theme.windowFinish(false) end
@@ -36994,6 +37083,15 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 		elseif (Config.A3DTrackKey ~= Config.A3DKey or not cursorSource)
 			and not mouseBlocked and inputIs(input, Config.A3DTrackKey) then
 			toggleA3DTracking()
+		end
+		if Config.A3DWideLead and Config.A3DPredictionEnabled and Config.A3DPredictionPing
+			and Config.A3DWideLeadKey ~= Enum.KeyCode.Unknown and inputIs(input, Config.A3DWideLeadKey)
+			and isA3DTrackingActive() and not mouseBlocked and not pointerOverWindow() then
+			if A3DGroup.wideActive then
+				A3DGroup.wideReturn = Target3D and Target3D.part
+				A3DGroup.wideUntil = clock() + 0.35
+			end
+			A3DGroup.wideReleased = true
 		end
 		if Config.A3DShotEnabled and Config.A3DShotKey ~= Enum.KeyCode.Unknown and not mouseBlocked
 			and not pointerOverWindow() and inputIs(input, Config.A3DShotKey) then
