@@ -27695,13 +27695,133 @@ do
 		return shown
 	end
 
+	-- The ID path loads both the character and the assets. A description
+	-- alone can populate the item list without producing a preview model.
 	function Alias.fakeProfile(fake)
-		local A = WorldState.avatar
-		local desc = fake.look and A.descOf and A.descOf[fake.look]
-		if desc and pcall(function() GuiService:InspectPlayerFromHumanoidDescription(desc, Alias.fakeShown(fake)) end) then return true end
-		local ok = pcall(function() GuiService:InspectPlayerFromUserId(fake.thumbId or fake.userId) end)
-		if not ok then UI.problem("Roblox could not open the avatar inspector.") end
-		return ok
+		UI.clearPreview()
+		local id = tonumber(fake.thumbId) or tonumber(fake.userId)
+		local ticket = { fake = fake }
+		UI.preview = ticket
+		task.delay(4, function()
+			if UI.preview == ticket and not ticket.overlay then UI.clearPreview() end
+		end)
+		local ok = id and id > 0 and pcall(function()
+			GuiService:InspectPlayerFromUserId(id)
+		end)
+		if not ok then
+			local A = WorldState.avatar
+			local desc = fake.look and A.descOf and A.descOf[fake.look]
+			ok = desc and pcall(function()
+				GuiService:InspectPlayerFromHumanoidDescription(desc, Alias.fakeShown(fake))
+			end)
+		end
+		if not ok and UI.preview == ticket then
+			UI.clearPreview()
+			UI.problem("Roblox could not open the avatar inspector.")
+		end
+		return ok == true
+	end
+
+	function UI.clearPreview()
+		local state = UI.preview
+		if not state then return end
+		UI.preview = nil
+		for _, signal in ipairs(state.signals or {}) do signal:Disconnect() end
+		if state.overlay then state.overlay:Destroy() end
+	end
+
+	function UI.previewReady(vp)
+		if not vp.CurrentCamera then return false end
+		for _, d in ipairs(vp:GetDescendants()) do
+			if d:IsA("BasePart") and d.Transparency < 1 then return true end
+		end
+		return false
+	end
+
+	-- Only the large viewport from the newly opened inspector qualifies.
+	-- Keep its camera, contents and interaction handlers untouched.
+	function UI.previewFound(state, vp)
+		if state.target or vp.Name == "LogicLookPreview" then return end
+		local p = vp
+		while p and p ~= Gui do
+			local name = p.Name:lower()
+			if name:find("tryon", 1, true) or name:find("itempreview", 1, true) or p == Screen then return end
+			if name:find("inspectandbuy", 1, true) or name:find("avatarinspect", 1, true) then break end
+			p = p.Parent
+		end
+		if not p or p == Gui then return end
+		task.delay(0.35, function()
+			if state ~= UI.preview or state.target or not Alias.onScreen(vp) then return end
+			if math.min(vp.AbsoluteSize.X, vp.AbsoluteSize.Y) < 140 then return end
+			if UI.previewReady(vp) then UI.clearPreview(); return end
+			-- ViewportFrame cannot render nested GUI. Use a sibling outside
+			-- any layout, following the native slot even as the panel moves.
+			local host = vp.Parent
+			while host and host ~= Gui and not host:IsA("ScreenGui")
+				and (not host:IsA("GuiObject") or host:IsA("ViewportFrame") or host:FindFirstChildWhichIsA("UIGridStyleLayout")) do
+				host = host.Parent
+			end
+			if not host or host == Gui then return end
+			local look = state.fake.look or state.fake.model
+			if not look or not look:IsA("Model") then return end
+			local copy = WorldState.avatarKeep(look)
+			if not copy then return end
+			local rig = copy:FindFirstChild("HumanoidRootPart")
+			if not rig then copy:Destroy(); return end
+			state.target, state.signals = vp, {}
+			local function bind(signal, callback)
+				state.signals[#state.signals + 1] = signal:Connect(callback)
+			end
+			local overlay = Instance.new("ViewportFrame")
+			state.overlay = overlay
+			overlay.Name, overlay.Active, overlay.BackgroundTransparency = "LogicLookPreview", false, 1
+			overlay.ZIndex, overlay.BorderSizePixel = vp.ZIndex + 1, 0
+			overlay.Ambient, overlay.LightColor = Color3.fromRGB(170, 170, 172), Color3.fromRGB(255, 255, 255)
+			overlay.LightDirection = Vector3.new(-0.35, -0.5, 1)
+			local world = Instance.new("WorldModel", overlay)
+			WorldState.avatarScrub(copy)
+			rig.Anchored = true
+			copy.Parent = world
+			local cam = Instance.new("Camera", overlay)
+			cam.FieldOfView = 35
+			overlay.CurrentCamera = cam
+			local cf, size = copy:GetBoundingBox()
+			local function fit()
+				if state ~= UI.preview then return end
+				local s, bounds = vp.AbsoluteSize, host.AbsoluteSize
+				overlay.Visible = Alias.onScreen(vp) and bounds.X > 0 and bounds.Y > 0
+				if not overlay.Visible then return end
+				local offset = vp.AbsolutePosition - host.AbsolutePosition
+				overlay.Position = UDim2.fromScale(offset.X / bounds.X, offset.Y / bounds.Y)
+				overlay.Size = UDim2.fromScale(s.X / bounds.X, s.Y / bounds.Y)
+				local aspect = math.max(0.1, s.X / math.max(s.Y, 1))
+				local span = math.max(2, size.Y, math.max(size.X, size.Z) / aspect)
+				local distance = span * 0.55 / math.tan(math.rad(cam.FieldOfView / 2)) + size.Z / 2
+				cam.CFrame = CFrame.lookAt(cf.Position + rig.CFrame.LookVector * distance, cf.Position)
+			end
+			fit()
+			bind(vp:GetPropertyChangedSignal("AbsoluteSize"), fit)
+			bind(vp:GetPropertyChangedSignal("AbsolutePosition"), fit)
+			bind(host:GetPropertyChangedSignal("AbsoluteSize"), fit)
+			local node = vp
+			while node and node ~= host do
+				if node:IsA("GuiObject") then bind(node:GetPropertyChangedSignal("Visible"), fit) end
+				node = node.Parent
+			end
+			overlay.Parent = host
+			-- A late native model immediately takes over.
+			local function check()
+				if state == UI.preview and UI.previewReady(vp) then UI.clearPreview() end
+			end
+			bind(vp:GetPropertyChangedSignal("CurrentCamera"), check)
+			bind(vp.DescendantAdded, function(child)
+				if child:IsA("BasePart") and child.Transparency < 1 then check() end
+			end)
+			-- Roblox can insert the body fully transparent and fade it in later.
+			task.delay(0.8, check)
+			task.delay(2, check)
+			check()
+		end)
 	end
 
 	function Alias.fakeFont(weight)
@@ -28017,10 +28137,22 @@ do
 		return found
 	end
 
+	function UI.dropType(label, size, strong)
+		local face = Alias.fakeFont(strong and Enum.FontWeight.Bold or Enum.FontWeight.Regular)
+		if face then label.FontFace = face end
+		label.TextSize = size
+		if label.TextScaled then
+			local limit = label:FindFirstChildOfClass("UITextSizeConstraint") or Instance.new("UITextSizeConstraint", label)
+			limit.MaxTextSize = size
+			limit.MinTextSize = math.min(14, size)
+		end
+	end
+
 	function Alias.dropButtons(root, fake)
 		local actions = { friend = Alias.fakeFriend, examine = Alias.fakeProfile, block = Alias.fakeBlock, report = Alias.fakeReport }
 		for kind, item in pairs(UI.actions(root)) do
 			local action, button = actions[kind], item.button
+			UI.dropType(item.label, 20, true)
 			local function activate()
 				Alias.fakeDropClose()
 				pcall(action, fake)
@@ -28223,6 +28355,10 @@ do
 					if d.Size.Y.Offset > 64 and d.Size.Y.Scale == 0 and d.AnchorPoint.Y == 0 and d.Position.Y.Scale == 0 and d.Position.Y.Offset == 0 then
 						d.Position = UDim2.new(d.Position.X.Scale, d.Position.X.Offset, 0, (64 - d.Size.Y.Offset) / 2)
 					end
+				elseif d:IsA("TextLabel") or d:IsA("TextButton") then
+					local t = UI.text(d)
+					if t == "@" .. fake.name:lower() then UI.dropType(d, 18, false)
+					elseif t == fake.display:lower() then UI.dropType(d, 20, true) end
 				end
 			end
 		end
@@ -28502,11 +28638,11 @@ do
 		thumb.Position, thumb.AnchorPoint = UDim2.fromOffset(56, 0), Vector2.new(0.5, 0)
 		thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150"
 		thumb.ZIndex, thumb.Parent = 403, header
-		for i, spec in ipairs({ { Alias.fakeShown(fake), bold, 18, Color3.new(1, 1, 1), 12 }, { "@" .. fake.name, regular, 16, Color3.fromRGB(189, 190, 193), 34 } }) do
+		for i, spec in ipairs({ { Alias.fakeShown(fake), bold, 20, Color3.new(1, 1, 1), 11 }, { "@" .. fake.name, regular, 18, Color3.fromRGB(189, 190, 193), 33 } }) do
 			local label = Instance.new("TextLabel")
 			label.BackgroundTransparency = 1
 			label.Position = UDim2.fromOffset(107, spec[5])
-			label.Size = UDim2.new(1, -124, 0, 20)
+			label.Size = UDim2.new(1, -124, 0, 22)
 			label.TextXAlignment = Enum.TextXAlignment.Left
 			label.TextTruncate = Enum.TextTruncate.AtEnd
 			label.TextColor3 = spec[4]
@@ -28552,7 +28688,7 @@ do
 			label.Size = UDim2.new(1, -68, 1, 0)
 			label.TextXAlignment = Enum.TextXAlignment.Left
 			label.TextColor3 = Color3.new(1, 1, 1)
-			label.TextSize = 18
+			label.TextSize = 20
 			if bold then label.FontFace = bold else label.Font = Enum.Font.GothamBold end
 			label.Text = spec[2]
 			label.ZIndex = 403
@@ -28735,7 +28871,8 @@ do
 		local copy = UI.capture(node)
 		if not copy then return end
 		for _, child in ipairs(copy:GetChildren()) do
-			if child:IsA("UICorner") or child:IsA("UIStroke") or child:IsA("UIGradient") then
+			if child:IsA("UICorner") or (not copy:IsA("TextLabel") and not copy:IsA("TextButton")
+				and (child:IsA("UIStroke") or child:IsA("UIGradient"))) then
 				for _, nested in ipairs(child:GetChildren()) do nested:Destroy() end
 			else
 				child:Destroy()
@@ -28803,14 +28940,10 @@ do
 						local dist = math.abs(p.X - u.X) + math.abs(u.Y - p.Y - 23)
 						if p.Y < u.Y and dist < best then parts.DisplayName, best = d, dist end
 					end
-					local skin = { parts = {}, live = title, size = size, layout = {} }
+					local skin = { parts = {}, live = title, size = size }
 					for name, node in pairs(parts) do
 						local piece = UI.profilePiece(node)
-						if piece then
-							skin.parts[name] = piece
-							local offset, dims = node.AbsolutePosition - panel.AbsolutePosition, node.AbsoluteSize
-							skin.layout[name] = { x = offset.X, y = offset.Y, w = dims.X, h = dims.Y }
-						end
+						if piece then skin.parts[name] = piece end
 					end
 					UI.clearSkin()
 					UI.profileSkin = skin
@@ -28847,14 +28980,13 @@ do
 		local white = Color3.fromRGB(247, 247, 248)
 		local function text(parent, name, value, x, y, w, h, size, strong)
 			local label = frame("TextLabel", name, parent, x, y, w, h, root.ZIndex + 4)
-			label.TextTransparency = 0
+			label.TextTransparency, label.TextStrokeTransparency = 0, 1
+			label.TextWrapped, label.TextScaled, label.RichText = false, false, false
+			label.TextYAlignment = Enum.TextYAlignment.Center
 			label.Text, label.TextSize, label.TextColor3 = value, size, white
 			label.TextXAlignment, label.TextTruncate = Enum.TextXAlignment.Left, Enum.TextTruncate.AtEnd
 			local face = strong and bold or regular
-			local donor = parts[name]
-			if donor and (donor.TextSize or 0) >= 10 then
-				label.FontFace, label.TextSize, label.TextColor3 = donor.FontFace, donor.TextSize, donor.TextColor3
-			elseif face then label.FontFace = face end
+			if face then label.FontFace = face end
 			return label
 		end
 		local canvas = root
@@ -28865,19 +28997,26 @@ do
 			if canvas:IsA("ScrollingFrame") then
 				canvas.ScrollingEnabled, canvas.CanvasPosition = false, Vector2.new(0, 0)
 				canvas.CanvasSize, canvas.ScrollBarThickness = UDim2.fromOffset(0, 0), 0
-			elseif canvas:IsA("CanvasGroup") then canvas.GroupTransparency = 0 end
+			elseif canvas:IsA("CanvasGroup") then
+				canvas.GroupColor3, canvas.GroupTransparency = Color3.new(1, 1, 1), 0
+			end
 			canvas.ZIndex, canvas.Parent = root.ZIndex + 1, root
-			if (canvas.BackgroundTransparency or 1) < 0.6 then root.BackgroundTransparency = 1 end
+			canvas.BackgroundTransparency = 1
 		end
 		local body = frame("ScrollingFrame", "ProfileContent", canvas, 0, 0, 0, 0)
 		body.Size = UDim2.fromScale(1, 1)
 		body.ScrollingDirection, body.ScrollBarThickness = Enum.ScrollingDirection.Y, 4
 		body.CanvasSize = UDim2.fromOffset(0, 455)
 		local back = frame("TextButton", "Back", body, 6, 4, 36, 40)
-		local arrow = text(back, "Chevron", "‹", 0, -2, 36, 40, 32)
-		arrow.TextXAlignment = Enum.TextXAlignment.Center
+		-- Two strokes keep the back affordance the same size across fonts.
+		for i, angle in ipairs({ -45, 45 }) do
+			local stroke = frame("Frame", "Chevron", back, 12, i == 1 and 15 or 23, 12, 2, root.ZIndex + 4)
+			stroke.Rotation, stroke.BackgroundColor3, stroke.BackgroundTransparency = angle, white, 0
+			round(stroke, 1)
+		end
 		back.Activated:Connect(UI.closeProfile)
-		local portrait = frame("ImageButton", "Headshot", body, 36, 48, 88, 88)
+		local portrait = frame("ImageButton", "Headshot", body, 48, 48, 88, 88)
+		portrait.ImageTransparency, portrait.ImageColor3 = 0, Color3.new(1, 1, 1)
 		portrait.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150"
 		portrait.BackgroundColor3, portrait.BackgroundTransparency = Color3.fromRGB(32, 34, 38), 0.1
 		round(portrait, 44)
@@ -28887,12 +29026,14 @@ do
 			Alias.fakeProfile(fake)
 		end
 		portrait.Activated:Connect(inspect)
-		local display = text(body, "DisplayName", Alias.fakeShown(fake), 136, 69, 240, 26, 20, true)
-		local handle = text(body, "Username", "@" .. fake.name, 136, 95, 240, 22, 15)
+		local display = text(body, "DisplayName", Alias.fakeShown(fake), 148, 69, 240, 26, 24, true)
+		if fake.icons and fake.icons.list == "premium" then display.Text = display.Text .. " " .. utf8.char(0xE001) end
+		local handle = text(body, "Username", "@" .. fake.name, 148, 95, 240, 22, 18)
 		handle.TextColor3 = Color3.fromRGB(205, 207, 211)
 		local add = frame("TextButton", "Friend", body, 0, 72, 120, 40)
 		add.BackgroundColor3, add.BackgroundTransparency = Color3.fromRGB(51, 95, 255), 0
-		add.TextSize, add.TextColor3 = 16, white
+		add.TextSize, add.TextColor3, add.TextTransparency = 18, white, 0
+		add.TextScaled, add.TextWrapped, add.TextXAlignment = false, false, Enum.TextXAlignment.Center
 		if regular then add.FontFace = regular end
 		round(add, 8)
 		local function friendText()
@@ -28904,47 +29045,42 @@ do
 			Alias.fakeFriend(fake)
 			friendText()
 		end)
-		local stats = frame("ScrollingFrame", "SocialCounts", body, 36, 152, 0, 36)
+		local stats = frame("ScrollingFrame", "SocialCounts", body, 48, 152, 0, 32)
 		stats.ScrollingDirection, stats.ScrollBarThickness = Enum.ScrollingDirection.X, 0
 		stats.AutomaticCanvasSize, stats.CanvasSize = Enum.AutomaticSize.X, UDim2.fromOffset(0, 0)
 		local row = Instance.new("UIListLayout", stats)
-		row.FillDirection, row.SortOrder, row.Padding = Enum.FillDirection.Horizontal, Enum.SortOrder.LayoutOrder, UDim.new(0, 6)
-		local title = text(body, "CurrentOutfit", es and "Ropa actual" or "Currently Wearing", 36, 207, 350, 28, 20, true)
-		local strip = frame("ScrollingFrame", "Items", body, 36, 249, 0, 186)
-		strip.ScrollingDirection, strip.ScrollBarThickness = Enum.ScrollingDirection.X, 3
+		row.FillDirection, row.SortOrder, row.Padding = Enum.FillDirection.Horizontal, Enum.SortOrder.LayoutOrder, UDim.new(0, 8)
+		local title = text(body, "CurrentOutfit", es and "Ropa actual" or "Currently Wearing", 48, 207, 350, 28, 24, true)
+		local strip = frame("ScrollingFrame", "Items", body, 48, 249, 0, 186)
+		strip.ScrollingDirection, strip.ScrollBarThickness = Enum.ScrollingDirection.X, 0
 		strip.CanvasSize = UDim2.fromOffset(0, 0)
-		local status = text(body, "OutfitStatus", es and "Cargando…" or "Loading…", 36, 250, 320, 30, 15)
+		local status = text(body, "OutfitStatus", es and "Cargando…" or "Loading…", 48, 249, 320, 30, 18)
 		local function resize()
 			local width = root.AbsoluteSize.X
 			local compact = width < 510
 			local inset, side, btn = compact and 16 or 48, compact and 64 or 88, compact and 84 or 120
-			local layout = skin and skin.layout
-			local match = layout and not compact and math.abs(width - skin.size.X) <= 48
-			if match and layout.Headshot.x >= 12 and layout.Headshot.x <= 72 then inset = layout.Headshot.x end
+			-- Keep the portrait, text and action aligned on the same center.
+			-- A native donor may start at the portrait instead of the panel edge.
 			local left = inset + side + 12
 			portrait.Position, portrait.Size = UDim2.fromOffset(inset, 92 - side / 2), UDim2.fromOffset(side, side)
-			local right = inset
-			add.Position, add.Size = UDim2.new(1, -btn - right, 0, 72), UDim2.fromOffset(btn, 40)
+			add.Position, add.Size = UDim2.new(1, -btn - inset, 0, 72), UDim2.fromOffset(btn, 40)
 			for _, label in ipairs({ display, handle }) do
-				label.Position = UDim2.fromOffset(left, label.Position.Y.Offset)
-				label.Size = UDim2.new(1, -(left + btn + right + 8), 0, label.Size.Y.Offset)
+				label.Position = UDim2.fromOffset(left, label == display and 69 or 95)
+				label.Size = UDim2.new(1, -(left + btn + inset + 8), 0, label.Size.Y.Offset)
 			end
-			for _, node in ipairs({ stats, title, strip, status }) do
-				node.Position = UDim2.fromOffset(inset, node.Position.Y.Offset)
-				node.Size = UDim2.new(1, -(inset + 4), 0, node.Size.Y.Offset)
+			display.TextSize, handle.TextSize = compact and 21 or 24, compact and 16 or 18
+			local countsY = 92 + side / 2 + 16
+			local titleY = countsY + 32 + 23
+			local tilesY = titleY + 28 + 14
+			local function band(node, top, gap)
+				node.Position = UDim2.fromOffset(inset, top)
+				node.Size = UDim2.new(1, -inset - gap, 0, node.Size.Y.Offset)
 			end
-			if match then
-				for _, node in ipairs({ portrait, display, handle, title }) do
-					local rect = layout[node.Name]
-					if rect and rect.x >= 0 and rect.x < width * 0.45 and rect.y >= 0 and rect.y < 270 then
-						node.Position = UDim2.fromOffset(rect.x, rect.y)
-					end
-				end
-				local tile = layout.Tile
-				if tile and tile.y > 200 and tile.y < 310 then
-					strip.Position, status.Position = UDim2.fromOffset(inset, tile.y), UDim2.fromOffset(inset, tile.y)
-				end
-			end
+			band(stats, countsY, inset)
+			band(title, titleY, inset)
+			band(strip, tilesY, 0)
+			band(status, tilesY, inset)
+			body.CanvasSize = UDim2.fromOffset(0, tilesY + 206)
 		end
 		resize()
 		root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
@@ -28970,7 +29106,7 @@ do
 					if count and count >= 0 then info[key] = count end
 				end
 				if not active() or not count or count < 0 then return end
-				local chip = text(stats, key, tostring(count) .. " " .. spec[2], 0, 0, 0, 32, 15)
+				local chip = text(stats, key, tostring(count) .. " " .. spec[2], 0, 0, 0, 32, 18)
 				chip.LayoutOrder, chip.AutomaticSize = i, Enum.AutomaticSize.X
 				chip.BackgroundColor3, chip.BackgroundTransparency = white, 0.90
 				if count == 0 then chip.TextTransparency, chip.BackgroundTransparency = 0.5, 0.94 end
@@ -28989,19 +29125,29 @@ do
 				return
 			end
 			status.Visible = false
-			strip.CanvasSize = UDim2.fromOffset(#ids * 131 - 11, 0)
-			local tiles = {}
+			-- Six cards span the desktop strip. Round the absolute offset
+			-- rather than accumulating the same rounding error on each tile.
+			local function tileX(i) return math.floor((i - 1) * 790 / 6 + 0.5) end
+			strip.CanvasSize = UDim2.fromOffset(tileX(#ids) + 120 + 16, 0)
+			local tiles, remaining, touched = {}, #ids, false
+			local function keepOrder() touched = true end
+			strip.MouseEnter:Connect(keepOrder)
+			strip.InputBegan:Connect(keepOrder)
+			strip:GetPropertyChangedSignal("CanvasPosition"):Connect(keepOrder)
 			for i, id in ipairs(ids) do
-				local tile = frame("ImageButton", "Item_" .. tostring(id), strip, (i - 1) * 131, 0, 120, 120, root.ZIndex + 3)
-				tile.ClipsDescendants = false
+				local tile = frame("ImageButton", "Item_" .. tostring(id), strip, tileX(i), 0, 120, 120, root.ZIndex + 3)
+				tile.ClipsDescendants, tile.ImageTransparency = false, 0
+				tile.ImageColor3 = Color3.new(1, 1, 1)
 				tile.BackgroundColor3, tile.BackgroundTransparency = white, 0.91
 				tile.Image = "rbxthumb://type=Asset&id=" .. tostring(id) .. "&w=150&h=150"
 				round(tile, 8)
 				tile.Activated:Connect(inspect)
 				tiles[i] = {
-					title = text(tile, "Name", "…", 0, 126, 120, 24, 16, true),
-					price = text(tile, "Price", "", 0, 152, 120, 22, 16),
+					button = tile, order = i,
+					title = text(tile, "Name", "…", 0, 127, 120, 24, 19, true),
+					price = text(tile, "Price", "", 0, 153, 120, 22, 19, true),
 				}
+				tiles[i].price.TextColor3 = Color3.fromRGB(195, 197, 201)
 			end
 			local index = 0
 			for _ = 1, math.min(3, #ids) do
@@ -29012,9 +29158,19 @@ do
 						local success, item = pcall(WorldState.avatarItemInfo, id)
 						if not active() then return end
 						tile.title.Text = success and item and item.name or ("#" .. tostring(id))
-						local price = success and item and item.price
+						local price = success and item and tonumber(item.price)
+						tile.value = price or -1
 						if price then
 							tile.price.Text = price == 0 and (es and "Gratis" or "Free") or (utf8.char(0xE002) .. " " .. tostring(price))
+						end
+						remaining = remaining - 1
+						if remaining == 0 and not touched then
+							-- Preserve the original order for ties and never move a tile under the pointer.
+							table.sort(tiles, function(a, b)
+								if a.value == b.value then return a.order < b.order end
+								return a.value > b.value
+							end)
+							for i, entry in ipairs(tiles) do entry.button.Position = UDim2.fromOffset(tileX(i), 0) end
 						end
 					end
 				end)
@@ -29028,17 +29184,14 @@ do
 		root.Name, root.Text, root.AutoButtonColor = "LogicPeopleProfile", "", false
 		root.Modal, root.Active, root.ClipsDescendants = true, true, true
 		-- Center the preview on large displays. Keep it scrollable on small ones.
-		root.Size = UDim2.new(1, -25, 1, -43)
+		local top, bottom = GuiService:GetGuiInset()
+		local first, last = top and top.Y or 0, bottom and bottom.Y or 0
+		root.Size = UDim2.new(1, -24, 1, -(first + last + 24))
 		local bounds = Instance.new("UISizeConstraint")
-		local skin = UI.profileSkin
-		local w, h = 840, 734
-		if skin and skin.size.X >= 510 and skin.size.Y >= 450 then
-			w, h = math.min(1024, skin.size.X), math.min(900, skin.size.Y)
-		end
-		bounds.MaxSize, bounds.Parent = Vector2.new(w, h), root
-		root.AnchorPoint, root.Position = Vector2.new(0.5, 0.5), UDim2.new(0.5, 2.5, 0.5, 3.5)
+		bounds.MaxSize, bounds.Parent = Vector2.new(840, 734), root
+		root.AnchorPoint, root.Position = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, (first - last) / 2)
 		root.ZIndex, root.BorderSizePixel = 10000, 0
-		root.BackgroundColor3, root.BackgroundTransparency = Color3.fromRGB(0, 0, 2), 0.22
+		root.BackgroundColor3, root.BackgroundTransparency = Color3.fromRGB(0, 0, 2), 0.16
 		Instance.new("UICorner", root).CornerRadius = UDim.new(0, 10)
 		local profile = { root = root, fake = intent.fake, es = intent.es }
 		UI.profile = profile
@@ -29086,6 +29239,7 @@ do
 			UI.finishNavigation(intent)
 			return false
 		end
+		-- MenuClosed may be delayed relative to MenuIsOpen on a busy frame.
 		-- Only one Escape, even when a hub returns success but leaves the
 		-- menu open. A late callback cannot close a newly opened menu.
 		local function resume()
@@ -29112,7 +29266,7 @@ do
 			end)
 			return ok and requested
 		end
-		task.defer(function()
+		task.spawn(function()
 			if not pending() then return end
 			local shell = Gui:FindFirstChild("RobloxGui")
 			local modules = shell and shell:FindFirstChild("Modules")
@@ -29129,12 +29283,12 @@ do
 			end
 			-- Arm this before loading the page. A controller that is still
 			-- mounting must not hold the entire transition open.
-			if people then task.delay(0.15, fallback) end
+			if people then task.delay(0.035, fallback) end
 			if not closeThrough(people) then fallback() end
 			pending()
 		end)
-		task.delay(0.4, resume)
-		task.delay(0.7, pending)
+		task.delay(0.09, resume)
+		task.delay(0.16, pending)
 		task.delay(5, function()
 			if pending() then UI.navigation = nil; UI.refreshHover() end
 		end)
@@ -30016,6 +30170,7 @@ do
 	end
 
 	function UI.observe(item)
+		if UI.preview and item:IsA("ViewportFrame") then UI.previewFound(UI.preview, item) end
 		local text = item:IsA("TextLabel") or item:IsA("TextButton") or item:IsA("TextBox")
 		local name = item.Name:lower()
 		local popup = name:find("dropdown", 1, true) or name:find("playercontext", 1, true)
@@ -30081,6 +30236,7 @@ do
 			if UI.active then pcall(UI.observe, item) end
 		end)
 		UI.signals[2] = Gui.DescendantRemoving:Connect(function(item)
+			if UI.preview and UI.preview.target == item then UI.clearPreview() end
 			if UI.profileSkin and UI.profileSkin.live == item then UI.profileSkin.live = nil end
 			if UI.inputs[item] or UI.drop[item] or UI.headings[item] then
 				UI.inputs[item], UI.drop[item], UI.headings[item] = nil, nil, nil
@@ -30090,6 +30246,7 @@ do
 		if GuiService.MenuOpened then
 			UI.signals[3] = GuiService.MenuOpened:Connect(function()
 				UI.navigation = nil
+				UI.clearPreview()
 				UI.closeProfile()
 				UI.queue()
 			end)
@@ -30229,6 +30386,7 @@ do
 		UI.press, UI.touching, UI.mouse, UI.lastRelease = nil, nil, nil, nil
 		UI.cardHover(nil)
 		if UI.cardLayer then UI.cardLayer.clip:Destroy(); UI.cardLayer = nil end
+		UI.clearPreview()
 		UI.closeProfile()
 		UI.clearSkin()
 		for _, signal in ipairs(UI.signals) do signal:Disconnect() end
@@ -30311,6 +30469,7 @@ do
 
 	function Alias.fakeRefresh(fake)
 		if UI.navigation and UI.navigation.fake == fake then UI.navigation = nil end
+		if UI.preview and UI.preview.fake == fake then UI.clearPreview() end
 		if UI.profile and UI.profile.fake == fake then UI.closeProfile() end
 		fake.tagFor = nil
 		pcall(function()
@@ -30325,6 +30484,7 @@ do
 
 	function Alias.fakeRemove(fake)
 		if UI.navigation and UI.navigation.fake == fake then UI.navigation = nil end
+		if UI.preview and UI.preview.fake == fake then UI.clearPreview() end
 		if UI.profile and UI.profile.fake == fake then UI.closeProfile() end
 		local index = table.find(Alias.fakes, fake)
 		if index then table.remove(Alias.fakes, index) end
