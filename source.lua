@@ -27832,6 +27832,11 @@ do
 	end
 
 	function Alias.learnRow(row, view)
+		if view.area == "menu" then
+			view.enter = row.MouseEnter:Connect(UI.refreshHover)
+			view.leave = row.MouseLeave:Connect(UI.refreshHover)
+			return
+		end
 		Alias.rowRest[row] = Alias.snap(row)
 		local function sample(entering)
 			local ticket = {}
@@ -28254,12 +28259,80 @@ do
 		return true
 	end
 
+	UI.dismissed = setmetatable({}, { __mode = "k" })
+	function UI.restoreDrops()
+		for popup in pairs(UI.dismissed) do
+			UI.dismissed[popup] = nil
+			if popup.Parent then popup.Visible = true end
+		end
+	end
+
+	function UI.dismissLeaderboard(anchor)
+		local list = UI.listRoot(anchor)
+		if not list then return end
+		-- The dropdown may be a sibling of the reskinned inner list.
+		local outer = UI.listRoot(list)
+		if outer then list = outer end
+		local function dismiss(node)
+			if node == list or node == anchor or not node:IsA("GuiObject") or not node.Visible
+				or node:IsA("ScrollingFrame") or anchor:IsDescendantOf(node) or UI.ours(node) then return end
+			UI.dismissed[node] = true
+			node.Visible = false
+		end
+		for _, node in ipairs(list:GetDescendants()) do
+			local name = node.Name:lower()
+			if name == "playerdropdown" or name == "playercontextmenu" or name == "playerpopover"
+				or name == "playerdropdownmenu" then
+				if Alias.onScreen(node) then dismiss(node) end
+			elseif UI.actionKind(node) == "examine" and not UI.ours(node) and Alias.onScreen(node) then
+				local parent = node.Parent
+				while parent and parent ~= list and not parent:IsA("ScrollingFrame") do
+					if parent.Name:match("^PlayerEntry_") then break end
+					if parent:IsA("GuiObject") and parent.AbsoluteSize.X <= 650 and parent.AbsoluteSize.Y <= 540
+						and (parent:FindFirstChild("PlayerHeader", true) or parent:FindFirstChild("NameLabel", true)
+							or parent:FindFirstChild("DisplayNameLabel", true)) then
+						dismiss(parent)
+						break
+					end
+					parent = parent.Parent
+				end
+			end
+		end
+	end
+
+	-- Roblox can reuse a dropdown. Return it to Roblox when a real entry
+	-- is selected, not when the local popup is merely clicked away.
+	function UI.realRowInput(input)
+		if not next(UI.dismissed) then return end
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		if GuiService.MenuIsOpen or UI.profile then return end
+		local point = input.Position
+		local popup = Alias.dropState and Alias.dropState.inner
+		if popup and UI.hitNode(popup, point) then return end
+		for clone in pairs(UI.mounts) do
+			if UI.hitNode(clone, point) then return end
+		end
+		for parent, view in pairs(UI.views) do
+			if view.area == "list" then
+				for _, row in ipairs(parent:GetChildren()) do
+					if row:IsA("GuiObject") and not UI.ours(row) and UI.hitNode(row, point)
+						and (row == view.row or row.Name:lower():match("^playerentry_") or UI.tabLeaf(view, row)) then
+						UI.restoreDrops()
+						return
+					end
+				end
+			end
+		end
+	end
+
 	function Alias.fakeDrop(fake, anchor)
 		if Alias.dropState and Alias.dropState.fake == fake then
 			Alias.fakeDropClose()
 			return
 		end
 		if not Alias.dropTemplate then UI.sync() end
+		if anchor then UI.dismissLeaderboard(anchor) end
 		if Alias.fakeDropReal(fake, anchor) then return end
 		if not UI.menuHint then
 			UI.menuHint = true
@@ -28564,7 +28637,6 @@ do
 		local profile = UI.profile
 		if not profile then return end
 		UI.profile = nil
-		UI.mounts[profile.root] = nil
 		profile.root:Destroy()
 		UI.refreshHover()
 	end
@@ -28582,10 +28654,10 @@ do
 	end
 
 	function UI.fillProfile(profile)
-		local fake, root = profile.card.fake, profile.root
-		local es = UI.profileSpanish()
+		local fake, root = profile.fake, profile.root
+		local es = profile.es
 		local function active()
-			return UI.profile == profile and root.Parent and GuiService.MenuIsOpen
+			return UI.profile == profile and root.Parent and UI.active
 		end
 		local function frame(class, name, parent, x, y, w, h, z)
 			local node = Instance.new(class)
@@ -28612,11 +28684,11 @@ do
 		body.Size = UDim2.fromScale(1, 1)
 		body.ScrollingDirection, body.ScrollBarThickness = Enum.ScrollingDirection.Y, 4
 		body.CanvasSize = UDim2.fromOffset(0, 455)
-		local back = frame("TextButton", "Back", body, 0, 2, 44, 44)
-		local arrow = text(back, "Chevron", "‹", 0, -1, 44, 44, 36)
+		local back = frame("TextButton", "Back", body, 0, 4, 36, 40)
+		local arrow = text(back, "Chevron", "‹", -5, -2, 36, 40, 32)
 		arrow.TextXAlignment = Enum.TextXAlignment.Center
 		back.Activated:Connect(UI.closeProfile)
-		local portrait = frame("ImageButton", "Headshot", body, 46, 50, 88, 88)
+		local portrait = frame("ImageButton", "Headshot", body, 36, 48, 88, 88)
 		portrait.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150"
 		portrait.BackgroundColor3, portrait.BackgroundTransparency = Color3.fromRGB(32, 34, 38), 0.1
 		round(portrait, 44)
@@ -28626,10 +28698,10 @@ do
 			Alias.fakeProfile(fake)
 		end
 		portrait.Activated:Connect(inspect)
-		local display = text(body, "DisplayName", Alias.fakeShown(fake), 146, 71, 240, 26, 20, true)
-		local handle = text(body, "Username", "@" .. fake.name, 146, 97, 240, 22, 15)
+		local display = text(body, "DisplayName", Alias.fakeShown(fake), 136, 69, 240, 26, 20, true)
+		local handle = text(body, "Username", "@" .. fake.name, 136, 95, 240, 22, 15)
 		handle.TextColor3 = Color3.fromRGB(205, 207, 211)
-		local add = frame("TextButton", "Friend", body, 0, 74, 120, 40)
+		local add = frame("TextButton", "Friend", body, 0, 72, 120, 40)
 		add.BackgroundColor3, add.BackgroundTransparency = Color3.fromRGB(51, 95, 255), 0
 		add.TextSize, add.TextColor3 = 16, white
 		if regular then add.FontFace = regular end
@@ -28643,30 +28715,31 @@ do
 			Alias.fakeFriend(fake)
 			friendText()
 		end)
-		local stats = frame("ScrollingFrame", "SocialCounts", body, 46, 154, 0, 36)
+		local stats = frame("ScrollingFrame", "SocialCounts", body, 36, 152, 0, 36)
 		stats.ScrollingDirection, stats.ScrollBarThickness = Enum.ScrollingDirection.X, 0
 		stats.AutomaticCanvasSize, stats.CanvasSize = Enum.AutomaticSize.X, UDim2.fromOffset(0, 0)
 		local row = Instance.new("UIListLayout", stats)
 		row.FillDirection, row.SortOrder, row.Padding = Enum.FillDirection.Horizontal, Enum.SortOrder.LayoutOrder, UDim.new(0, 6)
-		local title = text(body, "CurrentOutfit", es and "Ropa actual" or "Currently Wearing", 46, 209, 350, 28, 20, true)
-		local strip = frame("ScrollingFrame", "Items", body, 46, 251, 0, 186)
+		local title = text(body, "CurrentOutfit", es and "Ropa actual" or "Currently Wearing", 36, 207, 350, 28, 20, true)
+		local strip = frame("ScrollingFrame", "Items", body, 36, 249, 0, 186)
 		strip.ScrollingDirection, strip.ScrollBarThickness = Enum.ScrollingDirection.X, 3
 		strip.CanvasSize = UDim2.fromOffset(0, 0)
-		local status = text(body, "OutfitStatus", es and "Cargando…" or "Loading…", 46, 252, 320, 30, 15)
+		local status = text(body, "OutfitStatus", es and "Cargando…" or "Loading…", 36, 250, 320, 30, 15)
 		local function resize()
 			local width = root.AbsoluteSize.X
 			local compact = width < 510
-			local inset, side, btn = compact and 16 or 46, compact and 64 or 88, compact and 84 or 120
+			local inset, side, btn = compact and 16 or 36, compact and 64 or 88, compact and 84 or 120
 			local left = inset + side + 12
-			portrait.Position, portrait.Size = UDim2.fromOffset(inset, 94 - side / 2), UDim2.fromOffset(side, side)
-			add.Position, add.Size = UDim2.new(1, -btn - inset, 0, 74), UDim2.fromOffset(btn, 40)
+			portrait.Position, portrait.Size = UDim2.fromOffset(inset, 92 - side / 2), UDim2.fromOffset(side, side)
+			local right = inset + (compact and 0 or 13)
+			add.Position, add.Size = UDim2.new(1, -btn - right, 0, 72), UDim2.fromOffset(btn, 40)
 			for _, label in ipairs({ display, handle }) do
 				label.Position = UDim2.fromOffset(left, label.Position.Y.Offset)
-				label.Size = UDim2.new(1, -(left + btn + inset + 8), 0, label.Size.Y.Offset)
+				label.Size = UDim2.new(1, -(left + btn + right + 8), 0, label.Size.Y.Offset)
 			end
 			for _, node in ipairs({ stats, title, strip, status }) do
 				node.Position = UDim2.fromOffset(inset, node.Position.Y.Offset)
-				node.Size = UDim2.new(1, -(inset + 12), 0, node.Size.Y.Offset)
+				node.Size = UDim2.new(1, -(inset + 16), 0, node.Size.Y.Offset)
 			end
 		end
 		resize()
@@ -28696,6 +28769,7 @@ do
 				local chip = text(stats, key, tostring(count) .. " " .. spec[2], 0, 0, 0, 32, 15)
 				chip.LayoutOrder, chip.AutomaticSize = i, Enum.AutomaticSize.X
 				chip.BackgroundColor3, chip.BackgroundTransparency = white, 0.90
+				if count == 0 then chip.TextTransparency, chip.BackgroundTransparency = 0.5, 0.94 end
 				local pad = Instance.new("UIPadding", chip)
 				pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 12), UDim.new(0, 12)
 				round(chip, 16)
@@ -28711,17 +28785,17 @@ do
 				return
 			end
 			status.Visible = false
-			strip.CanvasSize = UDim2.fromOffset(#ids * 132 - 11, 0)
+			strip.CanvasSize = UDim2.fromOffset(#ids * 131 - 11, 0)
 			local tiles = {}
 			for i, id in ipairs(ids) do
-				local tile = frame("ImageButton", "Item_" .. tostring(id), strip, (i - 1) * 132, 0, 121, 121, root.ZIndex + 3)
+				local tile = frame("ImageButton", "Item_" .. tostring(id), strip, (i - 1) * 131, 0, 120, 120, root.ZIndex + 3)
 				tile.BackgroundColor3, tile.BackgroundTransparency = white, 0.91
 				tile.Image = "rbxthumb://type=Asset&id=" .. tostring(id) .. "&w=150&h=150"
 				round(tile, 8)
 				tile.Activated:Connect(inspect)
 				tiles[i] = {
-					title = text(tile, "Name", "…", 0, 126, 121, 24, 16, true),
-					price = text(tile, "Price", "", 0, 153, 121, 22, 16),
+					title = text(tile, "Name", "…", 0, 126, 120, 24, 16, true),
+					price = text(tile, "Price", "", 0, 152, 120, 22, 16),
 				}
 			end
 			local index = 0
@@ -28743,22 +28817,69 @@ do
 		end)
 	end
 
-	function UI.openProfile(card)
-		local host = card.root.Parent
-		while host and host ~= Gui and not host:IsA("ScreenGui") do host = host.Parent end
-		if not host or host == Gui then host = Screen end
+	function UI.openProfile(intent)
 		UI.closeProfile()
 		local root = Instance.new("TextButton")
 		root.Name, root.Text, root.AutoButtonColor = "LogicPeopleProfile", "", false
-		root.ZIndex, root.Size, root.BorderSizePixel = 10000, UDim2.fromScale(1, 1), 0
-		root.BackgroundColor3, root.BackgroundTransparency = Color3.fromRGB(7, 10, 16), 0.04
-		local profile = { root = root, card = card }
-		UI.profile, UI.mounts[root] = profile, true
+		root.Modal, root.Active, root.ClipsDescendants = true, true, true
+		root.Position, root.Size = UDim2.fromOffset(5, 13), UDim2.new(1, -10, 1, -20)
+		root.ZIndex, root.BorderSizePixel = 10000, 0
+		root.BackgroundColor3, root.BackgroundTransparency = Color3.fromRGB(0, 0, 2), 0.22
+		Instance.new("UICorner", root).CornerRadius = UDim.new(0, 10)
+		local profile = { root = root, fake = intent.fake, es = intent.es }
+		UI.profile = profile
 		local ok, err = pcall(function()
-			root.Parent = host
+			root.Parent = Screen
 			UI.fillProfile(profile)
 		end)
 		if not ok then UI.closeProfile(); UI.problem(err) end
+	end
+
+	-- MenuClosed may run before Roblox removes the source card. Carry only
+	-- the identity and requested destination across the transition.
+	function UI.finishNavigation(intent)
+		if not intent or UI.navigation ~= intent or GuiService.MenuIsOpen then return end
+		UI.navigation = nil
+		if not UI.active or not Config.PlayerAliasEnabled or not table.find(Alias.fakes, intent.fake) then return end
+		if intent.zone == "name" then UI.openProfile(intent) else Alias.fakeProfile(intent.fake) end
+	end
+
+	function UI.navigate(fake, zone)
+		if UI.navigation then return end
+		local intent = { fake = fake, zone = zone, es = UI.profileSpanish() }
+		UI.navigation = intent
+		task.defer(function()
+			if UI.navigation ~= intent then return end
+			if not GuiService.MenuIsOpen then UI.finishNavigation(intent); return end
+			-- Use the menu's own resume path where the client exposes it.
+			local ok, resumed = pcall(function()
+				local shell = Gui:FindFirstChild("RobloxGui")
+				local modules = shell and shell:FindFirstChild("Modules")
+				local settings = modules and modules:FindFirstChild("Settings")
+				local hub = settings and settings:FindFirstChild("SettingsHub")
+				if not hub or not hub:IsA("ModuleScript") then return false end
+				local controller = require(hub)
+				if UI.navigation ~= intent or not GuiService.MenuIsOpen then return false end
+				controller:SetVisibility(false)
+				return true
+			end)
+			if UI.navigation ~= intent then return end
+			if not (ok and resumed) and GuiService.MenuIsOpen and Flick3DState.windowActive()
+				and not UserInputService:GetFocusedTextBox() and type(keypress) == "function" and type(keyrelease) == "function" then
+				-- One Escape only. Never toggle the menu back open during teardown.
+				local release = keyrelease
+				pcall(keypress, 0x1B)
+				pcall(release, 0x1B)
+			end
+		end)
+		task.delay(0.65, function()
+			if UI.navigation ~= intent then return end
+			if not GuiService.MenuIsOpen then UI.finishNavigation(intent); return end
+			Theme.notify("Larp Tool", intent.es and "Pulsa Esc para continuar." or "Press Esc to continue.")
+		end)
+		task.delay(5, function()
+			if UI.navigation == intent then UI.navigation = nil end
+		end)
 	end
 
 	-- A People card can be one button, several nested buttons, or a frame
@@ -28780,13 +28901,49 @@ do
 		return node == Gui
 	end
 
+	-- Both the press and the hover use this boundary. In the grid, the
+	-- avatar is a square followed by a full-width identity strip. List
+	-- rows instead have a small square portrait at the leading edge.
+	function UI.cardSplit(card)
+		local root = card.root
+		local pos, size = root.AbsolutePosition, root.AbsoluteSize
+		local vertical = size.Y > size.X
+		local seam = vertical and size.X or size.Y
+		for _, label in ipairs(card.names) do
+			local node = label.Parent
+			while node and node ~= root do
+				if node:IsA("GuiObject") and node.Visible then
+					local p, s = node.AbsolutePosition, node.AbsoluteSize
+					if vertical then
+						local top = p.Y - pos.Y
+						if s.X >= size.X * 0.86 and top > size.Y * 0.50 and top < size.Y * 0.86
+							and top + s.Y >= size.Y - 2 then return true, top end
+					else
+						local left = p.X - pos.X
+						if left > 0 and left < size.X * 0.5 and s.Y >= size.Y * 0.85 then return false, left end
+					end
+				end
+				node = node.Parent
+			end
+		end
+		if vertical then
+			seam = math.clamp(seam, size.Y * 0.55, size.Y * 0.82)
+			for _, label in ipairs(card.names) do
+				local y = label.AbsolutePosition.Y - pos.Y
+				if label.Visible and y > size.Y * 0.5 then seam = math.min(seam, y - 2) end
+			end
+		else
+			seam = math.min(seam, size.X * 0.45)
+		end
+		return vertical, seam
+	end
+
 	function UI.cardAt(point)
-		if UI.profile or not GuiService.MenuIsOpen or not point then return end
+		if UI.profile or UI.navigation or not GuiService.MenuIsOpen or not point then return end
 		for root, card in pairs(UI.cards) do
 			if UI.hitNode(root, point) then
-				-- Respect popovers above the roster, even if MouseLeave never fired.
 				local ok, stack = pcall(function() return Gui:GetGuiObjectsAtPosition(point.X, point.Y) end)
-				if ok then
+				if ok and stack then
 					for _, hit in ipairs(stack) do
 						if hit == root or hit:IsDescendantOf(root) then break end
 						if hit.Active and not root:IsDescendantOf(hit) then return end
@@ -28795,76 +28952,82 @@ do
 				for _, node in ipairs(card.friends) do
 					if UI.hitNode(node, point) then return card, "friend" end
 				end
-				for _, node in ipairs(card.names) do
-					if UI.hitNode(node, point) then return card, "name" end
-				end
-				return card, "avatar"
+				local vertical, seam = UI.cardSplit(card)
+				local pos = root.AbsolutePosition
+				local coord = vertical and point.Y - pos.Y or point.X - pos.X
+				return card, coord < seam and "avatar" or "name"
 			end
 		end
 	end
 
+	-- One non-interactive highlight above the roster. Never insert a child
+	-- into a layout or reapply a full-card hover snapshot to a single zone.
+	function UI.hoverLayer(host)
+		local layer = UI.cardLayer
+		if layer and layer.clip.Parent == host then return layer end
+		if layer then layer.clip:Destroy() end
+		local function box(parent, name, z)
+			local frame = Instance.new("Frame")
+			frame.Name, frame.ZIndex = name, z
+			frame.BorderSizePixel, frame.Active, frame.Selectable = 0, false, false
+			frame.BackgroundColor3, frame.BackgroundTransparency = Color3.new(1, 1, 1), 1
+			frame.Parent = parent
+			return frame
+		end
+		local clip = box(host, "LogicPeopleHover", 8000)
+		clip.ClipsDescendants = true
+		local surface = box(clip, "Highlight", 8001)
+		Instance.new("UICorner", surface).CornerRadius = UDim.new(0, 8)
+		local more = box(surface, "More", 8002)
+		more.Size, more.Position = UDim2.fromOffset(15, 4), UDim2.new(1, -34, 0, 26)
+		for i = 0, 2 do
+			local dot = box(more, "Dot", 8003)
+			dot.BackgroundTransparency, dot.Size, dot.Position = 0.04, UDim2.fromOffset(3, 3), UDim2.fromOffset(i * 6, 0)
+			Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+		end
+		layer = { clip = clip, surface = surface, more = more }
+		UI.cardLayer = layer
+		return layer
+	end
+
 	function UI.cardHover(card, zone)
-		local old = UI.hovered
-		if old == card and (not card or card.zone == zone) then return end
-		if old then
-			for node, props in pairs(old.restore) do
-				if node.Parent then
-					for prop, value in pairs(props) do node[prop] = value end
-				end
-			end
-			old.restore, old.zone = {}, nil
-		end
+		if UI.hovered then UI.hovered.zone = nil end
 		UI.hovered = card
-		if not card then return end
+		if not card then
+			if UI.cardLayer then UI.cardLayer.clip.Visible = false end
+			return
+		end
 		card.zone = zone
-		local function paint(node, prop, value)
-			local original = node[prop]
-			if original == nil or original == value then return end
-			local state = card.restore[node] or {}
-			if state[prop] == nil then state[prop] = original end
-			card.restore[node], node[prop] = state, value
-		end
-		local white = Color3.new(1, 1, 1)
-		local function tint(node, strength)
-			local learned = card.view.hover
-			if learned and node == card.surface then
-				local path = Alias.pathOf(card.root, node) .. "|"
-				local applied = false
-				for _, prop in ipairs({ "BackgroundTransparency", "BackgroundColor3", "ImageColor3", "ImageTransparency" }) do
-					local value = learned[path .. prop]
-					if value ~= nil then
-						paint(node, prop, value)
-						applied = true
-					end
-				end
-				if applied then return end
-			end
-			if node.BackgroundTransparency == 1 then
-				paint(node, "BackgroundColor3", white)
-				paint(node, "BackgroundTransparency", 1 - strength)
-			elseif node.BackgroundColor3 then
-				paint(node, "BackgroundColor3", node.BackgroundColor3:Lerp(white, strength))
-			end
-		end
-		-- Paint an existing surface. A new child would become another grid cell.
-		if card.highlight then
-			paint(card.highlight, "Visible", true)
-			if card.highlight:IsA("ImageLabel") and card.highlight.Image ~= "" then
-				paint(card.highlight, "ImageTransparency", 0.90)
-			else
-				tint(card.highlight, 0.10)
-			end
+		local root = card.root
+		local pos, size = root.AbsolutePosition, root.AbsoluteSize
+		local vertical, seam = UI.cardSplit(card)
+		local avatar = zone == "avatar"
+		local x, y, w, h = pos.X, pos.Y, size.X, size.Y
+		if vertical then
+			if avatar then h = seam else y, h = y + seam, h - seam end
 		else
-			tint(card.surface, 0.10)
+			if avatar then w = seam else x, w = x + seam, w - seam end
 		end
-		if zone == "name" then
-			for _, label in ipairs(card.names) do
-				paint(label, "TextColor3", white)
-				paint(label, "TextTransparency", 0)
+		local x1, y1, x2, y2 = x, y, x + w, y + h
+		local node = root.Parent
+		while node and node ~= Gui and not node:IsA("ScreenGui") do
+			if node:IsA("GuiObject") and (node.ClipsDescendants or node:IsA("ScrollingFrame")) then
+				local p, s = node.AbsolutePosition, node.AbsoluteSize
+				x1, y1 = math.max(x1, p.X), math.max(y1, p.Y)
+				x2, y2 = math.min(x2, p.X + s.X), math.min(y2, p.Y + s.Y)
 			end
-		elseif zone == "friend" then
-			for _, button in ipairs(card.friends) do tint(button, 0.16) end
+			node = node.Parent
 		end
+		if x2 <= x1 or y2 <= y1 then UI.cardHover(nil); return end
+		local host = node and node ~= Gui and node or Screen
+		local layer = UI.hoverLayer(host)
+		local origin = host.AbsolutePosition
+		layer.clip.Position = UDim2.fromOffset(x1 - origin.X, y1 - origin.Y)
+		layer.clip.Size = UDim2.fromOffset(x2 - x1, y2 - y1)
+		layer.surface.Position, layer.surface.Size = UDim2.fromOffset(x - x1, y - y1), UDim2.fromOffset(w, h)
+		layer.surface.BackgroundTransparency = zone == "friend" and 0.91 or 0.95
+		layer.more.Visible = avatar and vertical
+		layer.clip.Visible = true
 	end
 
 	function UI.mousePoint()
@@ -28872,25 +29035,23 @@ do
 	end
 
 	function UI.refreshHover()
-		if UI.hoverQueued or not next(UI.cards) or UI.profile then return end
+		if UI.hoverQueued or not next(UI.cards) or UI.profile or UI.navigation then return end
 		UI.hoverQueued = true
 		task.defer(function()
 			UI.hoverQueued = nil
 			if not next(UI.cards) then return end
 			if UI.touching or UI.profile or (UI.press and UI.press.cancelled) then UI.cardHover(nil) return end
-			UI.cardHover(UI.cardAt(UI.mousePoint()))
+			UI.cardHover(UI.cardAt(UI.mouse or UI.mousePoint()))
 		end)
 	end
 
 	function UI.openCard(card, zone)
-		if UI.cards[card.root] ~= card or not GuiService.MenuIsOpen or UI.profile then return end
+		if UI.cards[card.root] ~= card or not GuiService.MenuIsOpen or UI.profile or UI.navigation then return end
 		UI.cardHover(nil)
 		if zone == "friend" then
 			Alias.fakeFriend(card.fake)
-		elseif zone == "name" then
-			UI.openProfile(card)
 		else
-			Alias.fakeProfile(card.fake)
+			UI.navigate(card.fake, zone)
 		end
 	end
 
@@ -28898,6 +29059,7 @@ do
 		local kind = input.UserInputType
 		local touch = kind == Enum.UserInputType.Touch
 		if not touch and kind ~= Enum.UserInputType.MouseButton1 then return end
+		if not touch then UI.mouse = input.Position end
 		if UI.press or UI.profile or not next(UI.cards) then return end
 		local p = input.Position
 		local card, zone = UI.cardAt(p)
@@ -28915,7 +29077,11 @@ do
 	function UI.pointerChanged(input)
 		local press = UI.press
 		local mouse = input.UserInputType == Enum.UserInputType.MouseMovement
-		if mouse then UI.touching = nil; UI.refreshHover() end
+		if mouse then
+			UI.mouse = input.Position
+			UI.touching = nil
+			UI.refreshHover()
+		end
 		if press and ((mouse and not press.touch) or input == press.input) and UI.moved(press, input.Position) then
 			press.cancelled = true
 			UI.cardHover(nil)
@@ -28927,14 +29093,14 @@ do
 		if not press or (press.touch and input ~= press.input)
 			or (not press.touch and input.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
 		UI.press = nil
-		if press.touch then UI.cardHover(nil) else UI.refreshHover() end
+		if press.touch then UI.cardHover(nil) else UI.mouse = input.Position; UI.refreshHover() end
 		if press.cancelled or UI.moved(press, input.Position) then return end
 		local card, zone = UI.cardAt(input.Position)
 		if card == press.card and zone == press.zone then UI.openCard(card, zone) end
 	end
 
 	function UI.wireCard(clone, fake, view)
-		local card = { root = clone, fake = fake, view = view, names = {}, friends = {}, surface = clone, restore = {} }
+		local card = { root = clone, fake = fake, names = {}, friends = {} }
 		UI.cards[clone] = card
 		local nodes = clone:GetDescendants()
 		table.insert(nodes, 1, clone)
@@ -28951,10 +29117,8 @@ do
 					zone = "name"
 				end
 			end
-			if node:IsA("GuiObject") then
-				if name == "hoverbackground" then card.highlight = node end
-				if name == "background" or name == "cardbackground" then card.surface = node end
-			end
+			if node:IsA("GuiObject") and node ~= clone and (name == "morebutton" or name == "ellipsisbutton"
+				or name == "moreoptions" or name == "ellipsis") then node.Visible = false end
 			if node:IsA("GuiButton") then
 				node.AutoButtonColor = false
 				if node ~= clone and name:find("friend", 1, true) then
@@ -28989,8 +29153,11 @@ do
 
 	function Alias.fakeClick(clone, fake, view)
 		if view.area == "menu" then return UI.wireCard(clone, fake, view) end
+		local opening = false
 		local function open()
-			if not UI.mounts[clone] then return end
+			if not UI.mounts[clone] or opening then return end
+			opening = true
+			task.defer(function() opening = false end)
 			Alias.dropTarget = clone
 			local ok, err = pcall(Alias.fakeDrop, fake, clone)
 			Alias.dropTarget = nil
@@ -29326,7 +29493,6 @@ do
 		if card then
 			if UI.hovered == card then UI.cardHover(nil) end
 			if UI.press and UI.press.card == card then UI.press = nil end
-			if UI.profile and UI.profile.card == card then UI.closeProfile() end
 			UI.cards[clone] = nil
 		end
 		for i = #(fake.friendButtons or {}), 1, -1 do
@@ -29373,6 +29539,7 @@ do
 			clone.Name = area == "list" and "LocalFakePlayer" or "LocalFakeLabel"
 			Alias.fakeClick(clone, fake, view)
 			clone.Parent = parent
+			if area == "menu" then UI.refreshHover() end
 			UI.savePath(view.pathKind .. " fake", clone)
 			if area == "list" then task.spawn(pcall, Alias.fakeIcon, clone, fake) end
 			return true
@@ -29537,15 +29704,24 @@ do
 				UI.queue()
 			end
 		end)
-		if GuiService.MenuOpened then UI.signals[3] = GuiService.MenuOpened:Connect(UI.queue) end
-		if GuiService.MenuClosed then
-			UI.signals[4] = GuiService.MenuClosed:Connect(function()
-				UI.press, UI.touching = nil, nil
-				UI.cardHover(nil)
+		if GuiService.MenuOpened then
+			UI.signals[3] = GuiService.MenuOpened:Connect(function()
+				UI.navigation = nil
 				UI.closeProfile()
 				UI.queue()
 			end)
 		end
+		if GuiService.MenuClosed then
+			UI.signals[4] = GuiService.MenuClosed:Connect(function()
+				UI.press, UI.touching, UI.mouse = nil, nil, nil
+				UI.cardHover(nil)
+				if UI.cardLayer then UI.cardLayer.clip:Destroy(); UI.cardLayer = nil end
+				local intent = UI.navigation
+				if intent then task.defer(function() UI.finishNavigation(intent) end) end
+				UI.queue()
+			end)
+		end
+		UI.signals[#UI.signals + 1] = UserInputService.InputBegan:Connect(UI.realRowInput)
 		UI.signals[#UI.signals + 1] = UserInputService.InputBegan:Connect(UI.pointerBegan)
 		UI.signals[#UI.signals + 1] = UserInputService.InputChanged:Connect(UI.pointerChanged)
 		UI.signals[#UI.signals + 1] = UserInputService.InputEnded:Connect(UI.pointerEnded)
@@ -29664,11 +29840,14 @@ do
 	end
 
 	function UI.stop()
+		UI.navigation = nil
 		UI.active, UI.pending, UI.indexing, UI.settling = false, nil, false, nil
-		UI.press, UI.touching = nil, nil
+		UI.press, UI.touching, UI.mouse = nil, nil, nil
 		UI.cardHover(nil)
+		if UI.cardLayer then UI.cardLayer.clip:Destroy(); UI.cardLayer = nil end
 		UI.closeProfile()
 		for _, signal in ipairs(UI.signals) do signal:Disconnect() end
+		UI.restoreDrops()
 		if Alias.dropInput then Alias.dropInput:Disconnect(); Alias.dropInput = nil end
 		if Alias.dropState then Alias.fakeDropClose(true) end
 		for parent, view in pairs(UI.views) do UI.release(parent, view) end
@@ -29746,6 +29925,8 @@ do
 	end
 
 	function Alias.fakeRefresh(fake)
+		if UI.navigation and UI.navigation.fake == fake then UI.navigation = nil end
+		if UI.profile and UI.profile.fake == fake then UI.closeProfile() end
 		fake.tagFor = nil
 		pcall(function()
 			fake.hum.DisplayName = Alias.fakeShown(fake)
@@ -29758,6 +29939,8 @@ do
 	end
 
 	function Alias.fakeRemove(fake)
+		if UI.navigation and UI.navigation.fake == fake then UI.navigation = nil end
+		if UI.profile and UI.profile.fake == fake then UI.closeProfile() end
 		local index = table.find(Alias.fakes, fake)
 		if index then table.remove(Alias.fakes, index) end
 		if Alias.placing and Alias.placing.fake == fake then Alias.placing.finish(false) end
