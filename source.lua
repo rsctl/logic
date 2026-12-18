@@ -27700,7 +27700,7 @@ do
 		local desc = fake.look and A.descOf and A.descOf[fake.look]
 		if desc and pcall(function() GuiService:InspectPlayerFromHumanoidDescription(desc, Alias.fakeShown(fake)) end) then return true end
 		local ok = pcall(function() GuiService:InspectPlayerFromUserId(fake.thumbId or fake.userId) end)
-		if not ok then Theme.notify("Larp Tool", "Roblox could not open the avatar inspector.") end
+		if not ok then UI.problem("Roblox could not open the avatar inspector.") end
 		return ok
 	end
 
@@ -27730,14 +27730,6 @@ do
 	function Alias.fakeFriend(fake)
 		fake.friend = not fake.friend or nil
 		Alias.fakeFriendIcons(fake)
-		pcall(function()
-			game:GetService("StarterGui"):SetCore("SendNotification", {
-				Title = fake.friend and "Friend Request Sent" or "Friend Request Canceled",
-				Text = Alias.fakeShown(fake) .. " (@" .. fake.name .. ")",
-				Icon = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150",
-				Duration = 4,
-			})
-		end)
 	end
 
 	function Alias.fakeFriendIcons(fake)
@@ -27746,7 +27738,7 @@ do
 				if d:IsA("TextLabel") then
 					local family = ""
 					pcall(function() family = d.FontFace.Family end)
-					if family:find("BuilderIcons", 1, true) then
+					if d:GetAttribute("LogicGlyph") or family:find("BuilderIcons", 1, true) then
 						d:SetAttribute("LogicGlyph", d:GetAttribute("LogicGlyph") or d.Text)
 						d.Text = fake.friend and "person-clock" or d:GetAttribute("LogicGlyph")
 					end
@@ -27915,7 +27907,17 @@ do
 		return conn
 	end
 
+	-- A closing slide is still visible even after the selected entry was cleared.
+	function Alias.cancelExit()
+		local exit = Alias.dropExit
+		if not exit then return end
+		Alias.dropExit = nil
+		if exit.conn then exit.conn:Disconnect() end
+		exit.root:Destroy()
+	end
+
 	function Alias.fakeDropClose(instant)
+		if instant then Alias.cancelExit() end
 		local st = Alias.dropState
 		Alias.dropState = nil
 		Alias.fakeDropFrame = nil
@@ -27928,7 +27930,12 @@ do
 			pcall(function() root:Destroy() end)
 			return
 		end
-		Alias.slide(st.inner, st.inner.Position.X.Scale, 1, function() root:Destroy() end)
+		Alias.cancelExit()
+		local exit = { root = root }
+		Alias.dropExit = exit
+		exit.conn = Alias.slide(st.inner, st.inner.Position.X.Scale, 1, function()
+			if Alias.dropExit == exit then Alias.cancelExit() end
+		end)
 	end
 
 	function Alias.dropOpened(fake, root, inner, anchor)
@@ -27956,14 +27963,9 @@ do
 				end
 				local t = input.UserInputType
 				if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
-				local at = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
-				local function inside(g)
-					if not (g and g.Parent) then return false end
-					local p, sz = g.AbsolutePosition, g.AbsoluteSize
-					return at.X >= p.X and at.X <= p.X + sz.X and at.Y >= p.Y and at.Y <= p.Y + sz.Y
-				end
-				if inside(st.inner) then return end
-				for row in pairs(UI.mounts) do if inside(row) then return end end
+				local at = input.Position
+				if UI.hitNode(st.inner, at) then return end
+				for row in pairs(UI.mounts) do if UI.hitNode(row, at) then return end end
 				Alias.fakeDropClose()
 			end)
 		end
@@ -28174,6 +28176,29 @@ do
 				end
 			end
 		end
+		-- Keep the original header art and corner radii when available.
+		local function corners(node)
+			if node and node:IsA("GuiObject") and not node:FindFirstChildOfClass("UICorner") then
+				Instance.new("UICorner", node).CornerRadius = UDim.new(0, 4)
+			end
+		end
+		corners(copy:FindFirstChild("InnerFrame", true) or copy)
+		corners(header)
+		if header and header:IsA("GuiObject") then header.ClipsDescendants = true end
+		local last = UI.actions(copy).report
+		if last then corners(last.row) end
+		if header then
+			for _, d in ipairs(header:GetDescendants()) do
+				if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and (UI.portrait(d) or UI.avatarId(d.Image)) then
+					d.ScaleType = Enum.ScaleType.Crop
+					local kind = d.Image:lower():find("type=avatarbust", 1, true) and "AvatarBust" or "AvatarHeadShot"
+					d.Image = "rbxthumb://type=" .. kind .. "&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=420&h=420"
+					if d.Size.Y.Offset > 64 and d.Size.Y.Scale == 0 and d.AnchorPoint.Y == 0 and d.Position.Y.Scale == 0 and d.Position.Y.Offset == 0 then
+						d.Position = UDim2.new(d.Position.X.Scale, d.Position.X.Offset, 0, (64 - d.Size.Y.Offset) / 2)
+					end
+				end
+			end
+		end
 		local delta = step * added
 		local node = container
 		while node and node ~= copy.Parent do
@@ -28303,7 +28328,7 @@ do
 	-- Roblox can reuse a dropdown. Return it to Roblox when a real entry
 	-- is selected, not when the local popup is merely clicked away.
 	function UI.realRowInput(input)
-		if not next(UI.dismissed) then return end
+		if not (Alias.dropState or Alias.dropExit or next(UI.dismissed)) then return end
 		local t = input.UserInputType
 		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
 		if GuiService.MenuIsOpen or UI.profile then return end
@@ -28313,12 +28338,34 @@ do
 		for clone in pairs(UI.mounts) do
 			if UI.hitNode(clone, point) then return end
 		end
+		local function handoff()
+			Alias.fakeDropClose(true)
+			UI.restoreDrops()
+		end
+		local ok, stack = pcall(function() return Gui:GetGuiObjectsAtPosition(point.X, point.Y) end)
+		if ok and stack then
+			for _, hit in ipairs(stack) do
+				local list = UI.listRoot(hit)
+				if list and not UI.ours(hit) then
+					local node = hit
+					while node and node ~= list do
+						local name = node.Name:lower()
+						if node:IsA("GuiObject") and (name:match("^playerentry_") or name:match("^playerlabel")
+							or node:GetAttribute("UserId") or node:GetAttribute("PlayerId")) and UI.hitNode(node, point) then
+							handoff()
+							return
+						end
+						node = node.Parent
+					end
+				end
+			end
+		end
 		for parent, view in pairs(UI.views) do
 			if view.area == "list" then
 				for _, row in ipairs(parent:GetChildren()) do
 					if row:IsA("GuiObject") and not UI.ours(row) and UI.hitNode(row, point)
 						and (row == view.row or row.Name:lower():match("^playerentry_") or UI.tabLeaf(view, row)) then
-						UI.restoreDrops()
+						handoff()
 						return
 					end
 				end
@@ -28334,10 +28381,6 @@ do
 		if not Alias.dropTemplate then UI.sync() end
 		if anchor then UI.dismissLeaderboard(anchor) end
 		if Alias.fakeDropReal(fake, anchor) then return end
-		if not UI.menuHint then
-			UI.menuHint = true
-			Theme.notify("Fake Players", "Open your own leaderboard menu once to use its layout.")
-		end
 		local ok, err = pcall(Alias.fakeDropCopy, fake, anchor)
 		if not ok then UI.problem(err) end
 	end
@@ -28425,12 +28468,21 @@ do
 		header.ClipsDescendants = true
 		header.ZIndex = 402
 		header.Parent = box
+		Instance.new("UICorner", header).CornerRadius = UDim.new(0, 5)
+		-- Keep the lower edge flush with the action separator.
+		local edge = Instance.new("Frame")
+		edge.Name, edge.BorderSizePixel = "HeaderEdge", 0
+		edge.BackgroundColor3, edge.BackgroundTransparency = header.BackgroundColor3, header.BackgroundTransparency
+		edge.Position, edge.Size = UDim2.new(0, 0, 1, -5), UDim2.new(1, 0, 0, 5)
+		edge.ZIndex, edge.Parent = header.ZIndex, header
 		local thumb = Instance.new("ImageLabel")
 		thumb.Name = "Avatar"
-		thumb.Size = UDim2.fromOffset(96, 96)
+		thumb.Size = UDim2.fromOffset(96, headH)
+		thumb.ScaleType = Enum.ScaleType.Crop
+		Instance.new("UICorner", thumb).CornerRadius = UDim.new(0, 5)
 		thumb.BackgroundTransparency = 1
 		thumb.BorderSizePixel = 0
-		thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=150&h=150"
+		thumb.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=420&h=420"
 		thumb.ZIndex = 403
 		thumb.Parent = header
 		local fade = Instance.new("UIGradient")
@@ -28473,6 +28525,7 @@ do
 			row.Text = ""
 			row.ZIndex = 402
 			row.Parent = box
+			if i == #items then Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4) end
 			row.MouseEnter:Connect(function() row.BackgroundTransparency = 0.92 end)
 			row.MouseLeave:Connect(function() row.BackgroundTransparency = 1 end)
 			local at = UDim2.fromOffset(16, (itemH - 26) / 2)
@@ -28653,14 +28706,123 @@ do
 		return ok and locale:sub(1, 2):lower() == "es"
 	end
 
+	-- A profile preview is mounted lazily. Keep only detached visuals, never
+	-- a donor's actions, account, inventory or its scrolling position.
+	function UI.profileTitle(t)
+		return t == "currently wearing" or t == "ropa actual" or t == "atuendo actual"
+	end
+
+	function UI.clearSkin()
+		local skin = UI.profileSkin
+		if skin then
+			for _, piece in pairs(skin.parts) do piece:Destroy() end
+			UI.profileSkin = nil
+		end
+	end
+
+	function UI.profilePiece(node)
+		local copy = UI.capture(node)
+		if not copy then return end
+		for _, child in ipairs(copy:GetChildren()) do
+			if child:IsA("UICorner") or child:IsA("UIStroke") or child:IsA("UIGradient") then
+				for _, nested in ipairs(child:GetChildren()) do nested:Destroy() end
+			else
+				child:Destroy()
+			end
+		end
+		copy.Archivable, copy.Visible = true, true
+		copy.AnchorPoint, copy.AutomaticSize = Vector2.new(0, 0), Enum.AutomaticSize.None
+		copy.AutoLocalize = false
+		if copy:IsA("TextLabel") or copy:IsA("TextButton") then
+			copy.Text, copy.RichText, copy.TextScaled = "", false, false
+		elseif copy:IsA("ImageLabel") or copy:IsA("ImageButton") then
+			copy.Image = ""
+		end
+		if copy:IsA("GuiButton") then copy.Modal = false end
+		for _, key in ipairs({ "PlayerId", "UserId", "Username", "DisplayName", "AssetId" }) do copy:SetAttribute(key, nil) end
+		return copy
+	end
+
+	function UI.learnProfile(title)
+		if UI.ours(title) or not Alias.onScreen(title) or UI.listRoot(title) then return end
+		local panel = title.Parent
+		while panel and panel ~= Gui and not panel:IsA("LayerCollector") do
+			if panel:IsA("GuiObject") and panel.AbsoluteSize.X >= 260 and panel.AbsoluteSize.Y >= 255 then
+				local size = panel.AbsoluteSize
+				local previous = UI.profileSkin
+				if previous and previous.live == title and previous.size.X == size.X and previous.size.Y == size.Y then return end
+				local nodes = panel:GetDescendants()
+				if #nodes > 900 then return end
+				local parts = { Panel = panel, CurrentOutfit = title }
+				local labels, socials, handles = {}, 0, 0
+				local ty = title.AbsolutePosition.Y
+				for _, d in ipairs(nodes) do
+					if d:IsA("GuiObject") and d.Visible and d ~= title then
+						local y = d.AbsolutePosition.Y
+						if d:IsA("TextLabel") or d:IsA("TextButton") then
+							local t = UI.text(d)
+							if t == "in this server" or t == "en este servidor" then return end
+							if y < ty and t ~= "" then
+								if t:match("^@[%w_]+$") then
+									handles, parts.Username = handles + 1, d
+								elseif t == "add" or t == "añadir" then
+									parts.Friend = d
+								elseif t:find("friend", 1, true) or t:find("amigo", 1, true)
+									or t:find("follow", 1, true) or t:find("seguidor", 1, true) or t:find("siguiendo", 1, true) then
+									socials, parts.Stat = socials + 1, d
+								else
+									labels[#labels + 1] = d
+								end
+							end
+						elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
+							local w = d.AbsoluteSize.X
+							if y < ty and (UI.portrait(d) or UI.avatarId(d.Image) or (w >= 58 and w <= 110 and math.abs(w - d.AbsoluteSize.Y) < 3)) then
+								parts.Headshot = d
+							elseif y > ty and w >= 80 and w <= 170 and not parts.Tile then
+								parts.Tile = d
+							end
+						end
+					end
+				end
+				if handles == 1 and parts.Headshot and socials >= 2 then
+					local u = parts.Username.AbsolutePosition
+					local best = 64
+					for _, d in ipairs(labels) do
+						local p = d.AbsolutePosition
+						local dist = math.abs(p.X - u.X) + math.abs(u.Y - p.Y - 23)
+						if p.Y < u.Y and dist < best then parts.DisplayName, best = d, dist end
+					end
+					local skin = { parts = {}, live = title, size = size, layout = {} }
+					for name, node in pairs(parts) do
+						local piece = UI.profilePiece(node)
+						if piece then
+							skin.parts[name] = piece
+							local offset, dims = node.AbsolutePosition - panel.AbsolutePosition, node.AbsoluteSize
+							skin.layout[name] = { x = offset.X, y = offset.Y, w = dims.X, h = dims.Y }
+						end
+					end
+					UI.clearSkin()
+					UI.profileSkin = skin
+					UI.savePath("People profile", panel)
+					return
+				end
+			end
+			panel = panel.Parent
+		end
+	end
+
+
 	function UI.fillProfile(profile)
 		local fake, root = profile.fake, profile.root
-		local es = profile.es
+		local es, skin = profile.es, UI.profileSkin
+		local parts = skin and skin.parts or {}
 		local function active()
 			return UI.profile == profile and root.Parent and UI.active
 		end
 		local function frame(class, name, parent, x, y, w, h, z)
-			local node = Instance.new(class)
+			local art = parts[name] or (name:match("^Item_") and parts.Tile)
+				or ((name == "friends" or name == "followers" or name == "followings") and parts.Stat)
+			local node = art and art:IsA(class) and art:Clone() or Instance.new(class)
 			node.Name, node.BackgroundTransparency, node.BorderSizePixel = name, 1, 0
 			node.Position, node.Size, node.ZIndex = UDim2.fromOffset(x, y), UDim2.fromOffset(w, h), z or root.ZIndex + 2
 			if node:IsA("TextButton") then node.Text = "" end
@@ -28668,24 +28830,40 @@ do
 			return node
 		end
 		local function round(node, r)
-			Instance.new("UICorner", node).CornerRadius = UDim.new(0, r)
+			if not node:FindFirstChildOfClass("UICorner") then Instance.new("UICorner", node).CornerRadius = UDim.new(0, r) end
 		end
 		local regular, bold = Alias.fakeFont(Enum.FontWeight.Regular), Alias.fakeFont(Enum.FontWeight.Bold)
 		local white = Color3.fromRGB(247, 247, 248)
 		local function text(parent, name, value, x, y, w, h, size, strong)
 			local label = frame("TextLabel", name, parent, x, y, w, h, root.ZIndex + 4)
+			label.TextTransparency = 0
 			label.Text, label.TextSize, label.TextColor3 = value, size, white
 			label.TextXAlignment, label.TextTruncate = Enum.TextXAlignment.Left, Enum.TextTruncate.AtEnd
 			local face = strong and bold or regular
-			if face then label.FontFace = face end
+			local donor = parts[name]
+			if donor and (donor.TextSize or 0) >= 10 then
+				label.FontFace, label.TextSize, label.TextColor3 = donor.FontFace, donor.TextSize, donor.TextColor3
+			elseif face then label.FontFace = face end
 			return label
 		end
-		local body = frame("ScrollingFrame", "ProfileContent", root, 0, 0, 0, 0)
+		local canvas = root
+		local panel = parts.Panel
+		if panel and (panel:IsA("Frame") or panel:IsA("CanvasGroup") or panel:IsA("ScrollingFrame")) then
+			canvas = panel:Clone()
+			canvas.Name, canvas.Position, canvas.Size = "ProfilePanel", UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1)
+			if canvas:IsA("ScrollingFrame") then
+				canvas.ScrollingEnabled, canvas.CanvasPosition = false, Vector2.new(0, 0)
+				canvas.CanvasSize, canvas.ScrollBarThickness = UDim2.fromOffset(0, 0), 0
+			elseif canvas:IsA("CanvasGroup") then canvas.GroupTransparency = 0 end
+			canvas.ZIndex, canvas.Parent = root.ZIndex + 1, root
+			if (canvas.BackgroundTransparency or 1) < 0.6 then root.BackgroundTransparency = 1 end
+		end
+		local body = frame("ScrollingFrame", "ProfileContent", canvas, 0, 0, 0, 0)
 		body.Size = UDim2.fromScale(1, 1)
 		body.ScrollingDirection, body.ScrollBarThickness = Enum.ScrollingDirection.Y, 4
 		body.CanvasSize = UDim2.fromOffset(0, 455)
-		local back = frame("TextButton", "Back", body, 0, 4, 36, 40)
-		local arrow = text(back, "Chevron", "‹", -5, -2, 36, 40, 32)
+		local back = frame("TextButton", "Back", body, 6, 4, 36, 40)
+		local arrow = text(back, "Chevron", "‹", 0, -2, 36, 40, 32)
 		arrow.TextXAlignment = Enum.TextXAlignment.Center
 		back.Activated:Connect(UI.closeProfile)
 		local portrait = frame("ImageButton", "Headshot", body, 36, 48, 88, 88)
@@ -28728,10 +28906,13 @@ do
 		local function resize()
 			local width = root.AbsoluteSize.X
 			local compact = width < 510
-			local inset, side, btn = compact and 16 or 36, compact and 64 or 88, compact and 84 or 120
+			local inset, side, btn = compact and 16 or 48, compact and 64 or 88, compact and 84 or 120
+			local layout = skin and skin.layout
+			local match = layout and not compact and math.abs(width - skin.size.X) <= 48
+			if match and layout.Headshot.x >= 12 and layout.Headshot.x <= 72 then inset = layout.Headshot.x end
 			local left = inset + side + 12
 			portrait.Position, portrait.Size = UDim2.fromOffset(inset, 92 - side / 2), UDim2.fromOffset(side, side)
-			local right = inset + (compact and 0 or 13)
+			local right = inset
 			add.Position, add.Size = UDim2.new(1, -btn - right, 0, 72), UDim2.fromOffset(btn, 40)
 			for _, label in ipairs({ display, handle }) do
 				label.Position = UDim2.fromOffset(left, label.Position.Y.Offset)
@@ -28739,7 +28920,19 @@ do
 			end
 			for _, node in ipairs({ stats, title, strip, status }) do
 				node.Position = UDim2.fromOffset(inset, node.Position.Y.Offset)
-				node.Size = UDim2.new(1, -(inset + 16), 0, node.Size.Y.Offset)
+				node.Size = UDim2.new(1, -(inset + 4), 0, node.Size.Y.Offset)
+			end
+			if match then
+				for _, node in ipairs({ portrait, display, handle, title }) do
+					local rect = layout[node.Name]
+					if rect and rect.x >= 0 and rect.x < width * 0.45 and rect.y >= 0 and rect.y < 270 then
+						node.Position = UDim2.fromOffset(rect.x, rect.y)
+					end
+				end
+				local tile = layout.Tile
+				if tile and tile.y > 200 and tile.y < 310 then
+					strip.Position, status.Position = UDim2.fromOffset(inset, tile.y), UDim2.fromOffset(inset, tile.y)
+				end
 			end
 		end
 		resize()
@@ -28789,6 +28982,7 @@ do
 			local tiles = {}
 			for i, id in ipairs(ids) do
 				local tile = frame("ImageButton", "Item_" .. tostring(id), strip, (i - 1) * 131, 0, 120, 120, root.ZIndex + 3)
+				tile.ClipsDescendants = false
 				tile.BackgroundColor3, tile.BackgroundTransparency = white, 0.91
 				tile.Image = "rbxthumb://type=Asset&id=" .. tostring(id) .. "&w=150&h=150"
 				round(tile, 8)
@@ -28822,7 +29016,16 @@ do
 		local root = Instance.new("TextButton")
 		root.Name, root.Text, root.AutoButtonColor = "LogicPeopleProfile", "", false
 		root.Modal, root.Active, root.ClipsDescendants = true, true, true
-		root.Position, root.Size = UDim2.fromOffset(5, 13), UDim2.new(1, -10, 1, -20)
+		-- Center the preview on large displays. Keep it scrollable on small ones.
+		root.Size = UDim2.new(1, -25, 1, -43)
+		local bounds = Instance.new("UISizeConstraint")
+		local skin = UI.profileSkin
+		local w, h = 840, 734
+		if skin and skin.size.X >= 510 and skin.size.Y >= 450 then
+			w, h = math.min(1024, skin.size.X), math.min(900, skin.size.Y)
+		end
+		bounds.MaxSize, bounds.Parent = Vector2.new(w, h), root
+		root.AnchorPoint, root.Position = Vector2.new(0.5, 0.5), UDim2.new(0.5, 2.5, 0.5, 3.5)
 		root.ZIndex, root.BorderSizePixel = 10000, 0
 		root.BackgroundColor3, root.BackgroundTransparency = Color3.fromRGB(0, 0, 2), 0.22
 		Instance.new("UICorner", root).CornerRadius = UDim.new(0, 10)
@@ -28832,7 +29035,16 @@ do
 			root.Parent = Screen
 			UI.fillProfile(profile)
 		end)
-		if not ok then UI.closeProfile(); UI.problem(err) end
+		if not ok then
+			UI.closeProfile()
+			if UI.profileSkin then
+				-- A stale template from a different menu layout must not block the preview.
+				UI.clearSkin()
+				UI.openProfile(intent)
+			else
+				UI.problem(err)
+			end
+		end
 	end
 
 	-- MenuClosed may run before Roblox removes the source card. Carry only
@@ -28848,10 +29060,26 @@ do
 		if UI.navigation then return end
 		local intent = { fake = fake, zone = zone, es = UI.profileSpanish() }
 		UI.navigation = intent
+		local function pending()
+			if UI.navigation ~= intent then return false end
+			if GuiService.MenuIsOpen then return true end
+			UI.finishNavigation(intent)
+			return false
+		end
+		-- Only one Escape, even when a hub returns success but leaves the
+		-- menu open. A late callback cannot close a newly opened menu.
+		local function resume()
+			if not pending() or intent.sent or not Flick3DState.windowActive() or UserInputService:GetFocusedTextBox() then return end
+			if type(keypress) == "function" and type(keyrelease) == "function" then
+				intent.sent = true
+				local release = keyrelease
+				pcall(keypress, 0x1B)
+				-- Release even if MenuClosed has already consumed the intent.
+				task.delay(0.04, function() pcall(release, 0x1B) end)
+			end
+		end
 		task.defer(function()
-			if UI.navigation ~= intent then return end
-			if not GuiService.MenuIsOpen then UI.finishNavigation(intent); return end
-			-- Use the menu's own resume path where the client exposes it.
+			if not pending() then return end
 			local ok, resumed = pcall(function()
 				local shell = Gui:FindFirstChild("RobloxGui")
 				local modules = shell and shell:FindFirstChild("Modules")
@@ -28859,26 +29087,17 @@ do
 				local hub = settings and settings:FindFirstChild("SettingsHub")
 				if not hub or not hub:IsA("ModuleScript") then return false end
 				local controller = require(hub)
-				if UI.navigation ~= intent or not GuiService.MenuIsOpen then return false end
+				if not pending() or intent.sent then return false end
+				if not controller.SetVisibility and controller.HubRef then controller = controller.HubRef end
 				controller:SetVisibility(false)
 				return true
 			end)
-			if UI.navigation ~= intent then return end
-			if not (ok and resumed) and GuiService.MenuIsOpen and Flick3DState.windowActive()
-				and not UserInputService:GetFocusedTextBox() and type(keypress) == "function" and type(keyrelease) == "function" then
-				-- One Escape only. Never toggle the menu back open during teardown.
-				local release = keyrelease
-				pcall(keypress, 0x1B)
-				pcall(release, 0x1B)
-			end
+			if not ok or not resumed then resume() else pending() end
 		end)
-		task.delay(0.65, function()
-			if UI.navigation ~= intent then return end
-			if not GuiService.MenuIsOpen then UI.finishNavigation(intent); return end
-			Theme.notify("Larp Tool", intent.es and "Pulsa Esc para continuar." or "Press Esc to continue.")
-		end)
+		task.delay(0.4, resume)
+		task.delay(0.7, pending)
 		task.delay(5, function()
-			if UI.navigation == intent then UI.navigation = nil end
+			if pending() then UI.navigation = nil; UI.refreshHover() end
 		end)
 	end
 
@@ -28954,6 +29173,10 @@ do
 				end
 				local vertical, seam = UI.cardSplit(card)
 				local pos = root.AbsolutePosition
+				if vertical and point.X >= pos.X + root.AbsoluteSize.X - 48 and point.X < pos.X + root.AbsoluteSize.X - 8
+					and point.Y >= pos.Y + 8 and point.Y < pos.Y + math.min(48, seam) then
+					return card, "more"
+				end
 				local coord = vertical and point.Y - pos.Y or point.X - pos.X
 				return card, coord < seam and "avatar" or "name"
 			end
@@ -28979,10 +29202,12 @@ do
 		local surface = box(clip, "Highlight", 8001)
 		Instance.new("UICorner", surface).CornerRadius = UDim.new(0, 8)
 		local more = box(surface, "More", 8002)
-		more.Size, more.Position = UDim2.fromOffset(15, 4), UDim2.new(1, -34, 0, 26)
+		more.Size, more.Position = UDim2.fromOffset(40, 40), UDim2.new(1, -48, 0, 8)
+		more.BackgroundColor3 = Color3.fromRGB(53, 54, 62)
+		Instance.new("UICorner", more).CornerRadius = UDim.new(0, 8)
 		for i = 0, 2 do
 			local dot = box(more, "Dot", 8003)
-			dot.BackgroundTransparency, dot.Size, dot.Position = 0.04, UDim2.fromOffset(3, 3), UDim2.fromOffset(i * 6, 0)
+			dot.BackgroundTransparency, dot.Size, dot.Position = 0.04, UDim2.fromOffset(3, 3), UDim2.fromOffset(13 + i * 6, 18)
 			Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
 		end
 		layer = { clip = clip, surface = surface, more = more }
@@ -28991,19 +29216,30 @@ do
 	end
 
 	function UI.cardHover(card, zone)
-		if UI.hovered then UI.hovered.zone = nil end
+		if UI.hovered then
+			if UI.hovered.add and UI.hovered.add.Parent then UI.hovered.add.BackgroundColor3 = Color3.fromRGB(48, 49, 57) end
+			UI.hovered.zone = nil
+		end
 		UI.hovered = card
 		if not card then
 			if UI.cardLayer then UI.cardLayer.clip.Visible = false end
 			return
 		end
 		card.zone = zone
+		if zone == "friend" and card.add then card.add.BackgroundColor3 = Color3.fromRGB(69, 70, 78) end
 		local root = card.root
 		local pos, size = root.AbsolutePosition, root.AbsoluteSize
 		local vertical, seam = UI.cardSplit(card)
-		local avatar = zone == "avatar"
+		local avatar = zone == "avatar" or zone == "more"
 		local x, y, w, h = pos.X, pos.Y, size.X, size.Y
-		if vertical then
+		if zone == "friend" then
+			for _, friend in ipairs(card.friends) do
+				if friend.Visible then
+					x, y, w, h = friend.AbsolutePosition.X, friend.AbsolutePosition.Y, friend.AbsoluteSize.X, friend.AbsoluteSize.Y
+					break
+				end
+			end
+		elseif vertical then
 			if avatar then h = seam else y, h = y + seam, h - seam end
 		else
 			if avatar then w = seam else x, w = x + seam, w - seam end
@@ -29025,7 +29261,9 @@ do
 		layer.clip.Position = UDim2.fromOffset(x1 - origin.X, y1 - origin.Y)
 		layer.clip.Size = UDim2.fromOffset(x2 - x1, y2 - y1)
 		layer.surface.Position, layer.surface.Size = UDim2.fromOffset(x - x1, y - y1), UDim2.fromOffset(w, h)
-		layer.surface.BackgroundTransparency = zone == "friend" and 0.91 or 0.95
+		layer.surface.BackgroundTransparency = (zone == "more" or zone == "friend") and 1 or 0.95
+		layer.more.BackgroundTransparency = zone == "more" and 0 or 1
+		if zone == "friend" and not card.add then layer.surface.BackgroundTransparency = 0.91 end
 		layer.more.Visible = avatar and vertical
 		layer.clip.Visible = true
 	end
@@ -29040,6 +29278,7 @@ do
 		task.defer(function()
 			UI.hoverQueued = nil
 			if not next(UI.cards) then return end
+			for _, card in pairs(UI.cards) do UI.placeFriend(card) end
 			if UI.touching or UI.profile or (UI.press and UI.press.cancelled) then UI.cardHover(nil) return end
 			UI.cardHover(UI.cardAt(UI.mouse or UI.mousePoint()))
 		end)
@@ -29099,8 +29338,93 @@ do
 		if card == press.card and zone == press.zone then UI.openCard(card, zone) end
 	end
 
+	-- Self cards typically have no friend action. Reuse an existing button
+	-- if present; otherwise keep the extra control out of the grid layout.
+	function UI.friendButton(card)
+		local parent = card.root
+		if parent:FindFirstChildWhichIsA("UIGridStyleLayout") then
+			parent = card.names[1]
+			if not parent then return end
+			local ancestor = parent.Parent
+			while ancestor and ancestor ~= card.root do
+				if ancestor:IsA("GuiObject") and not ancestor:FindFirstChildWhichIsA("UIGridStyleLayout") then parent = ancestor end
+				ancestor = ancestor.Parent
+			end
+			-- Only relax clipping within the cloned card, never the roster.
+			ancestor = parent
+			while ancestor and ancestor ~= card.root do
+				if ancestor:IsA("GuiObject") then ancestor.ClipsDescendants = false end
+				ancestor = ancestor.Parent
+			end
+		end
+		local button = Instance.new("TextButton")
+		button.Name, button.Text, button.AutoButtonColor = "LogicAddFriend", "", false
+		button.ZIndex, button.BorderSizePixel = math.max(10, parent.ZIndex + 2), 0
+		button.Size, button.Position = UDim2.fromOffset(40, 40), UDim2.new(1, -48, 1, -8)
+		button.AnchorPoint = Vector2.new(0, 1)
+		button.BackgroundColor3, button.BackgroundTransparency = Color3.fromRGB(48, 49, 57), 0.03
+		Instance.new("UICorner", button).CornerRadius = UDim.new(0, 8)
+		local icon = Alias.fakeGlyph(button, "person-plus", 24, UDim2.new(0.5, -12, 0.5, -12))
+		icon.Size, icon.ZIndex = UDim2.fromOffset(24, 24), button.ZIndex + 1
+		icon:SetAttribute("LogicGlyph", "person-plus")
+		if icon.Text == "" then
+			icon.Visible = false
+			Alias.friendOutline(button, icon.Position, button.ZIndex + 1)
+		end
+		button.Parent = parent
+		card.add = button
+		table.insert(card.friends, button)
+		card.fake.friendButtons = card.fake.friendButtons or {}
+		table.insert(card.fake.friendButtons, button)
+		button.Activated:Connect(function(input)
+			if input and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1) then return end
+			UI.openCard(card, "friend")
+		end)
+	end
+
+	function UI.placeFriend(card)
+		local root, button = card.root, card.add
+		if not button or not button.Parent or not root.Parent then return end
+		local p, size = root.AbsolutePosition, root.AbsoluteSize
+		local parent = button.Parent
+		local offset = parent.AbsolutePosition - p
+		local last = card.placed
+		if last and last.w == size.X and last.h == size.Y and last.x == offset.X and last.y == offset.Y then return end
+		card.placed = { w = size.X, h = size.Y, x = offset.X, y = offset.Y }
+		local vertical, seam = UI.cardSplit(card)
+		local height = vertical and (size.Y - seam) or size.Y
+		local side = math.min(40, height - 8)
+		button.Visible = side >= 24 and size.X >= 96
+		if not button.Visible then return end
+		local x, y = p.X + size.X - side - 8, p.Y + size.Y - (height - side) / 2
+		button.Position = UDim2.fromOffset(x - parent.AbsolutePosition.X, y - parent.AbsolutePosition.Y)
+		button.Size = UDim2.fromOffset(side, side)
+		for _, label in ipairs(card.names) do
+			local available = math.floor(x - label.AbsolutePosition.X - 4)
+			if available > 16 and (label.AbsoluteSize.X > available or card.widths[label]) then
+				card.widths[label] = true
+				label.TextTruncate = Enum.TextTruncate.AtEnd
+				label.Size = UDim2.new(0, available, label.Size.Y.Scale, label.Size.Y.Offset)
+			end
+		end
+	end
+
+	function UI.cardControl(button)
+		local name = button.Name:lower()
+		if name:find("friend", 1, true) or name:find("connection", 1, true) then return "friend" end
+		if name == "morebutton" or name == "ellipsisbutton" or name == "moreoptions" or name == "ellipsis" then return "more" end
+		for _, icon in ipairs(button:GetDescendants()) do
+			if icon:IsA("TextLabel") and icon:FindFirstAncestorWhichIsA("GuiButton") == button then
+				local glyph = UI.text(icon)
+				if glyph == "person-plus" or glyph == "person-clock" then return "friend" end
+				if glyph == "more-horizontal" or glyph == "ellipsis" then return "more" end
+			end
+		end
+	end
+
+
 	function UI.wireCard(clone, fake, view)
-		local card = { root = clone, fake = fake, names = {}, friends = {} }
+		local card = { root = clone, fake = fake, names = {}, friends = {}, widths = {} }
 		UI.cards[clone] = card
 		local nodes = clone:GetDescendants()
 		table.insert(nodes, 1, clone)
@@ -29121,7 +29445,11 @@ do
 				or name == "moreoptions" or name == "ellipsis") then node.Visible = false end
 			if node:IsA("GuiButton") then
 				node.AutoButtonColor = false
-				if node ~= clone and name:find("friend", 1, true) then
+				local control = node ~= clone and UI.cardControl(node)
+				if control == "more" then
+					node.Visible = false
+				elseif control == "friend" then
+					node.Visible = true
 					zone = "friend"
 					card.friends[#card.friends + 1] = node
 					fake.friendButtons = fake.friendButtons or {}
@@ -29134,6 +29462,12 @@ do
 					if input and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1) then return end
 					UI.openCard(card, zone or "avatar")
 				end)
+			end
+		end
+		if #card.friends == 0 then
+			UI.friendButton(card)
+			for _, label in ipairs(card.names) do
+				label:GetPropertyChangedSignal("AbsolutePosition"):Connect(UI.refreshHover)
 			end
 		end
 		clone.InputBegan:Connect(UI.pointerBegan)
@@ -29645,7 +29979,7 @@ do
 			local t = UI.text(item)
 			if t == "in this server" or t == "en este servidor" or name:find("inthisserver", 1, true) then UI.headings[item] = true end
 			local scope = UI.scope(item)
-			if list or (scope and scope ~= "auto") or t:find("@", 1, true) or name:find("name", 1, true)
+			if UI.profileTitle(t) or list or (scope and scope ~= "auto") or t:find("@", 1, true) or name:find("name", 1, true)
 				or t == "" or t == LocalPlayer.DisplayName:lower() or t == LocalPlayer.Name:lower() then UI.inputs[item] = true end
 		end
 		if UI.inputs[item] or UI.drop[item] or UI.headings[item] then UI.queue() end
@@ -29699,6 +30033,7 @@ do
 			if UI.active then pcall(UI.observe, item) end
 		end)
 		UI.signals[2] = Gui.DescendantRemoving:Connect(function(item)
+			if UI.profileSkin and UI.profileSkin.live == item then UI.profileSkin.live = nil end
 			if UI.inputs[item] or UI.drop[item] or UI.headings[item] then
 				UI.inputs[item], UI.drop[item], UI.headings[item] = nil, nil, nil
 				UI.queue()
@@ -29757,6 +30092,7 @@ do
 		for item in pairs(UI.inputs) do
 			if item.Parent then
 				local text = UI.text(item)
+				if UI.profileTitle(text) then pcall(UI.learnProfile, item) end
 				if text == "in this server" or text == "en este servidor" then
 					UI.headings[item] = true
 				elseif not item.Name:lower():find("inthisserver", 1, true) then
@@ -29846,14 +30182,15 @@ do
 		UI.cardHover(nil)
 		if UI.cardLayer then UI.cardLayer.clip:Destroy(); UI.cardLayer = nil end
 		UI.closeProfile()
+		UI.clearSkin()
 		for _, signal in ipairs(UI.signals) do signal:Disconnect() end
 		UI.restoreDrops()
 		if Alias.dropInput then Alias.dropInput:Disconnect(); Alias.dropInput = nil end
-		if Alias.dropState then Alias.fakeDropClose(true) end
+		if Alias.dropState or Alias.dropExit then Alias.fakeDropClose(true) end
 		for parent, view in pairs(UI.views) do UI.release(parent, view) end
 		UI.clearDrop()
 		UI.signals, UI.inputs, UI.drop, UI.mounts, UI.paths = {}, {}, {}, {}, {}
-		UI.headings, UI.sections, UI.menuHint = {}, {}, nil
+		UI.headings, UI.sections = {}, {}
 		Alias.dropTarget, UI.warning, UI.tag = nil, nil, nil
 	end
 
