@@ -25812,7 +25812,7 @@ do
 		while node and node ~= Gui do
 			if node == Screen or node == Theme.notifyGui or UI.mounts[node] then return true end
 			local n = node.Name
-			if n == "LocalFakePlayer" or n == "LocalFakeLabel" or n == "LogicFakeDropDown" or n == "LogicFakeDrop" then return true end
+			if n == "LogicPeopleActions" or n == "LocalFakePlayer" or n == "LocalFakeLabel" or n == "LogicFakeDropDown" or n == "LogicFakeDrop" then return true end
 			node = node.Parent
 		end
 		return false
@@ -29223,9 +29223,10 @@ do
 			Alias.fakeProfile(intent.fake)
 		elseif intent.zone == "friend" then
 			Alias.fakeFriend(intent.fake)
-		elseif intent.zone == "more" then
-			-- The People card no longer exists. Position the actions independently.
-			Alias.fakeDrop(intent.fake)
+		elseif intent.zone == "block" then
+			Alias.fakeBlock(intent.fake)
+		elseif intent.zone == "report" then
+			Alias.fakeReport(intent.fake)
 		end
 	end
 
@@ -29351,7 +29352,7 @@ do
 	end
 
 	function UI.cardAt(point)
-		if UI.profile or UI.navigation or not GuiService.MenuIsOpen or not point then return end
+		if UI.moreMenu or UI.profile or UI.navigation or not GuiService.MenuIsOpen or not point then return end
 		for root, card in pairs(UI.cards) do
 			if UI.hitNode(root, point) then
 				local ok, stack = pcall(function() return Gui:GetGuiObjectsAtPosition(point.X, point.Y) end)
@@ -29470,15 +29471,104 @@ do
 		UI.hoverQueued = true
 		task.defer(function()
 			UI.hoverQueued = nil
-			if not next(UI.cards) then return end
+			if UI.moreMenu or not next(UI.cards) then return end
 			for _, card in pairs(UI.cards) do UI.placeFriend(card) end
 			if UI.touching or UI.profile or (UI.press and UI.press.cancelled) then UI.cardHover(nil) return end
 			UI.cardHover(UI.cardAt(UI.mouse or UI.mousePoint()))
 		end)
 	end
 
+	-- The ellipsis is a People popover, not a leaderboard selection.
+	function UI.closeMore()
+		local menu = UI.moreMenu
+		if not menu then return end
+		UI.moreMenu = nil
+		if menu.resize then menu.resize:Disconnect() end
+		menu.shield:Destroy()
+		UI.cardHover(nil)
+	end
+
+	function UI.openMore(card)
+		local previous = UI.moreMenu
+		UI.closeMore()
+		if previous and previous.card == card then return end
+		UI.cardHover(card, "more")
+		local layer = UI.cardLayer
+		local host = layer and layer.clip.Parent
+		if not host or not layer.clip.Visible then return end
+		local bounds = host.AbsoluteSize
+		local width, height = math.min(260, bounds.X - 16), 100
+		if width < 104 or bounds.Y < height then UI.cardHover(nil); return end
+		local at = card.root.AbsolutePosition - host.AbsolutePosition
+		local x = at.X + card.root.AbsoluteSize.X - 48
+		local y = at.Y + 56
+		if y + height > bounds.Y - 8 then y = at.Y - height end
+		x = math.clamp(x, 8, bounds.X - width - 8)
+		y = math.clamp(y, 0, bounds.Y - height)
+
+		-- Mount outside the scrolling grid. The transparent button consumes the
+		-- dismissal click so it cannot select a card under the menu.
+		local shield = Instance.new("Frame")
+		shield.Name, shield.BackgroundTransparency = "LogicPeopleActions", 1
+		shield.Size, shield.ZIndex = UDim2.fromScale(1, 1), 8010
+		local outside = Instance.new("TextButton")
+		outside.Name, outside.Text, outside.BackgroundTransparency = "Dismiss", "", 1
+		outside.Active, outside.AutoButtonColor, outside.Selectable = true, false, false
+		outside.Size, outside.ZIndex, outside.Parent = UDim2.fromScale(1, 1), 8010, shield
+		local panel = Instance.new("Frame")
+		panel.Name, panel.BorderSizePixel, panel.Active = "Actions", 0, true
+		panel.Size, panel.Position = UDim2.fromOffset(width, height), UDim2.fromOffset(x, y)
+		panel.BackgroundColor3, panel.ZIndex = Color3.fromRGB(32, 33, 40), 8011
+		Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 9)
+		local border = Instance.new("UIStroke", panel)
+		border.Color, border.Thickness = Color3.fromRGB(46, 47, 55), 1
+		panel.Parent = shield
+
+		local menu = { card = card, shield = shield }
+		local function dismiss()
+			if UI.moreMenu == menu then UI.closeMore() end
+		end
+		outside.Activated:Connect(dismiss)
+		local es = UI.profileSpanish()
+		local block = card.fake.blocked and (es and "Desbloquear" or "Unblock") or (es and "Bloquear" or "Block")
+		local font = Alias.fakeFont(Enum.FontWeight.Regular)
+		for i, spec in ipairs({
+			{ "block", "circle-slash", block },
+			{ "report", "flag", es and "Denunciar" or "Report" },
+		}) do
+			local button = Instance.new("TextButton")
+			button.Name, button.Text, button.AutoButtonColor = spec[1], "", false
+			button.Size, button.Position = UDim2.new(1, -16, 0, 42), UDim2.fromOffset(8, 8 + (i - 1) * 42)
+			button.BackgroundColor3, button.BackgroundTransparency = Color3.new(1, 1, 1), 1
+			button.BorderSizePixel, button.ZIndex = 0, 8012
+			Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+			local glyph = Alias.fakeGlyph(button, spec[2], 20, UDim2.fromOffset(10, 11))
+			glyph.ZIndex = 8013
+			local label = Instance.new("TextLabel")
+			label.Name, label.BackgroundTransparency, label.ZIndex = "Label", 1, 8013
+			label.Position, label.Size = UDim2.fromOffset(36, 0), UDim2.new(1, -42, 1, 0)
+			label.Text, label.TextSize, label.TextColor3 = spec[3], 18, Color3.fromRGB(247, 247, 248)
+			label.TextXAlignment, label.TextTruncate = Enum.TextXAlignment.Left, Enum.TextTruncate.AtEnd
+			if font then label.FontFace = font end
+			label.Parent = button
+			button.MouseEnter:Connect(function() button.BackgroundTransparency = 0.93 end)
+			button.MouseLeave:Connect(function() button.BackgroundTransparency = 1 end)
+			button.Activated:Connect(function()
+				if UI.moreMenu ~= menu then return end
+				dismiss()
+				UI.openCard(card, spec[1])
+			end)
+			button.Parent = panel
+		end
+		UI.moreMenu = menu
+		menu.resize = host:GetPropertyChangedSignal("AbsoluteSize"):Connect(dismiss)
+		shield.Parent = host
+	end
+
 	function UI.openCard(card, zone)
 		if UI.cards[card.root] ~= card or not GuiService.MenuIsOpen or UI.profile or UI.navigation then return end
+		if zone == "more" then UI.openMore(card); return end
+		if UI.moreMenu then return end
 		UI.cardHover(nil)
 		UI.navigate(card.fake, zone)
 	end
@@ -29504,6 +29594,10 @@ do
 	end
 
 	function UI.pointerChanged(input)
+		if UI.moreMenu and input.UserInputType == Enum.UserInputType.MouseWheel then
+			UI.closeMore()
+			return
+		end
 		local press = UI.press
 		local mouse = input.UserInputType == Enum.UserInputType.MouseMovement
 		if mouse then
@@ -29676,10 +29770,14 @@ do
 		clone.MouseEnter:Connect(UI.refreshHover)
 		clone.MouseLeave:Connect(UI.refreshHover)
 		for _, field in ipairs({ "AbsolutePosition", "AbsoluteSize", "Visible" }) do
-			pcall(function() clone:GetPropertyChangedSignal(field):Connect(UI.refreshHover) end)
+			clone:GetPropertyChangedSignal(field):Connect(function()
+				if UI.moreMenu and UI.moreMenu.card == card then UI.closeMore() end
+				UI.refreshHover()
+			end)
 		end
 		if view.scroll and not view.cardScroll then
 			view.cardScroll = view.scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+				if UI.moreMenu and UI.moreMenu.card.root:IsDescendantOf(view.scroll) then UI.closeMore() end
 				if UI.press then UI.press.cancelled = true end
 				UI.refreshHover()
 			end)
@@ -30027,6 +30125,7 @@ do
 		if Alias.dropTarget == clone then Alias.dropTarget = nil end
 		local card = UI.cards[clone]
 		if card then
+			if UI.moreMenu and UI.moreMenu.card == card then UI.closeMore() end
 			if UI.hovered == card then UI.cardHover(nil) end
 			if UI.press and UI.press.card == card then UI.press = nil end
 			UI.cards[clone] = nil
@@ -30254,6 +30353,7 @@ do
 		if GuiService.MenuClosed then
 			UI.signals[4] = GuiService.MenuClosed:Connect(function()
 				UI.press, UI.touching, UI.mouse, UI.lastRelease = nil, nil, nil, nil
+				UI.closeMore()
 				UI.cardHover(nil)
 				if UI.cardLayer then UI.cardLayer.clip:Destroy(); UI.cardLayer = nil end
 				local intent = UI.navigation
@@ -30384,6 +30484,7 @@ do
 		UI.navigation = nil
 		UI.active, UI.pending, UI.indexing, UI.settling = false, nil, false, nil
 		UI.press, UI.touching, UI.mouse, UI.lastRelease = nil, nil, nil, nil
+		UI.closeMore()
 		UI.cardHover(nil)
 		if UI.cardLayer then UI.cardLayer.clip:Destroy(); UI.cardLayer = nil end
 		UI.clearPreview()
