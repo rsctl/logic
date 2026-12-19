@@ -3397,6 +3397,7 @@ function Theme.setTheme(name, animate)
 		end
 	end
 	pcall(walk, Screen)
+	pcall(walk, Theme.menuHost)
 	pcall(walk, Theme.notifyGui)
 	pcall(walk, Theme.boot.overlay)
 	local function apply(a)
@@ -11385,7 +11386,7 @@ function A3DGroup.weaponClick()
 end
 
 bind(UserInputService.InputBegan, function(input, gameProcessed)
-	if gameProcessed or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+	if gameProcessed or (Theme.menuFocus and Theme.menuFocus.active) or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
 	if not Auth.authorized or Auth.invalid then return end
 	pcall(A3DGroup.weaponClick)
 end)
@@ -13089,8 +13090,107 @@ function Theme.scaleBox(d)
 	d.TextScaled = true
 end
 
+-- Keep menu controls above the HUD without promoting markers or social panels.
+do
+	local host = Instance.new("ScreenGui")
+	host.Name = Theme.randomName()
+	host:SetAttribute(Theme.instTag, Theme.runId)
+	host.ResetOnSpawn = false
+	host.IgnoreGuiInset = true
+	host.DisplayOrder = 2147483647
+	host.ZIndexBehavior = Enum.ZIndexBehavior.Global
+	host.Enabled = false
+	host.Parent = Gui
+	Theme.menuHost = host
+
+	local shade = Instance.new("TextButton")
+	shade.Name = "MenuBackdrop"
+	shade.Text, shade.AutoButtonColor, shade.Selectable = "", false, false
+	shade.BorderSizePixel = 0
+	shade.BackgroundColor3 = Color3.new(0, 0, 0)
+	shade.BackgroundTransparency = 1
+	shade.Size = UDim2.fromScale(1, 1)
+	shade.ZIndex = -100
+	shade.Visible, shade.Active, shade.Modal = false, true, true
+	shade.Parent = host
+
+	local cas = game:GetService("ContextActionService")
+	local name = "LogicMenu_" .. Theme.runId
+	local state = { active = false, progress = 0 }
+	Theme.menuFocus = state
+
+	local function hold()
+		if not state.active then return end
+		if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		end
+		local visible = not Theme.resizeCursorHidden
+		if UserInputService.MouseIconEnabled ~= visible then UserInputService.MouseIconEnabled = visible end
+	end
+	local function sink()
+		return state.active and Enum.ContextActionResult.Sink or Enum.ContextActionResult.Pass
+	end
+	function state.release()
+		if not state.active then return end
+		state.active = false
+		if state.renderBound then pcall(RunService.UnbindFromRenderStep, RunService, name) end
+		if state.fallback then state.fallback:Disconnect(); state.fallback = nil end
+		if state.sinking then pcall(cas.UnbindAction, cas, name) end
+		if Theme.resizeLight then pcall(Theme.resizeLight, nil) end
+		shade.Visible = false
+		Perf.uiBlock = false
+		UserInputService.MouseBehavior = state.behavior
+		UserInputService.MouseIconEnabled = state.icon
+	end
+	function state.paint(progress)
+		if state.dead then return end
+		state.progress = progress
+		local open = WindowShown or progress > 0
+		host.Enabled = open and Screen.Enabled and Screen.Parent ~= nil and host.Parent ~= nil
+		if not host.Enabled or Minimized then state.release(); return end
+		if not state.active then
+			state.behavior = UserInputService.MouseBehavior
+			state.icon = UserInputService.MouseIconEnabled
+			state.active, Perf.uiBlock = true, true
+			shade.Visible = true
+			hold()
+			-- Buttons and scrolling still reach the GUI. Sink gameplay actions only.
+			state.sinking = pcall(cas.BindActionAtPriority, cas, name, sink, false, 10000,
+				Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton2,
+				Enum.UserInputType.MouseButton3, Enum.UserInputType.MouseWheel, Enum.UserInputType.MouseMovement)
+			state.renderBound = pcall(RunService.BindToRenderStep, RunService, name, Enum.RenderPriority.Last.Value, hold)
+			if not state.renderBound then state.fallback = RunService.RenderStepped:Connect(hold) end
+		end
+		local t = math.clamp(progress * 1.6, 0, 1)
+		shade.BackgroundTransparency = 1 - 0.54 * t * t * (3 - 2 * t)
+	end
+	-- Save freecam changes as the state to restore, even if made from Settings.
+	function state.mouse(behavior, icon)
+		if state.active then
+			state.behavior, state.icon = behavior, icon
+		else
+			UserInputService.MouseBehavior = behavior
+			UserInputService.MouseIconEnabled = icon
+		end
+	end
+	function state.destroy()
+		if state.dead then return end
+		state.dead = true
+		state.release()
+		host:Destroy()
+	end
+	host.Destroying:Connect(function() state.dead = true; state.release() end)
+	Screen.Destroying:Connect(state.destroy)
+	bind(Screen:GetPropertyChangedSignal("Enabled"), function()
+		if not state.dead then state.paint(state.progress) end
+	end)
+	bind(Screen.AncestryChanged, function()
+		if not Screen.Parent then state.destroy() end
+	end)
+end
+
 for _, d in ipairs(Screen:GetDescendants()) do pcall(Theme.scaleBox, d) end
-Screen.DescendantAdded:Connect(function(d)
+Theme.menuHost.DescendantAdded:Connect(function(d)
 	if not d:IsA("TextBox") then return end
 	task.defer(function()
 		if d.Parent then pcall(Theme.scaleBox, d) end
@@ -13119,7 +13219,7 @@ Theme.stage.Active = false
 Theme.stage.AnchorPoint = Vector2.new(0.5, 0.5)
 Theme.stage.Position = UDim2.fromScale(0.5, 0.5)
 Theme.stage.Size = UDim2.fromScale(1, 1)
-Theme.stage.Parent = Screen
+Theme.stage.Parent = Theme.menuHost
 Theme.stageInner = Instance.new("Frame")
 Theme.stageInner.Name = "WindowLayer"
 Theme.stageInner.BackgroundTransparency = 1
@@ -15680,7 +15780,7 @@ function Theme.descHost()
 	pop.Active = true
 	pop.Visible = false
 	pop.ZIndex = 600
-	pop.Parent = Screen
+	pop.Parent = Theme.menuHost
 	local stroke = Instance.new("UIStroke")
 	stroke.Color = Theme.Accent
 	stroke.Thickness = 1
@@ -15781,7 +15881,7 @@ end
 
 function Theme.shownOnScreen(gui, mx, my)
 	local node = gui
-	while node and node ~= Screen do
+	while node and node ~= Screen and node ~= Theme.menuHost do
 		if node:IsA("GuiObject") then
 			if not node.Visible then return false end
 			if mx and node ~= gui and (node:IsA("ScrollingFrame") or node.ClipsDescendants) then
@@ -15791,7 +15891,7 @@ function Theme.shownOnScreen(gui, mx, my)
 		end
 		node = node.Parent
 	end
-	return node == Screen
+	return node == Screen or (node == Theme.menuHost and Theme.menuHost.Enabled)
 end
 
 function Theme.showDesc()
@@ -16242,6 +16342,7 @@ end
 Theme.uiRoots = setmetatable({}, { __mode = "k" })
 
 function Theme.pointerOverUI()
+	if Theme.menuFocus.active then return true end
 	if not (Screen and Screen.Parent) then return false end
 	local m = UserInputService:GetMouseLocation()
 	local inset = GuiService:GetGuiInset()
@@ -16316,7 +16417,7 @@ function Theme.openDD(field, arrow, options, current, onPick, keep)
 	popup.CanvasSize = UDim2.fromOffset(0, #options * rowH + 2)
 	popup.ClipsDescendants = true
 	popup.ZIndex = 120
-	popup.Parent = Screen
+	popup.Parent = Theme.menuHost
 	Theme.uiRoots[popup] = true
 	Theme.border(popup, Theme.Accent)
 
@@ -16326,7 +16427,7 @@ function Theme.openDD(field, arrow, options, current, onPick, keep)
 	if state.dur > 0 then popup.Size = UDim2.fromOffset(width, 0) end
 	state.positionConn = RunService.RenderStepped:Connect(function()
 		if Theme.dd ~= state then return end
-		if not field.Parent or not field:IsDescendantOf(Screen) or not popup.Parent then
+		if not field.Parent or not field:IsDescendantOf(Theme.menuHost) or not popup.Parent then
 			Theme.closeDD()
 			return
 		end
@@ -20732,14 +20833,18 @@ function WorldState.setFreecam(enabled)
 		WorldState.freecam.cameraType = camera.CameraType
 		WorldState.freecam.cameraSubject = camera.CameraSubject
 		WorldState.freecam.cameraCFrame = camera.CFrame
-		WorldState.freecam.mouseBehavior = UserInputService.MouseBehavior
-		WorldState.freecam.mouseIcon = UserInputService.MouseIconEnabled
+		if Theme.menuFocus.active then
+			WorldState.freecam.mouseBehavior = Theme.menuFocus.behavior
+			WorldState.freecam.mouseIcon = Theme.menuFocus.icon
+		else
+			WorldState.freecam.mouseBehavior = UserInputService.MouseBehavior
+			WorldState.freecam.mouseIcon = UserInputService.MouseIconEnabled
+		end
 		WorldState.freecam.position = camera.CFrame.Position
 		WorldState.freecam.yaw = math.atan2(-look.X, -look.Z)
 		WorldState.freecam.pitch = math.asin(math.clamp(look.Y, -1, 1))
 		camera.CameraType = Enum.CameraType.Scriptable
-		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-		UserInputService.MouseIconEnabled = false
+		Theme.menuFocus.mouse(Enum.MouseBehavior.LockCenter, false)
 	elseif not enabled and WorldState.freecam.active then
 		WorldState.freecam.active = false
 		if camera then
@@ -20747,8 +20852,7 @@ function WorldState.setFreecam(enabled)
 			camera.CameraSubject = WorldState.freecam.cameraSubject
 			if WorldState.freecam.cameraCFrame then camera.CFrame = WorldState.freecam.cameraCFrame end
 		end
-		UserInputService.MouseBehavior = WorldState.freecam.mouseBehavior or Enum.MouseBehavior.Default
-		UserInputService.MouseIconEnabled = WorldState.freecam.mouseIcon ~= false
+		Theme.menuFocus.mouse(WorldState.freecam.mouseBehavior or Enum.MouseBehavior.Default, WorldState.freecam.mouseIcon ~= false)
 		WorldState.freecam.position, WorldState.freecam.cameraCFrame = nil, nil
 	end
 end
@@ -20767,7 +20871,7 @@ end
 function WorldState.applyWorldFOV(dt)
 	local camera = workspace.CurrentCamera
 	if not camera then return end
-	local zooming = Config.WZoom and not UserInputService:GetFocusedTextBox() and WorldState.keyHeld(Config.WZoomKey)
+	local zooming = Config.WZoom and not Theme.menuFocus.active and not UserInputService:GetFocusedTextBox() and WorldState.keyHeld(Config.WZoomKey)
 	local smooth = Config.WZoom and Config.WZoomSmooth and dt ~= nil
 	local target
 	if zooming then
@@ -20898,7 +21002,7 @@ function WorldState.updateWorldStep(dt)
 	if not okX and not WorldState.xrayWarned then
 		WorldState.xrayWarned = true
 	end
-	if not WorldState.freecam.active then return end
+	if not WorldState.freecam.active or Theme.menuFocus.active then return end
 	local camera = workspace.CurrentCamera
 	if not camera then return end
 	local delta = UserInputService:GetMouseDelta()
@@ -25309,7 +25413,7 @@ function WorldState.avatarPanel(page)
 	panel.BorderSizePixel = 0
 	panel.Active = true
 	panel.Visible = false
-	panel.Parent = Screen
+	panel.Parent = Theme.menuHost
 	Theme.uiRoots[panel] = true
 	Theme.glow(panel, 8, 2, 0.45, 0)
 	local scale = Instance.new("UIScale")
@@ -25810,7 +25914,7 @@ do
 
 	function UI.ours(node)
 		while node and node ~= Gui do
-			if node == Screen or node == Theme.notifyGui or UI.mounts[node] then return true end
+			if node == Screen or node == Theme.menuHost or node == Theme.notifyGui or UI.mounts[node] then return true end
 			local n = node.Name
 			if n == "LogicPeopleActions" or n == "LocalFakePlayer" or n == "LocalFakeLabel" or n == "LogicFakeDropDown" or n == "LogicFakeDrop" then return true end
 			node = node.Parent
@@ -26000,7 +26104,7 @@ do
 			local n = node.Name:lower()
 			if n == "robloxgui" or n:find("ingamemenu", 1, true) or n:find("experiencemenu", 1, true)
 				or n:find("settingshub", 1, true) or n:find("sidesheet", 1, true) then shell = node end
-			if node == Screen or node == Theme.notifyGui or UI.mounts[node] or UI.drop[node] or n == "localfakeplayer"
+			if node == Screen or node == Theme.menuHost or node == Theme.notifyGui or UI.mounts[node] or UI.drop[node] or n == "localfakeplayer"
 				or n == "localfakelabel" or n == "logicfakedrop" or n == "logicfakedropdown" then return end
 			if n == entryName or n == labelName or n == "playerlabel" .. myId then
 				fixed = node
@@ -26924,7 +27028,7 @@ do
 
 		local function registerItem(item)
 			if texts[item] or images[item] or (UI.active and UI.ours(item)) then return end
-			if item:IsDescendantOf(Screen) or (Theme.notifyGui and item:IsDescendantOf(Theme.notifyGui)) or item.Name == "LocalAliasBadge" then return end
+			if item:IsDescendantOf(Screen) or (Theme.menuHost and item:IsDescendantOf(Theme.menuHost)) or (Theme.notifyGui and item:IsDescendantOf(Theme.notifyGui)) or item.Name == "LocalAliasBadge" then return end
 			if item:IsA("TextLabel") or item:IsA("TextButton") then
 				texts[item] = true
 				local function changed()
@@ -31827,7 +31931,7 @@ function WorldState.sessionCleanup()
 end
 
 function Theme.inputDialog(title, placeholder, onOk, initial)
-	local old = Screen:FindFirstChild("LogicInput", true)
+	local old = Theme.menuHost:FindFirstChild("LogicInput", true) or Screen:FindFirstChild("LogicInput", true)
 	if old then old:Destroy() end
 	local win = Theme.windowRef
 	local shade = Instance.new("TextButton")
@@ -33138,7 +33242,7 @@ function Visuals2D.createColorButton(page, text, key)
 		picker.BackgroundColor3 = Theme.Body
 		picker.BorderSizePixel = 0
 		picker.ZIndex = 100
-		picker.Parent = Screen
+		picker.Parent = Theme.menuHost
 		Theme.popIn(picker, 0.95)
 		Theme.uiRoots[picker] = true
 		Visuals2D.closeActiveColorPicker = closePicker
@@ -35215,6 +35319,7 @@ local function selfDestruct()
 			pcall(authRequest, "/api/v1/client/logout", "POST", nil, token)
 		end)
 	end
+	Theme.menuFocus.release()
 	if Theme.cursorRestore then pcall(Theme.cursorRestore) end
 	if Theme.notifyGui and not Theme.alertOpen then Theme.notifyGui:Destroy() end
 
@@ -35261,6 +35366,7 @@ local function selfDestruct()
 	pcall(WorldState.sessionCleanup)
 
 	Theme.closeDropdown()
+	Theme.menuFocus.destroy()
 	Screen:Destroy()
 end
 
@@ -35560,7 +35666,7 @@ function Theme.contextMenu(at, title, specs)
 	blocker.BackgroundTransparency = 1; blocker.BorderSizePixel = 0
 	blocker.Text = ""; blocker.AutoButtonColor = false; blocker.Selectable = false
 	blocker.ZIndex = 150
-	blocker.Parent = Screen
+	blocker.Parent = Theme.menuHost
 	blocker.MouseButton1Click:Connect(Theme.closeContextMenu)
 	blocker.MouseButton2Click:Connect(Theme.closeContextMenu)
 	Theme.activeMenu = blocker
@@ -35736,7 +35842,7 @@ do
 	local root = p
 	local left, right = Theme.groupColumns(root)
 	local menu = Theme.groupBox(root, left, "Menu")
-	createKeybind(menu, "Menu Key", "MenuKey", { desc = "The key that opens and closes this menu. Default: Right Control." })
+	createKeybind(menu, "Menu Key", "MenuKey", { desc = "Open Logic to dim the background and free the cursor. Close or minimize to restore mouse control. Default: Right Control." })
 	Theme.explain(menu, "Press it any time to show or hide this window.")
 	local layoutBox = Theme.groupBox(root, left, "Layout")
 	createCycle(layoutBox, "Tab Layout", "UILayout", { "Frames", "List" })
@@ -36477,7 +36583,7 @@ do
 			blocker.BackgroundTransparency = 1; blocker.BorderSizePixel = 0
 			blocker.Text = ""; blocker.AutoButtonColor = false; blocker.Selectable = false
 			blocker.ZIndex = 150
-			blocker.Parent = Screen
+			blocker.Parent = Theme.menuHost
 			blocker.MouseButton1Click:Connect(closeMenu)
 			blocker.MouseButton2Click:Connect(closeMenu)
 			menu = blocker
@@ -36542,7 +36648,7 @@ do
 			shade.BackgroundColor3 = Color3.new(0, 0, 0); shade.BackgroundTransparency = 0.6
 			shade.BorderSizePixel = 0; shade.Text = ""; shade.AutoButtonColor = false; shade.Selectable = false
 			shade.ZIndex = 160
-			shade.Parent = Screen
+			shade.Parent = Theme.menuHost
 			dialog = shade
 			local box = Instance.new("TextButton")
 			box.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -36804,7 +36910,7 @@ do
 						Theme.label(ghostText, 14, Theme.Text); ghostText.ZIndex = 141; ghostText.Parent = ghost
 						local at = screenPoint()
 						ghost.Position = UDim2.fromOffset(at.X - drag.gx, at.Y - drag.gy)
-						ghost.Parent = Screen
+						ghost.Parent = Theme.menuHost
 						drag.ghost = ghost
 						render()
 					end
@@ -37334,6 +37440,7 @@ MinBtn.MouseButton1Click:Connect(function()
 	Theme.closeDD()
 	Minimized = not Minimized
 	if Theme.resizeLight then Theme.resizeLight(nil) end
+	Theme.menuFocus.paint(WindowShown and 1 or 0)
 	MinBtn.Text = Minimized and "+" or "–"
 	local goal = Minimized and UDim2.fromOffset(FULL_SIZE.X.Offset, Theme.MinHeight) or FULL_SIZE
 	local function parts()
@@ -37397,7 +37504,7 @@ do
 	icon.Active = false
 	icon.Visible = false
 	icon.ZIndex = 2000
-	icon.Parent = Screen
+	icon.Parent = Theme.menuHost
 	for _, piece in ipairs({
 		{ 18, 2, 0, 0, 0 },
 		{ 7, 2, 6.5, -2.5, 45 }, { 7, 2, 6.5, 2.5, -45 },
@@ -37428,6 +37535,7 @@ do
 		icon.Position = UDim2.fromOffset(m.X, m.Y)
 	end
 	local function showIcon(dir)
+		Theme.resizeCursorHidden = dir ~= nil
 		if dir then
 			local x, y = dir[1], dir[2]
 			icon.Rotation = (y == 0 and 0) or (x == 0 and 90) or (x == y and 45) or -45
@@ -37520,7 +37628,7 @@ do
 			g.BorderSizePixel = 0
 			g.Active = false
 			g.ZIndex = 200
-			g.Parent = Screen
+			g.Parent = Theme.menuHost
 			Instance.new("UICorner", g).CornerRadius = Theme.Round
 			local st = Theme.border(g, Theme.Accent)
 			st.Transparency = 0.2
@@ -37562,6 +37670,15 @@ function Theme.windowToggle(show)
 	if WinDrag and WinDrag.resize and Theme.resizeEnd then Theme.resizeEnd() end
 	WinDrag, DragSlider = nil, nil
 	WindowShown = show
+	if show then
+		if Flick3DState.solara.pressing then Flick3DState.solara.pressing() end
+		A3DGroup.spinStop()
+		if Flick3DState.flick3DPending then Flick3DState.finishFlick3D() end
+		PickJob = nil
+		Theme.menuFocus.paint(Theme.windowMotion and Theme.windowMotion.progress or 0)
+	elseif Theme.resizeLight then
+		Theme.resizeLight(nil)
+	end
 	UIDirty = true
 	if show then Theme.snapOnce = true end
 	Theme.windowShutter(show)
@@ -37571,6 +37688,7 @@ function Theme.windowFinish(show)
 	local st = Theme.windowMotion
 	Theme.windowMotion, Theme.winAnim = nil, false
 	Window.Visible = show
+	Theme.menuFocus.paint(show and 1 or 0)
 	if show and st then Theme.glowIn(Theme.windowGlow) end
 	if st then
 		for _, edge in ipairs(st.lines) do edge:Destroy() end
@@ -37593,6 +37711,7 @@ function Theme.windowFrame(dt)
 	local duration = (WindowShown and 0.29 or 0.215) * (Theme.animSpeeds[Config.UIAnimSpeed] or 1)
 	local t = math.clamp(st.progress + (WindowShown and dt or -dt) / duration, 0, 1)
 	st.progress = t
+	Theme.menuFocus.paint(t)
 	if (WindowShown and t >= 1) or (not WindowShown and t <= 0) then
 		Theme.windowFinish(WindowShown)
 		return
@@ -37687,6 +37806,7 @@ local function isMouseBind(input)
 end
 
 local function pointerOverWindow()
+	if Theme.menuFocus.active then return true end
 	if not Window.Visible then return false end
 	local m = UserInputService:GetMouseLocation()
 	local inset = GuiService:GetGuiInset()
@@ -37836,9 +37956,16 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 		return
 	end
 
-	if UserInputService:GetFocusedTextBox() then return end
-
-	local kc = input.KeyCode
+	local focus = UserInputService:GetFocusedTextBox()
+	if Config.MenuKey ~= Enum.KeyCode.Unknown and input.KeyCode == Config.MenuKey and not Theme.boot.hold
+		and (not focus or (Theme.menuFocus.active and focus:IsDescendantOf(Theme.menuHost) and
+			(input.KeyCode == Enum.KeyCode.RightControl or input.KeyCode == Enum.KeyCode.LeftControl
+				or input.KeyCode == Enum.KeyCode.Insert or input.KeyCode.Name:match("^F%d+$")))) then
+		if focus then focus:ReleaseFocus(false) end
+		Theme.windowToggle(not WindowShown)
+		return
+	end
+	if focus or Theme.menuFocus.active then return end
 
 	local mouseBlocked = isMouseBind(input) and pointerOverWindow()
 	if Config.A3DMaster and not mouseBlocked and not pointerOverWindow()
@@ -37965,9 +38092,6 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 		end
 	end
 
-	if Config.MenuKey ~= Enum.KeyCode.Unknown and kc == Config.MenuKey and not Theme.boot.hold then
-		Theme.windowToggle(not WindowShown)
-	end
 end)
 
 local function updateStatus()
@@ -38262,11 +38386,13 @@ function Theme.fitText(l)
 	check()
 end
 
-for i, d in ipairs(Screen:GetDescendants()) do
-	if d:IsA("TextLabel") or d:IsA("TextButton") then pcall(Theme.fitText, d) end
-	if i % 40 == 0 then Theme.slice() end
+for _, layer in ipairs({ Screen, Theme.menuHost }) do
+	for i, d in ipairs(layer:GetDescendants()) do
+		if d:IsA("TextLabel") or d:IsA("TextButton") then pcall(Theme.fitText, d) end
+		if i % 40 == 0 then Theme.slice() end
+	end
+	layer.DescendantAdded:Connect(function(d)
+		if d:IsA("TextLabel") or d:IsA("TextButton") then task.defer(function() if d.Parent then pcall(Theme.fitText, d) end end) end
+	end)
 end
-Screen.DescendantAdded:Connect(function(d)
-	if d:IsA("TextLabel") or d:IsA("TextButton") then task.defer(function() if d.Parent then pcall(Theme.fitText, d) end end) end
-end)
 if not pcall(Theme.bootFinish) then pcall(Theme.windowToggle, true) end
