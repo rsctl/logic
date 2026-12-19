@@ -24065,6 +24065,56 @@ function WorldState.avatarShown()
 	return A.look or A.own
 end
 
+function WorldState.avatarRest(model)
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if not (root and root:IsA("BasePart")) then return end
+	local links = {}
+	local function link(a, b, offset)
+		links[a] = links[a] or {}
+		table.insert(links[a], { b, offset })
+		links[b] = links[b] or {}
+		table.insert(links[b], { a, offset:Inverse() })
+	end
+	for _, j in ipairs(model:GetDescendants()) do
+		if j:IsA("JointInstance") then
+			local a, b = j.Part0, j.Part1
+			if a and b and a:IsDescendantOf(model) and b:IsDescendantOf(model) then link(a, b, j.C0 * j.C1:Inverse()) end
+		elseif j:IsA("WeldConstraint") then
+			local a, b = j.Part0, j.Part1
+			if a and b and a:IsDescendantOf(model) and b:IsDescendantOf(model) then link(a, b, a.CFrame:Inverse() * b.CFrame) end
+		elseif j:IsA("RigidConstraint") then
+			local x, y = j.Attachment0, j.Attachment1
+			local a, b = x and x.Parent, y and y.Parent
+			if a and b and a:IsA("BasePart") and b:IsA("BasePart") and a:IsDescendantOf(model) and b:IsDescendantOf(model) then
+				link(a, b, x.CFrame * y.CFrame:Inverse())
+			end
+		elseif j:IsA("Bone") then
+			pcall(function() j.Transform = CFrame.new() end)
+		end
+	end
+	local facing = root.CFrame.LookVector
+	local flat = Vector3.new(facing.X, 0, facing.Z)
+	local start = flat.Magnitude > 1e-3 and CFrame.lookAt(root.Position, root.Position + flat) or CFrame.new(root.Position)
+	local placed = { [root] = start }
+	local queue = { root }
+	local i = 1
+	while i <= #queue do
+		local part = queue[i]
+		i = i + 1
+		for _, edge in ipairs(links[part] or {}) do
+			local other = edge[1]
+			if not placed[other] then
+				placed[other] = placed[part] * edge[2]
+				table.insert(queue, other)
+			end
+		end
+	end
+	for part, cf in pairs(placed) do part.CFrame = cf end
+	for _, j in ipairs(model:GetDescendants()) do
+		if j:IsA("Motor6D") then pcall(function() j.Transform = CFrame.new() end) end
+	end
+end
+
 function WorldState.avatarFreeze(look)
 	local model = WorldState.avatarKeep(look)
 	if not model then return nil, {} end
@@ -24079,6 +24129,7 @@ function WorldState.avatarFreeze(look)
 			d.LocalTransparencyModifier = 0
 		end
 	end
+	pcall(WorldState.avatarRest, model)
 	local hum = model:FindFirstChildOfClass("Humanoid")
 	if hum then
 		pcall(function()
@@ -24986,13 +25037,20 @@ function WorldState.avatarPreviewStop()
 	end
 end
 
-function WorldState.avatarPreviewAnimate(model, look)
+function WorldState.avatarPreviewAnimate(model, look, own)
 	local A = WorldState.avatar
 	local V = A.viewer
 	if not (V and model:FindFirstChild("UpperTorso")) then return end
 	task.spawn(function()
 		local id
-		if Config.AvatarAnimations ~= false then
+		if own then
+			local animate = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Animate")
+			local idle = animate and animate:FindFirstChild("idle")
+			local anim = idle and idle:FindFirstChildWhichIsA("Animation")
+			id = anim and anim.AnimationId ~= "" and anim.AnimationId or nil
+		end
+		if id then
+		elseif Config.AvatarAnimations ~= false then
 			local desc = (look == A.look and A.desc) or (look == A.own and A.ownDesc) or (A.descOf and A.descOf[look])
 			local ok, set = pcall(WorldState.avatarAnimSet, look, desc)
 			local idle = ok and type(set) == "table" and set.idle
@@ -25328,7 +25386,7 @@ function WorldState.avatarView()
 	A.preview, V.map = model, map
 	V.empty.Visible = false
 	WorldState.avatarCamera()
-	if not snapshot then WorldState.avatarPreviewAnimate(model, look) end
+	WorldState.avatarPreviewAnimate(model, look, snapshot)
 	local sel = A.selected
 	WorldState.avatarSelect(sel and sel:IsDescendantOf(look) and sel or nil)
 end
@@ -27489,6 +27547,14 @@ do
 		{ "premium", "Roblox Plus" }, { "shedletsky", "Shedletsky" }, { "sorcus", "Sorcus" }, { "darthskrill", "darthskrill" },
 	}
 
+	Alias.badgeSheets = {
+		["icons/status/player/videostar"] = {
+			{ "img_set_3x_11", 498, 960, 48 },
+			{ "img_set_2x_7", 477, 386, 32 },
+			{ "img_set_1x_1", 477, 494, 16 },
+		},
+	}
+
 	function Alias.imageSet(key)
 		Alias.setCache = Alias.setCache or {}
 		local cached = Alias.setCache[key]
@@ -27496,34 +27562,34 @@ do
 		local found = false
 		pcall(function()
 			local index = game:GetService("CorePackages").Packages._Index
-			local set
-			for _, folder in ipairs(index:GetChildren()) do
-				if folder.Name:lower():find("uiblox", 1, true) then
-					local pkg = folder:FindFirstChild("UIBlox")
-					local app = pkg and pkg:FindFirstChild("App")
-					set = app and app:FindFirstChild("ImageSet")
-					if set then break end
-				end
-			end
-			if not set then return end
-			local getter = set:FindFirstChild("GetImageSetData")
-			if getter then
-				for _, scale in ipairs({ 3, 2, 1 }) do
-					local ok, data = pcall(function() return require(getter)(scale) end)
-					local entry = ok and type(data) == "table" and data[key]
-					if type(entry) == "table" and entry.Image then
-						found = entry
-						return
-					end
-				end
-			end
-			local images = set:FindFirstChild("Images")
+			local holder = index:FindFirstChild("FoundationImages")
+			local pkg = holder and holder:FindFirstChild("FoundationImages")
+			local images = pkg and pkg:FindFirstChild("Images")
 			if images then
 				local ok, data = pcall(require, images)
-				local entry = ok and type(data) == "table" and data[key]
-				if type(entry) == "table" and entry.Image then found = entry end
+				local entry = ok and type(data) == "table" and rawget(data, key)
+				if type(entry) == "table" and type(entry.Image) == "string" and entry.Image:find("SpriteSheets", 1, true) then
+					found = entry
+				end
 			end
 		end)
+		if not found then
+			local provider = game:GetService("ContentProvider")
+			local base = "rbxasset://LuaPackages/Packages/_Index/FoundationImages/FoundationImages/SpriteSheets/"
+			local first
+			for _, sheet in ipairs(Alias.badgeSheets[key] or {}) do
+				local entry = { Image = base .. sheet[1] .. ".png", ImageRectOffset = Vector2.new(sheet[2], sheet[3]), ImageRectSize = Vector2.new(sheet[4], sheet[4]) }
+				first = first or entry
+				local loaded, ran = false, pcall(function()
+					provider:PreloadAsync({ entry.Image }, function(_, status) loaded = status == Enum.AssetFetchStatus.Success end)
+				end)
+				if loaded or not ran then
+					found = entry
+					break
+				end
+			end
+			if not found and first then found = first end
+		end
 		Alias.setCache[key] = found
 		return found or nil
 	end
@@ -28036,9 +28102,64 @@ do
 		end, now)
 	end
 
+	Alias.emoteList = {
+		{ "wave", "Wave" }, { "point", "Point" }, { "cheer", "Cheer" }, { "laugh", "Laugh" },
+		{ "dance", "Dance" }, { "dance2", "Dance 2" }, { "dance3", "Dance 3" },
+	}
+	Alias.emoteIds = {
+		R15 = { wave = 507770239, point = 507770453, cheer = 507770677, laugh = 507770818, dance = 507771019, dance2 = 507776043, dance3 = 507777268 },
+		R6 = { wave = 128777973, point = 128853357, cheer = 129423030, laugh = 129423131, dance = 182435998, dance2 = 182436842, dance3 = 182436935 },
+	}
+	Alias.emoteLoops = { dance = true, dance2 = true, dance3 = true }
+
+	function Alias.fakeEmote(fake, name)
+		local old = fake.emote
+		fake.emote, fake.emoteName = nil, nil
+		if old then pcall(function() old:Stop(0.2) end) end
+		if not name then return true end
+		local hum = fake.hum
+		if not (fake.model and hum and hum.Parent) then
+			Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " has no character to play an emote.")
+			return false
+		end
+		local rig = hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
+		local id = Alias.emoteIds[rig][name]
+		if not id then return false end
+		local animator = hum:FindFirstChildOfClass("Animator")
+		if not animator then
+			animator = Instance.new("Animator")
+			animator.Parent = hum
+		end
+		local anim = Instance.new("Animation")
+		anim.AnimationId = "rbxassetid://" .. id
+		local ok, track = pcall(animator.LoadAnimation, animator, anim)
+		if not (ok and track) then
+			Theme.notify("Larp Tool", "The " .. name .. " emote could not be loaded.")
+			return false
+		end
+		pcall(function() track.Priority = Enum.AnimationPriority.Action end)
+		track.Looped = Alias.emoteLoops[name] == true
+		track:Play(0.1)
+		fake.emote, fake.emoteName = track, name
+		track.Stopped:Connect(function()
+			if fake.emote == track then fake.emote, fake.emoteName = nil, nil end
+		end)
+		return true
+	end
+
 	function Alias.fakeSay(fake, text)
 		text = tostring(text or ""):gsub("[%c]", " "):match("^%s*(.-)%s*$")
 		if text == "" then return end
+		local command = text:lower():match("^/e%s+(%S+)") or text:lower():match("^/emote%s+(%S+)")
+		if command then
+			fake.lastSay = text
+			if Alias.emoteIds.R15[command] then
+				Alias.fakeEmote(fake, command)
+			else
+				Theme.notify("Larp Tool", "Unknown emote: " .. command .. ". Use wave, point, cheer, laugh, dance, dance2 or dance3.")
+			end
+			return
+		end
 		fake.lastSay = text
 		if fake.blocked then
 			Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " is blocked, so the message is hidden.")
@@ -30992,6 +31113,8 @@ do
 		if Alias.placing and Alias.placing.fake == fake then Alias.placing.finish(false) end
 		if Alias.dropState and Alias.dropState.fake == fake then Alias.fakeDropClose(true) end
 		if fake.track then pcall(function() fake.track:Stop(0) end) end
+		if fake.emote then pcall(function() fake.emote:Stop(0) end) end
+		fake.emote, fake.emoteName = nil, nil
 		if fake.model then pcall(function() fake.model:Destroy() end) end
 		if fake.tag then pcall(function() fake.tag:Destroy() end) end
 		fake.tag = nil
@@ -31057,6 +31180,8 @@ do
 			hum.BreakJointsOnDeath = false
 		end)
 		local old, oldTrack = fake.model, fake.track
+		if fake.emote then pcall(function() fake.emote:Stop(0) end) end
+		fake.emote, fake.emoteName = nil, nil
 		fake.model, fake.hum, fake.root, fake.look, fake.track = model, hum, hrp, look, nil
 		model.Parent = Alias.fakeHome()
 		Alias.fakeParts(fake)
@@ -31288,6 +31413,20 @@ do
 			table.insert(specs, { "Say Again: " .. short, function()
 				close()
 				Alias.fakeSay(fake, fake.lastSay)
+			end })
+		end
+		table.insert(specs, "-")
+		table.insert(specs, { header = "Emote" })
+		for _, emote in ipairs(Alias.emoteList) do
+			table.insert(specs, { emote[2], function()
+				close()
+				Alias.fakeEmote(fake, emote[1])
+			end, check = fake.emoteName == emote[1] })
+		end
+		if fake.emote then
+			table.insert(specs, { "Stop Emote", function()
+				close()
+				Alias.fakeEmote(fake, nil)
 			end })
 		end
 		for _, spec in ipairs({
