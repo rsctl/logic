@@ -27476,11 +27476,159 @@ do
 		developer = { "rbxasset://textures/ui/PlayerList/developer@3x.png", "rbxasset://textures/ui/PlayerList/developer.png", "rbxasset://textures/ui/icon_placeowner.png" },
 		friend = { "rbxasset://textures/ui/PlayerList/FriendIcon@3x.png", "rbxasset://textures/ui/PlayerList/FriendIcon.png", "rbxasset://textures/ui/icon_friends_16.png" },
 		shedletsky = { "rbxassetid://105897927" },
+		sorcus = { "rbxassetid://113059239" },
+		darthskrill = { "rbxassetid://134032333" },
+		star = { "rbxasset://textures/ui/PlayerList/StarIcon@3x.png", "rbxasset://textures/ui/PlayerList/StarIcon.png", "rbxasset://textures/ui/icon_star-16.png" },
 		roblox = {},
 	}
-	Alias.badgeGlyphs = { premium = "premium", developer = "hammer-code", friend = "two-people" }
+	Alias.badgeGlyphs = { premium = "roblox-plus", developer = "hammer-code", friend = "two-people", roblox = "tilt" }
+	Alias.badgeSets = { star = "icons/status/player/videostar" }
 	Alias.badgeFont = "rbxasset://LuaPackages/Packages/_Index/BuilderIcons/BuilderIcons/BuilderIcons.json"
-	Alias.badgeKinds = { { "premium", "Premium" }, { "developer", "Developer" }, { "friend", "Friend" }, { "roblox", "Roblox Staff" }, { "shedletsky", "Shedletsky" } }
+	Alias.badgeKinds = {
+		{ "developer", "Developer" }, { "roblox", "Roblox Staff" }, { "star", "Star Creator" }, { "friend", "Friend" },
+		{ "premium", "Roblox Plus" }, { "shedletsky", "Shedletsky" }, { "sorcus", "Sorcus" }, { "darthskrill", "darthskrill" },
+	}
+
+	function Alias.imageSet(key)
+		Alias.setCache = Alias.setCache or {}
+		local cached = Alias.setCache[key]
+		if cached ~= nil then return cached or nil end
+		local found = false
+		pcall(function()
+			local index = game:GetService("CorePackages").Packages._Index
+			local set
+			for _, folder in ipairs(index:GetChildren()) do
+				if folder.Name:lower():find("uiblox", 1, true) then
+					local pkg = folder:FindFirstChild("UIBlox")
+					local app = pkg and pkg:FindFirstChild("App")
+					set = app and app:FindFirstChild("ImageSet")
+					if set then break end
+				end
+			end
+			if not set then return end
+			local getter = set:FindFirstChild("GetImageSetData")
+			if getter then
+				for _, scale in ipairs({ 3, 2, 1 }) do
+					local ok, data = pcall(function() return require(getter)(scale) end)
+					local entry = ok and type(data) == "table" and data[key]
+					if type(entry) == "table" and entry.Image then
+						found = entry
+						return
+					end
+				end
+			end
+			local images = set:FindFirstChild("Images")
+			if images then
+				local ok, data = pcall(require, images)
+				local entry = ok and type(data) == "table" and data[key]
+				if type(entry) == "table" and entry.Image then found = entry end
+			end
+		end)
+		Alias.setCache[key] = found
+		return found or nil
+	end
+
+	function Alias.textLeft(label)
+		local pos, size = label.AbsolutePosition, label.AbsoluteSize
+		local padLeft = Alias.badgePad(label)
+		local pad = label:FindFirstChildOfClass("UIPadding")
+		local padRight = pad and (pad.PaddingRight.Scale * size.X + pad.PaddingRight.Offset) or 0
+		local width = label.TextBounds.X
+		if label.TextXAlignment == Enum.TextXAlignment.Center then
+			return pos.X + padLeft + math.max(0, (size.X - padLeft - padRight - width) / 2)
+		elseif label.TextXAlignment == Enum.TextXAlignment.Right then
+			return pos.X + size.X - padRight - width
+		end
+		return pos.X + padLeft
+	end
+
+	function Alias.isListIcon(item, empty)
+		if not item:IsA("GuiObject") or not item.Visible then return false end
+		if item.Name == "LocalAliasBadge" or item.Name == "LocalAliasThumbnail" or (item.Parent and item.Parent.Name == "LocalAliasBadge") then return false end
+		local sz = item.AbsoluteSize
+		if sz.X < 10 or sz.X > 30 or sz.Y < 10 or sz.Y > 30 then return false end
+		if item:IsA("ImageLabel") or item:IsA("ImageButton") then
+			return empty or (item.Image ~= "" and item.ImageTransparency < 1)
+		end
+		if item:IsA("TextLabel") and item.FontFace.Family == Alias.badgeFont then
+			return empty or (item.Text ~= "" and item.TextTransparency < 1)
+		end
+		return false
+	end
+
+	function Alias.badgeRoot(label)
+		local node, root = label.Parent, nil
+		for _ = 1, 12 do
+			if not node or node == Gui or not node:IsA("GuiObject") then break end
+			root = node
+			if node:IsA("ScrollingFrame") then break end
+			node = node.Parent
+		end
+		return root
+	end
+
+	function Alias.badgeRef(label)
+		local root = Alias.badgeRoot(label)
+		if not root then return nil, nil end
+		Alias.badgeRefs = Alias.badgeRefs or setmetatable({}, { __mode = "k" })
+		local cached = Alias.badgeRefs[root]
+		if cached and os.clock() - cached.t < 2 then return cached.ref, root end
+		local icons, names = {}, {}
+		for _, item in ipairs(root:GetDescendants()) do
+			if Alias.isListIcon(item, false) then
+				table.insert(icons, item)
+			elseif item:IsA("TextLabel") and item.Visible and item.Text ~= "" and item.Name ~= "LocalAliasBadge" and item.FontFace.Family ~= Alias.badgeFont then
+				table.insert(names, item)
+			end
+		end
+		local rx = root.AbsolutePosition.X
+		local ref
+		for _, icon in ipairs(icons) do
+			local p, sz = icon.AbsolutePosition, icon.AbsoluteSize
+			local cy = p.Y + sz.Y / 2
+			for _, name in ipairs(names) do
+				local np, ns = name.AbsolutePosition, name.AbsoluteSize
+				if ns.Y > 0 then
+					local left = Alias.textLeft(name)
+					local gap = left - (p.X + sz.X)
+					if gap >= 0 and gap <= sz.X * 1.5 + 4 and math.abs(np.Y + ns.Y / 2 - cy) <= math.max(4, ns.Y * 0.4) then
+						if not ref or p.X - rx < ref.iconX then
+							ref = { iconX = p.X - rx, nameX = left - rx, size = math.floor(math.min(sz.X, sz.Y) + 0.5) }
+						end
+					end
+				end
+			end
+		end
+		Alias.badgeRefs[root] = { t = os.clock(), ref = ref }
+		return ref, root
+	end
+
+	function Alias.badgeFallback(mark, kind, label, size)
+		if not mark.Parent or not mark:IsA("TextLabel") then return end
+		if mark.TextBounds.X <= size * 1.8 then return end
+		if kind == "roblox" then
+			mark.Text = ""
+			local drawn = Alias.robloxMark(size, label.TextColor3, label.TextTransparency)
+			local logo = drawn:FindFirstChild("Logo")
+			if logo then logo.Parent = mark end
+			drawn:Destroy()
+		elseif kind == "premium" then
+			mark.FontFace = label.FontFace
+			mark.TextScaled = true
+			mark.Text = utf8.char(0xE003)
+		else
+			mark.Text = ""
+			local image = Alias.badgeImage(kind)
+			if image then
+				local picture = Instance.new("ImageLabel")
+				picture.BackgroundTransparency = 1
+				picture.Size = UDim2.fromScale(1, 1)
+				picture.ScaleType = Enum.ScaleType.Fit
+				picture.Image = image
+				picture.Parent = mark
+			end
+		end
+	end
 
 	function Alias.robloxMark(size, color, transparency)
 		local mark = Instance.new("Frame")
@@ -27525,7 +27673,7 @@ do
 		local center = lp.Y + ls.Y / 2
 		local best, distance
 		for _, item in ipairs(root:GetDescendants()) do
-			if item ~= label and not item:IsDescendantOf(label) and item.Name ~= "LocalAliasBadge" and item.Name ~= "LocalAliasThumbnail"
+			if item ~= label and item:IsA("GuiObject") and item.Visible and not item:IsDescendantOf(label) and item.Name ~= "LocalAliasBadge" and item.Name ~= "LocalAliasThumbnail"
 				and (item:IsA("ImageLabel") or (item:IsA("TextLabel") and item.FontFace.Family == Alias.badgeFont)) then
 				local p, sz = item.AbsolutePosition, item.AbsoluteSize
 				if sz.X >= 10 and sz.X <= 30 and sz.Y >= 10 and sz.Y <= 30 then
@@ -27606,11 +27754,23 @@ do
 		if not textHeight or textHeight <= 0 then textHeight = label.AbsoluteSize.Y > 0 and label.AbsoluteSize.Y or 16 end
 		local size = math.clamp(math.floor(textHeight + 0.5), 12, 22)
 		local slot = Alias.badgeSlot(label)
-		if slot then size = math.clamp(math.floor(math.min(slot.AbsoluteSize.X, slot.AbsoluteSize.Y) + 0.5), 12, 24) end
+		local ref, root = nil, nil
+		if slot then
+			size = math.clamp(math.floor(math.min(slot.AbsoluteSize.X, slot.AbsoluteSize.Y) + 0.5), 12, 24)
+		else
+			ref, root = Alias.badgeRef(label)
+			if ref then size = math.clamp(ref.size, 12, 24) end
+		end
+		local set = Alias.badgeSets[session.badge or ""] and Alias.imageSet(Alias.badgeSets[session.badge])
 		local okFont, face = false, nil
 		if glyph then okFont, face = pcall(function() return Font.new(Alias.badgeFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal) end) end
-		if session.badge == "roblox" then
-			mark = Alias.robloxMark(size, label.TextColor3, label.TextTransparency)
+		if set then
+			mark = Instance.new("ImageLabel")
+			mark.Image = set.Image
+			if set.ImageRectOffset then mark.ImageRectOffset = set.ImageRectOffset end
+			if set.ImageRectSize then mark.ImageRectSize = set.ImageRectSize end
+			mark.ScaleType = Enum.ScaleType.Fit
+			mark.ImageColor3 = label.TextColor3
 		elseif glyph and okFont and face then
 			mark = Instance.new("TextLabel")
 			mark.FontFace = face
@@ -27624,9 +27784,11 @@ do
 			mark = Instance.new("ImageLabel")
 			mark.Image = image
 			mark.ScaleType = Enum.ScaleType.Fit
+		elseif session.badge == "roblox" then
+			mark = Alias.robloxMark(size, label.TextColor3, label.TextTransparency)
 		elseif session.badge == "premium" then
 			mark = Instance.new("TextLabel")
-			mark.Text = utf8.char(0xE001)
+			mark.Text = utf8.char(0xE003)
 			mark.TextScaled = true
 			mark.Font = label.Font
 			mark.TextColor3 = label.TextColor3
@@ -27645,11 +27807,37 @@ do
 			local ss = slot.AbsoluteSize
 			mark.AnchorPoint = Vector2.new(0.5, 0.5)
 			mark.Position = UDim2.fromOffset(math.floor(sp.X + ss.X / 2 - lp.X - padLeft + 0.5), math.floor(sp.Y + ss.Y / 2 - lp.Y - padTop + 0.5))
-			if slot.Visible then
-				slot.Visible = false
-				table.insert(undo, function() slot.Visible = true end)
+			local fade = (slot:IsA("TextLabel") and "TextTransparency") or "ImageTransparency"
+			local before = slot[fade]
+			if before < 1 then
+				slot[fade] = 1
+				table.insert(undo, function() slot[fade] = before end)
 			end
-		elseif label.TextXAlignment == Enum.TextXAlignment.Left then
+		elseif ref and root then
+			local rx = root.AbsolutePosition.X
+			local shift = ref.nameX - (Alias.textLeft(label) - rx)
+			if shift > 1 and label.TextXAlignment == Enum.TextXAlignment.Left then
+				shift = math.floor(shift + 0.5)
+				if pad then
+					local old = pad.PaddingLeft
+					pad.PaddingLeft = UDim.new(old.Scale, old.Offset + shift)
+					table.insert(undo, function() pad.PaddingLeft = old end)
+				else
+					local made = Instance.new("UIPadding")
+					made.Name = "LocalAliasPad"
+					made.PaddingLeft = UDim.new(0, shift)
+					made.Parent = label
+					table.insert(undo, function() made:Destroy() end)
+				end
+				padLeft = padLeft + shift
+			end
+			mark.AnchorPoint = Vector2.new(0, 0.5)
+			mark.Position = UDim2.new(0, math.floor(rx + ref.iconX - label.AbsolutePosition.X - padLeft + 0.5), 0.5, 0)
+		elseif label.TextXAlignment == Enum.TextXAlignment.Left and (function()
+			local base = Alias.badgeRoot(label)
+			local room = base and (Alias.textLeft(label) - base.AbsolutePosition.X) or 0
+			return room < size + math.floor(size * 0.7 + 0.5) + 6
+		end)() then
 			local gap = math.floor(size * 0.7 + 0.5)
 			local shift = size + gap
 			if pad then
@@ -27667,10 +27855,7 @@ do
 			mark.Position = UDim2.new(0, -shift, 0.5, 0)
 		else
 			local gap = math.floor(size * 0.7 + 0.5)
-			local start = padLeft
-			if label.TextXAlignment == Enum.TextXAlignment.Center then
-				start = math.max(0, (label.AbsoluteSize.X - label.TextBounds.X) / 2) - padLeft
-			end
+			local start = Alias.textLeft(label) - label.AbsolutePosition.X - padLeft
 			mark.AnchorPoint = Vector2.new(1, 0.5)
 			mark.Position = UDim2.new(0, math.floor(start - gap + 0.5), 0.5, 0)
 		end
@@ -27680,6 +27865,10 @@ do
 		end)
 		mark.Parent = label
 		session.badges[label] = mark
+		if mark:IsA("TextLabel") and glyph and not set then
+			local kind = session.badge
+			task.delay(2, function() pcall(Alias.badgeFallback, mark, kind, label, size) end)
+		end
 	end
 
 	Alias.fakes = {}
@@ -29238,7 +29427,7 @@ do
 		end
 		portrait.Activated:Connect(inspect)
 		local display = text(body, "DisplayName", Alias.fakeShown(fake), 148, 69, 240, 26, 24, true)
-		if fake.icons and fake.icons.list == "premium" then display.Text = display.Text .. " " .. utf8.char(0xE001) end
+		if fake.icons and fake.icons.list == "premium" then display.Text = display.Text .. " " .. utf8.char(0xE003) end
 		local handle = text(body, "Username", "@" .. fake.name, 148, 95, 240, 22, 18)
 		handle.TextColor3 = Color3.fromRGB(205, 207, 211)
 		local add = frame("TextButton", "Friend", body, 0, 72, 120, 40)
