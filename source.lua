@@ -27476,10 +27476,70 @@ do
 		developer = { "rbxasset://textures/ui/PlayerList/developer@3x.png", "rbxasset://textures/ui/PlayerList/developer.png", "rbxasset://textures/ui/icon_placeowner.png" },
 		friend = { "rbxasset://textures/ui/PlayerList/FriendIcon@3x.png", "rbxasset://textures/ui/PlayerList/FriendIcon.png", "rbxasset://textures/ui/icon_friends_16.png" },
 		shedletsky = { "rbxassetid://105897927" },
+		roblox = {},
 	}
 	Alias.badgeGlyphs = { premium = "premium", developer = "hammer-code", friend = "two-people" }
 	Alias.badgeFont = "rbxasset://LuaPackages/Packages/_Index/BuilderIcons/BuilderIcons/BuilderIcons.json"
-	Alias.badgeKinds = { { "premium", "Premium" }, { "developer", "Developer" }, { "friend", "Friend" }, { "shedletsky", "Shedletsky" } }
+	Alias.badgeKinds = { { "premium", "Premium" }, { "developer", "Developer" }, { "friend", "Friend" }, { "roblox", "Roblox Staff" }, { "shedletsky", "Shedletsky" } }
+
+	function Alias.robloxMark(size, color, transparency)
+		local mark = Instance.new("Frame")
+		mark.BackgroundTransparency = 1
+		mark.BorderSizePixel = 0
+		local side = math.max(6, math.floor(size * 0.8 + 0.5))
+		local hole = math.max(2, math.floor(side * 0.28 + 0.5))
+		if (side - hole) % 2 == 1 then hole = hole + 1 end
+		local ring = Instance.new("Frame")
+		ring.Name = "Logo"
+		ring.AnchorPoint = Vector2.new(0.5, 0.5)
+		ring.Position = UDim2.fromScale(0.5, 0.5)
+		ring.Size = UDim2.fromOffset(hole, hole)
+		ring.BackgroundTransparency = 1
+		ring.BorderSizePixel = 0
+		ring.Rotation = 15
+		local stroke = Instance.new("UIStroke")
+		stroke.Thickness = (side - hole) / 2
+		stroke.Color = color
+		stroke.Transparency = transparency
+		stroke.LineJoinMode = Enum.LineJoinMode.Miter
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Parent = ring
+		ring.Parent = mark
+		return mark
+	end
+
+	function Alias.badgePad(label)
+		local pad = label:FindFirstChildOfClass("UIPadding")
+		if not pad then return 0, 0, nil end
+		local size = label.AbsoluteSize
+		return pad.PaddingLeft.Scale * size.X + pad.PaddingLeft.Offset, pad.PaddingTop.Scale * size.Y + pad.PaddingTop.Offset, pad
+	end
+
+	function Alias.badgeSlot(label)
+		local parent = label.Parent
+		if not parent or not parent:IsA("GuiObject") then return nil end
+		local root = parent
+		if parent.Parent and parent.Parent:IsA("GuiObject") and not parent.Parent:IsA("ScrollingFrame") then root = parent.Parent end
+		local lp, ls = label.AbsolutePosition, label.AbsoluteSize
+		if ls.Y <= 0 then return nil end
+		local center = lp.Y + ls.Y / 2
+		local best, distance
+		for _, item in ipairs(root:GetDescendants()) do
+			if item ~= label and not item:IsDescendantOf(label) and item.Name ~= "LocalAliasBadge" and item.Name ~= "LocalAliasThumbnail"
+				and (item:IsA("ImageLabel") or (item:IsA("TextLabel") and item.FontFace.Family == Alias.badgeFont)) then
+				local p, sz = item.AbsolutePosition, item.AbsoluteSize
+				if sz.X >= 10 and sz.X <= 30 and sz.Y >= 10 and sz.Y <= 30 then
+					local gap = lp.X - (p.X + sz.X)
+					local dy = math.abs(p.Y + sz.Y / 2 - center)
+					if gap >= -2 and gap <= 30 and dy <= math.max(4, ls.Y * 0.4) then
+						local score = math.abs(gap) + dy
+						if not distance or score < distance then best, distance = item, score end
+					end
+				end
+			end
+		end
+		return best
+	end
 
 	function Alias.badgeImage(kind)
 		Alias.badgeCache = Alias.badgeCache or {}
@@ -27537,16 +27597,26 @@ do
 		session.badges = session.badges or {}
 		local mark = session.badges[label]
 		if mark and mark.Parent == label then return end
+		for _, stray in ipairs(label:GetChildren()) do
+			if stray.Name == "LocalAliasBadge" or stray.Name == "LocalAliasPad" then stray:Destroy() end
+		end
 		local image = session.badgeImage
 		local glyph = Alias.badgeGlyphs[session.badge or ""]
+		local textHeight = label.TextScaled and label.TextBounds.Y or label.TextSize
+		if not textHeight or textHeight <= 0 then textHeight = label.AbsoluteSize.Y > 0 and label.AbsoluteSize.Y or 16 end
+		local size = math.clamp(math.floor(textHeight + 0.5), 12, 22)
+		local slot = Alias.badgeSlot(label)
+		if slot then size = math.clamp(math.floor(math.min(slot.AbsoluteSize.X, slot.AbsoluteSize.Y) + 0.5), 12, 24) end
 		local okFont, face = false, nil
 		if glyph then okFont, face = pcall(function() return Font.new(Alias.badgeFont, Enum.FontWeight.Bold, Enum.FontStyle.Normal) end) end
-		if glyph and okFont and face then
+		if session.badge == "roblox" then
+			mark = Alias.robloxMark(size, label.TextColor3, label.TextTransparency)
+		elseif glyph and okFont and face then
 			mark = Instance.new("TextLabel")
 			mark.FontFace = face
 			mark.Text = glyph
 			mark.TextScaled = false
-			mark.TextSize = math.clamp(label.AbsoluteSize.Y > 0 and label.AbsoluteSize.Y or 16, 12, 18)
+			mark.TextSize = size
 			mark.RichText = false
 			mark.TextColor3 = label.TextColor3
 			mark.TextTransparency = label.TextTransparency
@@ -27566,11 +27636,48 @@ do
 		mark.Name = "LocalAliasBadge"
 		mark.BackgroundTransparency = 1
 		mark.BorderSizePixel = 0
-		mark.AnchorPoint = Vector2.new(1, 0.5)
-		mark.Position = UDim2.new(0, -3, 0.5, 0)
-		local size = math.clamp(label.AbsoluteSize.Y > 0 and label.AbsoluteSize.Y or 16, 12, 18)
 		mark.Size = UDim2.fromOffset(size, size)
 		mark.ZIndex = label.ZIndex + 1
+		local undo = {}
+		local padLeft, padTop, pad = Alias.badgePad(label)
+		if slot then
+			local lp, sp = label.AbsolutePosition, slot.AbsolutePosition
+			local ss = slot.AbsoluteSize
+			mark.AnchorPoint = Vector2.new(0.5, 0.5)
+			mark.Position = UDim2.fromOffset(math.floor(sp.X + ss.X / 2 - lp.X - padLeft + 0.5), math.floor(sp.Y + ss.Y / 2 - lp.Y - padTop + 0.5))
+			if slot.Visible then
+				slot.Visible = false
+				table.insert(undo, function() slot.Visible = true end)
+			end
+		elseif label.TextXAlignment == Enum.TextXAlignment.Left then
+			local gap = math.floor(size * 0.7 + 0.5)
+			local shift = size + gap
+			if pad then
+				local old = pad.PaddingLeft
+				pad.PaddingLeft = UDim.new(old.Scale, old.Offset + shift)
+				table.insert(undo, function() pad.PaddingLeft = old end)
+			else
+				local made = Instance.new("UIPadding")
+				made.Name = "LocalAliasPad"
+				made.PaddingLeft = UDim.new(0, shift)
+				made.Parent = label
+				table.insert(undo, function() made:Destroy() end)
+			end
+			mark.AnchorPoint = Vector2.new(0, 0.5)
+			mark.Position = UDim2.new(0, -shift, 0.5, 0)
+		else
+			local gap = math.floor(size * 0.7 + 0.5)
+			local start = padLeft
+			if label.TextXAlignment == Enum.TextXAlignment.Center then
+				start = math.max(0, (label.AbsoluteSize.X - label.TextBounds.X) / 2) - padLeft
+			end
+			mark.AnchorPoint = Vector2.new(1, 0.5)
+			mark.Position = UDim2.new(0, math.floor(start - gap + 0.5), 0.5, 0)
+		end
+		mark.Destroying:Connect(function()
+			for _, step in ipairs(undo) do pcall(step) end
+			table.clear(undo)
+		end)
 		mark.Parent = label
 		session.badges[label] = mark
 	end
