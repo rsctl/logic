@@ -30729,20 +30729,6 @@ do
 		UI.savedPaths[kind] = full
 	end
 
-	function Alias.copyUIPaths()
-		if UI.active then UI.sync() end
-		local unique, lines = {}, {}
-		for kind, path in pairs(UI.savedPaths or {}) do unique[kind .. "  " .. path] = true end
-		for line in pairs(UI.paths) do unique[line] = true end
-		for line in pairs(unique) do lines[#lines + 1] = line end
-		if #lines == 0 then
-			Theme.notify("Fake Players", "Enable Larp Tool, add a fake player, then open People or the leaderboard before copying.")
-			return
-		end
-		table.sort(lines)
-		Alias.copyText(table.concat(lines, "\n"), "UI paths", "Fake Players")
-	end
-
 	function UI.record(kind, source)
 		UI.savePath(kind, source)
 		local ok, path = pcall(function() return source:GetFullName() end)
@@ -31601,10 +31587,6 @@ do
 			end },
 		}
 		if #Alias.fakes > 0 then
-			table.insert(specs, { "Copy UI Paths", function()
-				Theme.closeContextMenu()
-				Alias.copyUIPaths()
-			end })
 			table.insert(specs, { "Bring All to Me", function()
 				Theme.closeContextMenu()
 				for _, fake in ipairs(Alias.fakes) do Alias.fakePlace(fake) end
@@ -36277,7 +36259,6 @@ do
 	Theme.explain(p, "Adds a local character. Open the player list (Tab) or People (Esc) to show a copy of your own row or card with their details. If your row is unavailable, Logic waits for it. Open your own name once in Tab to copy its menu and action style. Friend, block and report actions are local simulations. Right-click a character here to edit it. Turning off Larp Tool hides the copies.")
 	alias.fakePanel(p)
 	createButton(p, "Add Fake Player", Theme.Elem, function() alias.fakeAddPrompt() end)
-	createButton(p, "Copy UI Paths", Theme.Elem, alias.copyUIPaths)
 
 	createSection(p, "Status")
 	alias.status = Theme.note(p, "Off", Theme.Text)
