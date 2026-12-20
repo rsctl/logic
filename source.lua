@@ -28874,7 +28874,6 @@ do
 		corners(copy:FindFirstChild("InnerFrame", true) or copy)
 		corners(header)
 		if header and header:IsA("GuiObject") then
-			header.ClipsDescendants = true
 			UI.headerArt(header)
 		end
 		local last = UI.actions(copy).report
@@ -28882,12 +28881,15 @@ do
 		if header then
 			for _, d in ipairs(header:GetDescendants()) do
 				if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and (UI.portrait(d) or UI.avatarId(d.Image)) then
-					d.ScaleType = Enum.ScaleType.Crop
-					local kind = d.Image:lower():find("type=avatarbust", 1, true) and "AvatarBust" or "AvatarHeadShot"
-					d.Image = "rbxthumb://type=" .. kind .. "&id=" .. tostring(fake.thumbId or fake.userId) .. "&w=420&h=420"
-					if d.Size.Y.Offset > 64 and d.Size.Y.Scale == 0 and d.AnchorPoint.Y == 0 and d.Position.Y.Scale == 0 and d.Position.Y.Offset == 0 then
-						d.Position = UDim2.new(d.Position.X.Scale, d.Position.X.Offset, 0, (64 - d.Size.Y.Offset) / 2)
+					local id = tostring(fake.thumbId or fake.userId)
+					local src = d.Image
+					if src:lower():sub(1, 11) == "rbxthumb://" and src:lower():match("[?&/]id=%d+") then
+						d.Image = (src:gsub("([&?][Ii][Dd]=)%d+", function(k) return k .. id end)
+							:gsub("^(rbxthumb://[Ii][Dd]=)%d+", function(k) return k .. id end))
+					else
+						d.Image = "rbxthumb://type=AvatarBust&id=" .. id .. "&w=420&h=420"
 					end
+					d.ImageTransparency = 0
 				elseif d:IsA("TextLabel") or d:IsA("TextButton") then
 					local t = UI.text(d)
 					if t == "@" .. fake.name:lower() then UI.dropType(d, 18, false)
