@@ -27854,7 +27854,7 @@ do
 			picture.BorderSizePixel = 0
 			picture.AnchorPoint = Vector2.new(0.5, 0.5)
 			picture.Position = UDim2.fromScale(0.5, 0.5)
-			picture.Size = UDim2.fromScale(0.88, 0.88)
+			picture.Size = UDim2.fromScale(1, 1)
 			picture.ScaleType = Enum.ScaleType.Fit
 			picture.Image = image
 			picture.ZIndex = label.ZIndex + 1
@@ -27933,6 +27933,9 @@ do
 			local start = Alias.textLeft(label) - label.AbsolutePosition.X - padLeft
 			mark.AnchorPoint = Vector2.new(1, 0.5)
 			mark.Position = UDim2.new(0, math.floor(start - gap + 0.5), 0.5, 0)
+		end
+		if mark:FindFirstChild("Picture") then
+			mark.Position = mark.Position + UDim2.fromOffset(0, math.max(1, math.floor(size * 0.08 + 0.5)))
 		end
 		mark.Destroying:Connect(function()
 			for _, step in ipairs(undo) do pcall(step) end
