@@ -27086,7 +27086,7 @@ do
 
 		local function registerItem(item)
 			if texts[item] or images[item] or (UI.active and UI.ours(item)) then return end
-			if item:IsDescendantOf(Screen) or (Theme.menuHost and item:IsDescendantOf(Theme.menuHost)) or (Theme.notifyGui and item:IsDescendantOf(Theme.notifyGui)) or item.Name == "LocalAliasBadge" then return end
+			if item:IsDescendantOf(Screen) or (Theme.menuHost and item:IsDescendantOf(Theme.menuHost)) or (Theme.notifyGui and item:IsDescendantOf(Theme.notifyGui)) or item.Name == "LocalAliasBadge" or (item.Parent and item.Parent.Name == "LocalAliasBadge") then return end
 			if item:IsA("TextLabel") or item:IsA("TextButton") then
 				texts[item] = true
 				local function changed()
@@ -27847,9 +27847,18 @@ do
 			mark.TextColor3 = label.TextColor3
 			mark.TextTransparency = label.TextTransparency
 		elseif image then
-			mark = Instance.new("ImageLabel")
-			mark.Image = image
-			mark.ScaleType = Enum.ScaleType.Fit
+			mark = Instance.new("Frame")
+			local picture = Instance.new("ImageLabel")
+			picture.Name = "Picture"
+			picture.BackgroundTransparency = 1
+			picture.BorderSizePixel = 0
+			picture.AnchorPoint = Vector2.new(0.5, 0.5)
+			picture.Position = UDim2.fromScale(0.5, 0.5)
+			picture.Size = UDim2.fromScale(0.88, 0.88)
+			picture.ScaleType = Enum.ScaleType.Fit
+			picture.Image = image
+			picture.ZIndex = label.ZIndex + 1
+			picture.Parent = mark
 		elseif session.badge == "roblox" then
 			mark = Alias.robloxMark(size, label.TextColor3, label.TextTransparency)
 		elseif session.badge == "premium" then
