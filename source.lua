@@ -391,7 +391,7 @@ local Config = {
 	A3DWideLeadPixels = 240,
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
-	A3DStartRadius = 60,
+	A3DStartRadius = 100,
 	A3DLimitHold = 80,
 	A3DAdjustFlick = false,
 	A3DAdjustFlickRadius = 150,
@@ -452,8 +452,6 @@ local Config = {
 	A3DSpinCooldown = 0.5,
 	A3DSpinOnlyAiming = true,
 	A3DShotConfirm = true,
-	A3DShotLatency = 0,
-	A3DShotTimeout = 2,
 	A3DShotOnSwitch = true,
 	A3DShotMinDistance = 0,
 	A3DShotFinishRadius = 6,
@@ -12062,6 +12060,65 @@ function H2D.lim.scaledHost()
 	return vp
 end
 
+function H2D.lim.scaledIn(camera, cx, cy, k, x, y)
+	return H2D.lim.hitAt(camera, cx + (x - cx) / k, cy + (y - cy) / k, true)
+end
+
+function H2D.lim.scaledEdge(camera, cx, cy, k, x, y)
+	local lim = H2D.lim
+	local dx, dy = x - cx, y - cy
+	local span = sqrt(dx * dx + dy * dy)
+	if span < 0.5 then return cx, cy end
+	local lo, hi = 0, 1
+	for _ = 1, 16 do
+		if (hi - lo) * span <= 0.5 then break end
+		local t = (lo + hi) * 0.5
+		if lim.scaledIn(camera, cx, cy, k, cx + dx * t, cy + dy * t) then lo = t else hi = t end
+	end
+	return cx + dx * lo, cy + dy * lo, lo
+end
+
+function H2D.lim.showLimit(camera, list, cx, cy, k, inside)
+	local lim = H2D.lim
+	local color = inside and lim.limitColor or Color3.fromRGB(150, 150, 150)
+	if math.abs(k - 1) < 0.005 then
+		lim.showGhost(camera, list, inside)
+		return
+	end
+	local g = lim.ghostL
+	if not g then
+		g = { parts = {}, clones = {} }
+		lim.ghostL = g
+	end
+	if not (g.vp and g.vp.Parent) then
+		local vp = Instance.new("ViewportFrame")
+		vp.BackgroundTransparency = 1
+		vp.BorderSizePixel = 0
+		vp.Active = false
+		vp.Visible = false
+		vp.ImageTransparency = 0.45
+		vp.Ambient = Color3.new(1, 1, 1)
+		vp.LightColor = Color3.new(0, 0, 0)
+		vp.ZIndex = 1
+		local cam = Instance.new("Camera")
+		cam.Parent = vp
+		vp.CurrentCamera = cam
+		vp.Parent = Screen
+		g.vp, g.cam = vp, cam
+		table.clear(g.parts)
+		table.clear(g.clones)
+		lim.vis.ghostLimit = vp
+		lim.drawn.ghostLimit = 0
+	end
+	lim.ghostSync(g, list, camera)
+	local vs = camera.ViewportSize
+	g.vp.ImageColor3 = color
+	g.vp.Size = UDim2.fromOffset(vs.X * k, vs.Y * k)
+	g.vp.Position = UDim2.fromOffset(cx * (1 - k), cy * (1 - k))
+	g.vp.Visible = true
+	lim.drawn.ghostLimit = FrameId
+end
+
 function H2D.lim.showScaled(camera, list, cx, cy, k)
 	local lim = H2D.lim
 	local vp = lim.scaledHost()
@@ -12227,33 +12284,32 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY)
 	st.gate = nil
 	local x, y = lim.pointer(camera)
 	if not lim.inView(camera, x, y) then return lim.release(st, Rem.A3D) end
-	local contact = lim.hitAt(camera, x, y, true)
-	local one = lim.one
-	if not one then
-		one = {}
-		lim.one = one
+	local cx, cy = aimX, aimY
+	if not (cx and cy and lim.hitAt(camera, cx, cy, true)) then
+		local point = camera:WorldToViewportPoint(part.Position)
+		if point.Z > 0 and lim.hitAt(camera, point.X, point.Y, true) then
+			cx, cy = point.X, point.Y
+		else
+			cx, cy = nil, nil
+		end
 	end
-	one[1] = part
-	local _, left, top, right, bottom = lim.outline(camera, one, x, y)
-	if not left then return lim.release(st, Rem.A3D) end
-	local vs = camera.ViewportSize
-	local vl, vt = math.max(0, left), math.max(0, top)
-	local w = math.max(1, math.min(vs.X, right) - vl)
-	local h = math.max(1, math.min(vs.Y, bottom) - vt)
-	local inner = math.min(w, h) * 0.5
-	local r = math.max(0.5, inner * math.clamp((Config.A3DStartRadius or 60) / 100, 0.01, 2))
-	local cx = aimX or (vl + w * 0.5)
-	local cy = aimY or (vt + h * 0.5)
-	local ox, oy = x - cx, y - cy
-	local dc = sqrt(ox * ox + oy * oy)
-	if Config.A3DSilhouetteShow then lim.draw("limit3D", lim.limitColor, cx - r, cy - r, r * 2, r * 2, r) end
+	local contact = lim.hitAt(camera, x, y, true)
+	if not cx then
+		st.flick = nil
+		return contact and "free" or "track", nil, nil, x, y, contact
+	end
+	local k = math.clamp((Config.A3DStartRadius or 100) / 100, 0.01, 2)
+	local inside = lim.scaledIn(camera, cx, cy, k, x, y)
+	if Config.A3DSilhouetteShow then lim.showLimit(camera, list, cx, cy, k, inside) end
 	if Config.A3DAdjustFlick and not busy then
-		local adjR = math.max(r, inner * math.clamp(Config.A3DAdjustFlickRadius or 150, 1, 500) / 100)
-		if Config.A3DLimitShow then lim.draw("adjust3D", lim.adjustColor, cx - adjR, cy - adjR, adjR * 2, adjR * 2, adjR) end
+		local ka = math.max(k, math.clamp((Config.A3DAdjustFlickRadius or 150) / 100, 0.01, 5))
+		if Config.A3DLimitShow then lim.showScaled(camera, list, cx, cy, ka) end
 		local fl = st.flick
-		if not fl and dc > adjR and dc > 0 then
-			local k = r * 0.5 / dc
-			fl = { t0 = clock(), sx = ox, sy = oy, ex = ox * k, ey = oy * k, dur = lim.flickTime(dc - r * 0.5) }
+		if not fl and not inside and not lim.scaledIn(camera, cx, cy, ka, x, y) then
+			local ex, ey = lim.scaledEdge(camera, cx, cy, k, x, y)
+			fl = { t0 = clock(), sx = x - cx, sy = y - cy, ex = (ex - cx) * 0.5, ey = (ey - cy) * 0.5 }
+			local dx, dy = fl.ex - fl.sx, fl.ey - fl.sy
+			fl.dur = lim.flickTime(sqrt(dx * dx + dy * dy))
 			st.flick = fl
 		end
 		if fl then
@@ -12271,8 +12327,9 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY)
 	else
 		st.adj, st.flick = false, nil
 	end
-	if dc <= r or dc <= 0 then return "free", nil, nil, x, y, contact end
-	return "hold", cx + ox / dc * r, cy + oy / dc * r, x, y, contact
+	if inside then return "free", nil, nil, x, y, contact end
+	local ex, ey = lim.scaledEdge(camera, cx, cy, k, x, y)
+	return "hold", ex, ey, x, y, contact
 end
 
 function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holding)
@@ -12374,7 +12431,7 @@ function Flick3DState.anyPartReached(camera, part, x, y)
 end
 
 function Flick3DState.leadPixel(camera, part, x, y)
-	local lead = (Flick3DState.frameDt or 1 / 60) + math.max(0, Config.A3DShotLatency or 0) / 1000
+	local lead = Flick3DState.frameDt or 1 / 60
 	local velocity = part.AssemblyLinearVelocity
 	local character = LocalPlayer.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -12781,7 +12838,7 @@ local function aim3DStep(dt)
 	local cx, cy = get3DViewportCursor()
 	local now = clock()
 	if Flick3DState.flick3DPending then
-		local expired = now - Flick3DState.flick3DStarted > math.max(0.2, Config.A3DShotTimeout or 2)
+		local expired = now - Flick3DState.flick3DStarted > 2
 		local disabled = not Flick3DState.shotAllowed()
 		local targetGone = Flick3DState.flick3DTarget ~= nil and not Flick3DState.flick3DTarget.Parent
 		if expired or disabled or targetGone then
@@ -14517,10 +14574,10 @@ Theme.help = {
 	A3DSelectAt = "HitPoint keeps the selection marker on the spot you clicked as the part moves or rotates. PartCenter marks its center. To track that spot, use Aim At > HitPoint for objects or Body Parts > Selected Hitpoint for characters.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
-	A3DLimitNoTrack = "Gives your cursor freedom inside the target. It moves freely inside a circle around the aim point. When it tries to leave, tracking brings it back to the edge of the circle with your tracking smoothing and Limit Hold.",
-	A3DStartRadius = "Size of the free circle as a percentage of the target's inner radius (100% = the largest circle that fits in the aimed part; up to 200% it reaches beyond it).",
+	A3DLimitNoTrack = "Gives your cursor freedom inside the target. It moves freely inside the target's silhouette. When it tries to leave, tracking brings it back to the edge of the silhouette with your tracking smoothing and Limit Hold.",
+	A3DStartRadius = "Size of the free area as a percentage of the target's silhouette, scaled around the aim point. 100% = exactly the silhouette; below 100% it shrinks toward the aim point; up to 200% it reaches beyond it.",
 	A3DLimitHold = "How hard it is to leave the circle. 0% = brought back with the normal tracking smoothing; 100% = a rigid wall that returns it to the edge every frame.",
-	A3DSilhouetteShow = "Draws the free circle over the target being tracked.",
+	A3DSilhouetteShow = "Draws the free area over the target: the exact silhouette, scaled by Limit Radius. Blue while the cursor is inside, gray outside.",
 	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
 	A3DRightClickStop = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
 	A3DFreeDynamic = "Follow the closest eligible point. For a character selected with the cursor, only the enabled Body Parts compete.",
@@ -14603,9 +14660,9 @@ Theme.help = {
 	A3DFlickSmoothnessY = "Soften up-and-down motion during the first approach.",
 	A3DFlickStrength = "Adjust how strongly the first flick pulls toward a new target.",
 	A3DFlickJitter = "Add variation to the initial cursor movement. Set 0 for a repeatable approach.",
-	A3DAdjustFlick = "Needs Semi Legit. When the cursor goes beyond the trigger radius, one quick flick brings it back halfway into the free circle, with its own speed. Tracking resumes after the flick lands.",
+	A3DAdjustFlick = "Needs Semi Legit. When the cursor goes beyond the trigger area, one quick flick brings it back halfway into the free area, with its own speed. Tracking resumes after the flick lands.",
 	A3DAdjustSilhouette = "Scale the 3D silhouette to define the trigger area. When off, use a circle based on the shorter side of the target.",
-	A3DAdjustFlickRadius = "Measured like the Limit Radius: a percentage of the target's inner radius. It is normally larger than the Limit Radius; if it is smaller, the Limit Radius is used.",
+	A3DAdjustFlickRadius = "Size of the trigger area, measured like the Limit Radius: the silhouette scaled around the aim point. It is normally larger than the Limit Radius; if it is smaller, the Limit Radius is used.",
 	A3DAdjustFlickMode = "Choose how the correction returns inside the target. This profile is independent of normal tracking and Initial Flick.",
 	A3DAdjustFlickSpeed = "Control how quickly Exponential closes the remaining gap.",
 	A3DAdjustFlickFactor = "Fraction of the remaining gap covered per 16 ms, adjusted for frame time.",
@@ -14645,8 +14702,6 @@ Theme.help = {
 	A3DShotActivationKey = "In Always, the Flick Shot key pauses or resumes Always. With no key set, Always stays on.",
 	A3DShotWeaponCheck = "Also checks a line from your weapon's barrel to the aim point. The flick and click only happen when that line can reach the target, so walls or cover in front of the gun block the shot.",
 	A3DShotConfirm = "Check overlap now and again at the predicted click time to reduce clicks after a target moves away.",
-	A3DShotLatency = "Add milliseconds to the one-frame confirmation estimate. Too much can reject brief overlaps.",
-	A3DShotTimeout = "Cancel the flick without clicking after this many seconds if the target never meets the click conditions.",
 	A3DShotSmoothMode = "Choose the approach for a single flick. Constant fixes travel speed and Instant removes the glide.",
 	A3DShotSpeed = "Increase the exponential speed to reach the click area sooner.",
 	A3DShotFactor = "Set the fraction of the remaining distance covered per step during Flick Shot.",
@@ -34749,14 +34804,6 @@ do
 	createToggle(p, "Hit Confirm", "A3DShotConfirm", {
 		lock = off, lockText = NA,
 		desc = "Only clicks when the real cursor pixel is on the target's visible body now and will still be on it when the click lands, counting the target's and your own movement. It also waits for the last cursor move to arrive before checking. Prevents clicks on empty space.",
-	})
-	createSlider(p, "Extra Look-Ahead (ms)", "A3DShotLatency", 0, 100, 1, {
-		lock = function() return off() or not Config.A3DShotConfirm end, lockText = NA,
-		desc = "Extra time added to the hit check on top of one frame. Raise it a little if clicks still land just behind fast targets.",
-	})
-	createSlider(p, "Give Up After (s)", "A3DShotTimeout", 0.2, 5, 0.1, {
-		lock = off, lockText = NA,
-		desc = "If no confirmed hit happens in this time, the flick is cancelled without clicking.",
 	})
 	createSection(p, "Flick Smoothing")
 	createCycle(p, "Flick Type", "A3DShotSmoothMode", { "Exponential", "Factor", "Constant", "Instant" }, {
