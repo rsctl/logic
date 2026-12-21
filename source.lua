@@ -274,6 +274,9 @@ local Config = {
 	A3DTriggerMode = "Toggle",
 	A3DTriggerKey = Enum.KeyCode.H,
 	A3DTriggerVisibleCheck = false,
+	A3DTriggerNeedWeapon = false,
+	A3DShotNeedWeapon = false,
+	A3DGuiCheck = true,
 	A3DTriggerTeamCheck = false,
 	A3DTriggerHitboxMul = 1,
 	A3DTriggerDelay = 1,
@@ -9720,11 +9723,43 @@ function Flick3DState.autoShot()
 	Flick3DState.autoNext = now + 0.1
 	if not (Target3D and Target3D.part and Target3D.part.Parent) and not acquireBest3D() then return end
 	if not (Target3D and Target3D.part and Target3D.part.Parent) then return end
+	if Config.A3DShotNeedWeapon and not Flick3DState.hasWeapon() then return end
 	if not Flick3DState.weaponClear(Target3D.part, Target3D.part.Position) then return end
 	Flick3DState.startShot("key")
 end
 
 Flick3DState.muzzleWords = { "muzzle", "firepoint", "fire_point", "barrel", "shootpoint", "shoot", "bulletspawn", "bullet", "nozzle", "flash", "tip", "aimpoint", "emit" }
+
+function A3DGroup.guiCovered(x, y)
+	if not Config.A3DGuiCheck then return false end
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then return false end
+	local inset = GuiService:GetGuiInset()
+	local ok, list = pcall(pg.GetGuiObjectsAtPosition, pg, x - inset.X, y - inset.Y)
+	if not ok or type(list) ~= "table" then return false end
+	for _, g in ipairs(list) do
+		if g.Visible then
+			if (g:IsA("ImageLabel") or g:IsA("ImageButton")) and g.Image ~= "" and g.ImageTransparency <= 0.5 then return true end
+			if g:IsA("ViewportFrame") or g:IsA("VideoFrame") then return true end
+			if g.BackgroundTransparency <= 0.5 then return true end
+		end
+	end
+	return false
+end
+
+function Flick3DState.hasWeapon()
+	local now = clock()
+	local c = Flick3DState.weaponSeen
+	if c and now - c.t < 0.25 then return c.has end
+	local has = Flick3DState.heldTool() ~= nil
+	if not has then
+		local cam = workspace.CurrentCamera
+		local found = cam and Flick3DState.muzzleIn(cam)
+		has = found ~= nil and A3DGroup.cameraBound(found:IsA("Attachment") and found.Parent or found)
+	end
+	Flick3DState.weaponSeen = { t = now, has = has }
+	return has
+end
 
 function Flick3DState.muzzleIn(root)
 	if not root then return nil end
@@ -11684,7 +11719,7 @@ function H2D.lim.begin(st, identity, legit, flick)
 	end
 	if st.frame ~= FrameId - 1 or st.id ~= identity or st.legit ~= legit then
 		st.id, st.legit, st.armed = identity, legit, false
-		st.adj, st.seed, st.depth = false, nil, nil
+		st.adj, st.seed, st.depth, st.flick = false, nil, nil, nil
 		st.rx, st.ry = 0, 0
 	end
 	st.frame = FrameId
@@ -12165,6 +12200,24 @@ function H2D.lim.beyond3D(camera, list, x, y, inside)
 	return not inside and dx * dx + dy * dy > trigger * trigger
 end
 
+function H2D.lim.flickTime(dist)
+	local mode = Config.A3DAdjustFlickMode
+	local t
+	if mode == "Instant" then
+		return 0
+	elseif mode == "Factor" then
+		local f = math.clamp(Config.A3DAdjustFlickFactor or 0.4, 0.01, 0.99)
+		t = 0.016 * math.log(0.05) / math.log(1 - f)
+	elseif mode == "Constant" then
+		t = math.max(0, dist) / math.max(1, Config.A3DAdjustFlickRate or 3000)
+	else
+		t = 3 / math.max(1, Config.A3DAdjustFlickSpeed or 35)
+	end
+	t = t / math.max(0.05, 1 - math.clamp(Config.A3DAdjustFlickSmoothness or 0, 0, 0.95))
+	t = t / math.max(0.05, Config.A3DAdjustFlickStrength or 1)
+	return math.clamp(t, 0, 1.5)
+end
+
 function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY)
 	if not Config.A3DLimitNoTrack then return "track" end
 	local lim = H2D.lim
@@ -12197,17 +12250,26 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY)
 	if Config.A3DAdjustFlick and not busy then
 		local adjR = math.max(r, inner * math.clamp(Config.A3DAdjustFlickRadius or 150, 1, 500) / 100)
 		if Config.A3DLimitShow then lim.draw("adjust3D", lim.adjustColor, cx - adjR, cy - adjR, adjR * 2, adjR * 2, adjR) end
-		if dc <= r * 0.8 then
-			st.adj = false
-		elseif not st.adj and dc > adjR then
+		local fl = st.flick
+		if not fl and dc > adjR and dc > 0 then
+			local k = r * 0.5 / dc
+			fl = { t0 = clock(), sx = ox, sy = oy, ex = ox * k, ey = oy * k, dur = lim.flickTime(dc - r * 0.5) }
+			st.flick = fl
+		end
+		if fl then
+			local u = fl.dur > 0 and (clock() - fl.t0) / fl.dur or 1
+			if u >= 1 then
+				st.flick = nil
+				st.adj = false
+				return "adjust", cx + fl.ex, cy + fl.ey, x, y, contact
+			end
 			st.adj = true
+			local e = 1 - (1 - u) ^ 3
+			return "adjust", cx + fl.sx + (fl.ex - fl.sx) * e, cy + fl.sy + (fl.ey - fl.sy) * e, x, y, contact
 		end
-		if st.adj and dc > 0 then
-			local k = (dc - r * 0.5) / dc
-			return "adjust", x - ox * k, y - oy * k, x, y, contact
-		end
-	else
 		st.adj = false
+	else
+		st.adj, st.flick = false, nil
 	end
 	if dc <= r or dc <= 0 then return "free", nil, nil, x, y, contact end
 	return "hold", cx + ox / dc * r, cy + oy / dc * r, x, y, contact
@@ -12644,6 +12706,7 @@ function Flick3DState.triggerStep(camera, part, cx, cy, now)
 	if eligible and Config.A3DTriggerVisibleCheck then
 		eligible = Flick3DState.rayHitsPart(camera, part, cx, cy, true)
 	end
+	if eligible and Config.A3DTriggerNeedWeapon and not Config.A3DTriggerAutoEquip and not Flick3DState.hasWeapon() then eligible = false end
 	if not eligible then st.identity, st.nextClick = nil, 0; return end
 	if Config.A3DTriggerAutoEquip and not Flick3DState.holdingGun() then
 		if not st.equipAt or now - st.equipAt >= 0.3 then
@@ -13058,6 +13121,10 @@ local function aim3DStep(dt)
 	end
 	local aimX, aimY = projectedX + Config.A3DOffsetX, projectedY + Config.A3DOffsetY
 	if Flick3DState.watchAim(camera, part, aimX, aimY) then return trackingActive end
+	if A3DGroup.guiCovered(projectedX, projectedY) then
+		setA3DMarker(false)
+		return trackingActive
+	end
 	local cursorDX, cursorDY = aimX - cx, aimY - cy
 	local cursorDistance = sqrt(cursorDX * cursorDX + cursorDY * cursorDY)
 	local trackAnchorX, trackAnchorY = cx, cy
@@ -13116,7 +13183,7 @@ local function aim3DStep(dt)
 	local switchAlpha = Dyn.alpha(part, now)
 	if limitMode == "free" then return true end
 	if limitMode == "adjust" then
-		A3DGroup.lim.adjust3D(camera, limitX, limitY, pointerX, pointerY, dt)
+		A3DGroup.lim.adjust3D(camera, limitX, limitY, pointerX, pointerY, dt, true)
 		return true
 	end
 	if limitMode == "hold" then
@@ -14450,7 +14517,7 @@ Theme.help = {
 	A3DSelectAt = "HitPoint keeps the selection marker on the spot you clicked as the part moves or rotates. PartCenter marks its center. To track that spot, use Aim At > HitPoint for objects or Body Parts > Selected Hitpoint for characters.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
-	A3DLimitNoTrack = "Works like Hydrogen's dynamic point. Your cursor is free inside a circle around the aim point. When it tries to leave, tracking brings it back to the edge of the circle with your tracking smoothing and Limit Hold.",
+	A3DLimitNoTrack = "Gives your cursor freedom inside the target. It moves freely inside a circle around the aim point. When it tries to leave, tracking brings it back to the edge of the circle with your tracking smoothing and Limit Hold.",
 	A3DStartRadius = "Size of the free circle as a percentage of the target's inner radius (100% = the largest circle that fits in the aimed part; up to 200% it reaches beyond it).",
 	A3DLimitHold = "How hard it is to leave the circle. 0% = brought back with the normal tracking smoothing; 100% = a rigid wall that returns it to the edge every frame.",
 	A3DSilhouetteShow = "Draws the free circle over the target being tracked.",
@@ -14536,7 +14603,7 @@ Theme.help = {
 	A3DFlickSmoothnessY = "Soften up-and-down motion during the first approach.",
 	A3DFlickStrength = "Adjust how strongly the first flick pulls toward a new target.",
 	A3DFlickJitter = "Add variation to the initial cursor movement. Set 0 for a repeatable approach.",
-	A3DAdjustFlick = "Needs Semi Legit. When the cursor goes beyond the trigger radius, a quick correction brings it back inside the free circle with its own smoothing, aiming halfway into the circle, until it is inside 80% of it.",
+	A3DAdjustFlick = "Needs Semi Legit. When the cursor goes beyond the trigger radius, one quick flick brings it back halfway into the free circle, with its own speed. Tracking resumes after the flick lands.",
 	A3DAdjustSilhouette = "Scale the 3D silhouette to define the trigger area. When off, use a circle based on the shorter side of the target.",
 	A3DAdjustFlickRadius = "Measured like the Limit Radius: a percentage of the target's inner radius. It is normally larger than the Limit Radius; if it is smaller, the Limit Radius is used.",
 	A3DAdjustFlickMode = "Choose how the correction returns inside the target. This profile is independent of normal tracking and Initial Flick.",
@@ -14591,6 +14658,9 @@ Theme.help = {
 	A3DShotJitter = "Add random variation to the flick in Mouse Move mode. Set 0 for a consistent path.",
 	A3DTriggerBotEnabled = "Click automatically when a valid 3D target overlaps your aim. The activation key is independent of Aim Assist.",
 	A3DTriggerVisibleCheck = "Require a clear path at the cursor before clicking so cover can block the trigger.",
+	A3DTriggerNeedWeapon = "Only clicks while you have a weapon equipped (a tool in your hand, or a first-person gun model).",
+	A3DShotNeedWeapon = "Always only flicks while you have a weapon equipped (a tool in your hand, or a first-person gun model).",
+	A3DGuiCheck = "Does not track a target while a game menu or other opaque screen element covers it.",
 	A3DTriggerTeamCheck = "Skip players on your team even if their character overlaps your aim.",
 	A3DTriggerHitboxMul = "Scale the trigger radius around the projected part. Higher values allow clicks farther from its center.",
 	A3DTriggerDelay = "Wait this many milliseconds on a new target before the first click. Leaving the area resets the delay.",
@@ -34288,6 +34358,10 @@ do
 			createSlider(p, "Edge Distance (px)", "A3DWallCheckLimit", 0, 100, 1, { lock = Theme.only3D, lockText = "3D only", showLocked = true, })
 		end)
 	end)
+	createToggle(p, "GUI Check", "A3DGuiCheck", {
+		lock = Theme.only3D, lockText = "3D only", showLocked = true,
+		desc = Theme.help.A3DGuiCheck,
+	})
 	createToggle(p, "Health Check", "A3DHealthCheck", {
 		lock = Theme.only3D, lockText = "3D only", showLocked = true,
 		desc = "Ignores dead targets, so the assist never wastes time on them.",
@@ -34649,6 +34723,10 @@ do
 			lock = function() return not Config.A3DShotEnabled end, lockText = NA,
 			desc = Theme.help.A3DShotAlwaysDelay,
 		})
+		createToggle(p, "Only With Weapon", "A3DShotNeedWeapon", {
+			lock = function() return not Config.A3DShotEnabled end, lockText = NA,
+			desc = Theme.help.A3DShotNeedWeapon,
+		})
 	end)
 	createToggle(p, "Weapon Line Check", "A3DShotWeaponCheck", {
 		lock = function() return not Config.A3DShotEnabled end, lockText = NA,
@@ -34737,6 +34815,7 @@ do
 	end)
 	createSection(p, "Filters")
 	createToggle(p, "Visible Check", "A3DTriggerVisibleCheck", { lock = a3dLocked })
+	createToggle(p, "Only With Weapon", "A3DTriggerNeedWeapon", { lock = a3dLocked, desc = Theme.help.A3DTriggerNeedWeapon })
 	createToggle(p, "Team Check", "A3DTriggerTeamCheck", { lock = a3dLocked })
 	createSection(p, "Timing")
 	createToggle(p, "Silhouette Only", "A3DTriggerSilhouette", { lock = a3dLocked })
