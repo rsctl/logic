@@ -437,6 +437,8 @@ local Config = {
 	A3DFlickRoundOutput = true,
 	A3DShotEnabled = false,
 	A3DShotKey = Enum.KeyCode.Unknown,
+	A3DShotActivation = "Press Key",
+	A3DShotAlwaysDelay = 0.3,
 	A3DSpinEnabled = false,
 	A3DSpinActivation = "Keybind",
 	A3DSpinKey = Enum.KeyCode.Unknown,
@@ -1233,6 +1235,9 @@ local function computeStep(dx, dy, dt, p, noRound, bypassDeadzone)
 		return sx, sy
 	elseif mode == "Factor" then
 		alpha = C[K.Factor]
+		if p == "Flick" or p == "A3DFlick" or p == "A3DShot" then
+			alpha = 1 - (1 - math.clamp(alpha, 0, 0.9999)) ^ math.clamp(dt * 60, 0, 6)
+		end
 	elseif mode == "Constant" then
 		alpha = math.min(1, C[K.PixelsPerSecond] * dt / dist)
 	else
@@ -1361,7 +1366,7 @@ function Flick.alpha(prefix, dist, dt)
 	if mode == "Instant" then
 		alpha = 1
 	elseif mode == "Factor" then
-		alpha = C[K.Factor]
+		alpha = 1 - (1 - math.clamp(C[K.Factor], 0, 0.9999)) ^ math.clamp(dt * 60, 0, 6)
 	elseif mode == "Constant" then
 		alpha = math.min(1, C[K.PixelsPerSecond] * dt / math.max(dist, 0.001))
 	else
@@ -1421,6 +1426,11 @@ function Flick.update(st, prefix, identity, dist, now)
 		return false
 	end
 	return true
+end
+
+function Flick.angleStep(angle, a)
+	if a >= 1 or math.abs(angle) < 1e-6 or math.abs(angle) >= 1.45 then return angle * a end
+	return angle - math.atan((1 - a) * math.tan(angle))
 end
 
 function Flick.stop(st, now)
@@ -1499,6 +1509,7 @@ end
 
 function Flick3DState.finishFlick3D()
 	local fromKey = Flick3DState.source == "key"
+	if Flick3DState.flick3DPending then Flick3DState.lastFinish = os.clock() end
 	Flick3DState.flick3DPending = false
 	Flick3DState.flick3DStarted = 0
 	Flick3DState.flick3DTarget = nil
@@ -9690,13 +9701,25 @@ function Flick3DState.startShot(source)
 end
 
 function Flick3DState.toggleShot()
-	if not Config.A3DMaster or not Config.A3DShotEnabled then return end
+	if not Config.A3DMaster or not Config.A3DShotEnabled or Config.A3DShotActivation == "Always" then return end
 	if Flick3DState.flick3DPending then
 		Flick3DState.finishFlick3D()
 	else
 		Flick3DState.startShot("key")
 	end
 	UIDirty = true
+end
+
+function Flick3DState.autoShot()
+	if Config.A3DShotActivation ~= "Always" or not Config.A3DShotEnabled or not Config.A3DMaster then return end
+	if Flick3DState.flick3DPending or Perf.uiBlock or A3DGroup.spin.active or UserInputService:GetFocusedTextBox() then return end
+	local now = clock()
+	if now < (Flick3DState.autoNext or 0) then return end
+	if now - (Flick3DState.lastFinish or 0) < math.max(0, Config.A3DShotAlwaysDelay or 0.3) then return end
+	Flick3DState.autoNext = now + 0.1
+	if not (Target3D and Target3D.part and Target3D.part.Parent) and not acquireBest3D() then return end
+	if not (Target3D and Target3D.part and Target3D.part.Parent) then return end
+	Flick3DState.startShot("key")
 end
 
 function Flick3DState.shotAllowed()
@@ -12262,7 +12285,8 @@ Flick3DState.lockRem = { 0, 0 }
 Flick3DState.gainLog = {}
 
 function Flick3DState.gainSample(key, value, current)
-	if value < 0.4 or value > 2.5 then return current end
+	local locked = key:sub(1, 1) == "l"
+	if value < (locked and 0.2 or 0.4) or value > (locked and 5 or 2.5) then return current end
 	local log = Flick3DState.gainLog[key]
 	if not log then
 		log = {}
@@ -12277,7 +12301,7 @@ function Flick3DState.gainSample(key, value, current)
 	local med = sorted[math.ceil(n / 2)]
 	local spread = (sorted[math.ceil(n * 0.75)] - sorted[math.max(1, math.floor(n * 0.25))]) / med
 	if spread > 0.25 then return current + (1 - current) * 0.1 end
-	return math.clamp(current + (med - current) * 0.5, 0.5, 2)
+	return math.clamp(current + (med - current) * 0.5, locked and 0.25 or 0.5, locked and 4 or 2)
 end
 
 Flick3DState.freeRem = { 0, 0 }
@@ -12370,7 +12394,7 @@ function Flick3DState.viewWatch(camera)
 	Flick3DState.lockSent, Flick3DState.freeSent, Flick3DState.lockLook, Flick3DState.lastAim = nil, nil, nil, nil
 end
 
-function Flick3DState.lockedCounts(camera, sx, sy, accumulate)
+function Flick3DState.lockedCounts(camera, sx, sy, accumulate, tx, ty)
 	if not camera then return sx, sy end
 	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then return Flick3DState.freeCounts(sx, sy, accumulate) end
 	local L = Flick3DState
@@ -12399,10 +12423,18 @@ function Flick3DState.lockedCounts(camera, sx, sy, accumulate)
 	local f = (view.Y * 0.5) / math.tan(math.rad(math.clamp(camera.FieldOfView, 1, 120)) * 0.5)
 	local okSens, sens = pcall(function() return UserSettings():GetService("UserGameSettings").MouseSensitivity end)
 	if not (okSens and type(sens) == "number" and sens > 0) then sens = 1 end
+	local delta = UserInputService.MouseDeltaSensitivity
+	if type(delta) == "number" and delta > 0 then sens *= delta end
 	local mouse = UserInputService:GetMouseLocation()
 	local cx, cy = mouse.X - view.X * 0.5, mouse.Y - view.Y * 0.5
-	local yaw = math.atan((cx + sx) / f) - math.atan(cx / f)
-	local pitch = math.atan((cy + sy) / f) - math.atan(cy / f)
+	local yaw, pitch
+	if tx and ty then
+		yaw = math.atan((cx + tx) / f) - math.atan((cx + tx - sx) / f)
+		pitch = math.atan((cy + ty) / f) - math.atan((cy + ty - sy) / f)
+	else
+		yaw = math.atan((cx + sx) / f) - math.atan(cx / f)
+		pitch = math.atan((cy + sy) / f) - math.atan(cy / f)
+	end
 	L.gainX, L.gainY = L.gainX or 1, L.gainY or 1
 	local perX, perY = math.rad(0.5) * sens * L.gainX, math.rad(0.5) * 0.77 * sens * L.gainY
 	local px = yaw / perX + L.lockRem[1]
@@ -13115,11 +13147,15 @@ local function aim3DStep(dt)
 					local alphaX, alphaY = alpha, alpha
 					if not instant then alphaX, alphaY = Flick.axisAlpha(flicking and flickProfile or "A3D", alpha) end
 					local newCFrame
+					local stepPitch, stepYaw = pitch * alphaY, yaw * alphaX
+					if flicking and not Flick3DState.freeCursor() then
+						stepPitch, stepYaw = Flick.angleStep(pitch, alphaY), Flick.angleStep(yaw, alphaX)
+					end
 					if flicking and not shotPending and onScreen and not behindCamera then
 						newCFrame = Flick.cameraStep(camera, currentCFrame, trackAnchorX, trackAnchorY,
-							pitch * alphaY, yaw * alphaX, roll * alpha, trackDistance)
+							stepPitch, stepYaw, roll * alpha, trackDistance)
 					else
-						newCFrame = currentCFrame * CFrame.fromOrientation(pitch * alphaY, yaw * alphaX, roll * alpha)
+						newCFrame = currentCFrame * CFrame.fromOrientation(stepPitch, stepYaw, roll * alpha)
 					end
 
 					if newCFrame.X == newCFrame.X and newCFrame.LookVector.X == newCFrame.LookVector.X then
@@ -13154,7 +13190,8 @@ local function aim3DStep(dt)
 		if sx and (sx ~= 0 or sy ~= 0) then
 			local stepX, stepY = sx, sy
 			local appliedX, appliedY
-			sx, sy, appliedX, appliedY = Flick3DState.lockedCounts(camera, sx, sy, Config.A3DFreeDynamic)
+			sx, sy, appliedX, appliedY = Flick3DState.lockedCounts(camera, sx, sy, Config.A3DFreeDynamic,
+				flicking and trackDX or nil, flicking and trackDY or nil)
 			if sx ~= 0 or sy ~= 0 then
 				if shotPending then Flick3DState.noteMove(camera, sx, sy) end
 				if moveCursor(sx, sy, flicking and "3D flick" or "3D tracking") then
@@ -15741,6 +15778,8 @@ Theme.help = {
 	A3DShotEnabled = "Press once for a single move and click. Flick Shot uses its own timing and smoothing without replacing normal tracking.",
 	A3DFlickAnyPart = "Click as soon as any visible part of the target is reached. Turn off to wait for the chosen aim point.",
 	A3DShotFinishRadius = "Set the allowed distance from the aim point in pixels. A tighter radius may delay the click.",
+	A3DShotActivation = "Press Key: each press of the Flick Shot key does one flick and click. Always: flicks and clicks on its own whenever a valid target is available, without a key.",
+	A3DShotAlwaysDelay = "Wait this long after each flick before Always starts the next one.",
 	A3DShotConfirm = "Check overlap now and again at the predicted click time to reduce clicks after a target moves away.",
 	A3DShotLatency = "Add milliseconds to the one-frame confirmation estimate. Too much can reject brief overlaps.",
 	A3DShotTimeout = "Cancel the flick without clicking after this many seconds if the target never meets the click conditions.",
@@ -35747,6 +35786,22 @@ do
 		end,
 		desc = "Works together with the Aim Assist activation mode. Each press of its key does one quick move onto the target and clicks, using its own Flick Shot settings, while your normal tracking keeps its own settings.",
 	})
+	createCycle(p, "Activation", "A3DShotActivation", { "Press Key", "Always" }, {
+		lock = a3dLocked,
+		onChange = function()
+			if Flick3DState.flick3DPending and Flick3DState.source == "key" then Flick3DState.finishFlick3D() end
+		end,
+		desc = Theme.help.A3DShotActivation,
+	})
+	register(function()
+		if Config.A3DShotActivation ~= "Press Key" and Config.A3DShotActivation ~= "Always" then Config.A3DShotActivation = "Press Key" end
+	end, p)
+	Theme.conditional(p, function() return Config.A3DShotActivation == "Always" end, function()
+		createSlider(p, "Delay Between Flicks (s)", "A3DShotAlwaysDelay", 0, 2, 0.05, {
+			lock = function() return not Config.A3DShotEnabled end, lockText = NA,
+			desc = Theme.help.A3DShotAlwaysDelay,
+		})
+	end)
 
 	local function off() return not used() end
 	local function offExp() return off() or Config.A3DShotSmoothMode ~= "Exponential" end
@@ -38649,7 +38704,7 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 			end
 			A3DGroup.wideReleased = true
 		end
-		if Config.A3DShotEnabled and Config.A3DShotKey ~= Enum.KeyCode.Unknown and not mouseBlocked
+		if Config.A3DShotEnabled and Config.A3DShotActivation ~= "Always" and Config.A3DShotKey ~= Enum.KeyCode.Unknown and not mouseBlocked
 			and not pointerOverWindow() and inputIs(input, Config.A3DShotKey) then
 			Flick3DState.toggleShot()
 		end
@@ -38852,6 +38907,7 @@ bind(RunService.RenderStepped, function(dt)
 			return
 		end
 	end
+	pcall(Flick3DState.autoShot)
 	local aim3DOk, aim3DControlsCursor = pcall(aim3DStep, dt)
 	if Flick3DState.solara.frame ~= FrameId or not aim3DOk then
 		Flick3DState.solara.identity, Flick3DState.solara.nextClick = nil, 0
