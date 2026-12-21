@@ -12033,6 +12033,12 @@ function H2D.lim.step2D(target, cx, cy, busy, ax, ay)
 	if Config.A3DSilhouetteShow then
 		lim.show2D("limit2D", inside and lim.limitColor or Color3.fromRGB(150, 150, 150), target, ax, ay, k)
 	end
+	if inside then st.armed = true end
+	if not st.armed then
+		st.adj, st.flick = false, nil
+		local ex, ey = lim.edgeScaled2D(target, ax, ay, k, x, y)
+		return "approach", ex, ey, x, y
+	end
 	if Config.AdjustFlick and not busy then
 		local ka = math.max(k, math.clamp((Config.AdjustFlickRadius or 150) / 100, 0.01, 5))
 		if Config.LimitShow then lim.show2D("adjust2D", lim.adjustColor, target, ax, ay, ka) end
@@ -12511,6 +12517,12 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY)
 	local k = math.clamp((Config.A3DStartRadius or 100) / 100, 0.01, 2)
 	local inside = lim.scaledIn(camera, cx, cy, k, x, y)
 	if Config.A3DSilhouetteShow then lim.showLimit(camera, list, cx, cy, k, inside) end
+	if inside then st.armed = true end
+	if not st.armed then
+		st.adj, st.flick = false, nil
+		local ex, ey = lim.scaledEdge(camera, cx, cy, k, x, y)
+		return "approach", ex, ey, x, y, contact
+	end
 	if Config.A3DAdjustFlick and not busy then
 		local ka = math.max(k, math.clamp((Config.A3DAdjustFlickRadius or 150) / 100, 0.01, 5))
 		if Config.A3DLimitShow then lim.showScaled(camera, list, cx, cy, ka) end
@@ -13451,8 +13463,8 @@ local function aim3DStep(dt)
 	local switchAlpha = Dyn.alpha(part, now)
 	if limitMode and limitMode ~= "pause" and Config.A3DFlickEnabled then
 		local fdist = 0
-		if limitMode == "hold" then fdist = sqrt((limitX - pointerX) ^ 2 + (limitY - pointerY) ^ 2) end
-		if Flick.update(Flick.s3D, "A3DFlick", Target3D.part, fdist, now) and limitMode == "hold" then
+		if limitMode == "approach" then fdist = sqrt((limitX - pointerX) ^ 2 + (limitY - pointerY) ^ 2) end
+		if Flick.update(Flick.s3D, "A3DFlick", Target3D.part, fdist, now) and limitMode == "approach" then
 			local sx, sy = computeStep(limitX - pointerX, limitY - pointerY, dt, "A3DFlick", false, true)
 			if sx and (sx ~= 0 or sy ~= 0) then
 				A3DGroup.lim.adjust3D(camera, pointerX + sx, pointerY + sy, pointerX, pointerY, dt, true)
@@ -13462,7 +13474,7 @@ local function aim3DStep(dt)
 			return true
 		end
 	end
-	if limitMode == "free" then return true end
+	if limitMode == "free" or limitMode == "approach" then return true end
 	if limitMode == "adjust" then
 		A3DGroup.lim.adjust3D(camera, limitX, limitY, pointerX, pointerY, dt, true)
 		return true
@@ -14812,113 +14824,113 @@ Theme.help = {
 	WWaypointVisualize = "Mark the selected waypoint in the world so you can find it without teleporting.",
 	WWaypointColor = "Choose a marker color that stands out against the landscape.",
 	WWaypointDistance = "Show how far you are from a waypoint to judge the trip before moving.",
-	A3DMaster = "Enable target selection, Aim Assist and Trigger Bot controls. Auto Game Config remembers this switch separately from your tracking key.",
-	A3DEnabled = "Track a target using your chosen activation mode. Use Hold for short corrections or Toggle for longer tracking.",
-	A3DTrackingMethod = "Mouse Move steers the cursor. Camera turns the view directly, which suits a fixed center crosshair.",
-	A3DTargetSource = "Memory finds players automatically. Select With Cursor uses a sample to find similar parts, bots or screen elements.",
+	A3DMaster = "Main switch for 3D and 2D aim, selection, Flick Shot and Trigger Bot. Turn it off to stop every aim feature at once without losing your settings.",
+	A3DEnabled = "Tracks your target while the activation is on. Hold is best for short corrections, Toggle for long fights, Always keeps it running.",
+	A3DTrackingMethod = "Mouse Move moves your real cursor like your own hand, so it works in almost every game. Camera turns the view directly, which suits first person and games with a fixed center crosshair.",
+	A3DTargetSource = "Memory follows other players automatically. Select With Cursor learns from one sample you point at and then finds every bot, NPC, part or screen element like it.",
 	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
-	A3DCursorPart = "Named parts use their centers regardless of Select At. Selected Hitpoint uses your exact pick. Numbered choices run in order. Dynamic Closest Part picks the nearest enabled choice.",
-	A3DAimPoint = "PartCenter uses the center of the chosen part. Random Point picks a new spot on the visible part each time tracking starts and holds it until the target or body part changes. On characters it uses the body part chosen in Body Parts, except Selected Hitpoint. HitPoint is available only with Select With Cursor and Select At set to HitPoint.",
-	A3DSelectAt = "HitPoint keeps the selection marker on the spot you clicked as the part moves or rotates. PartCenter marks its center. To track that spot, use Aim At > HitPoint for objects or Body Parts > Selected Hitpoint for characters.",
-	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
-	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
-	A3DLimitNoTrack = "Gives your cursor freedom inside the target. It moves freely inside the target's silhouette. When it tries to leave, tracking brings it back to the edge of the silhouette with your tracking smoothing and Limit Hold.",
-	A3DStartRadius = "Size of the free area as a percentage of the target's silhouette, scaled around the aim point. 100% = exactly the silhouette; below 100% it shrinks toward the aim point; up to 200% it reaches beyond it.",
-	A3DLimitHold = "How hard it is to leave the circle. 0% = brought back with the normal tracking smoothing; 100% = a rigid wall that returns it to the edge every frame.",
-	A3DSilhouetteShow = "Draws the free area over the target: the exact silhouette, scaled by Limit Radius. Blue while the cursor is inside, gray outside.",
-	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
-	A3DRightClickStop = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
-	A3DFreeDynamic = "Follow the closest eligible point. For a character selected with the cursor, only the enabled Body Parts compete.",
-	A3DDynamicEase = "Higher values require less manual movement to change parts and shorten the transition. Tracking speed and smoothing resume after the switch.",
-	A3DMaxStuds = "Ignore targets beyond this distance in studs. Set 0 to remove the distance limit.",
+	A3DCursorPart = "Which body part of a selected character to aim at, in order. Named parts use their center. Selected Hitpoint keeps the exact spot you selected. With Dynamic Closest Part on, the nearest enabled choice wins.",
+	A3DAimPoint = "PartCenter aims at the middle of the part, the most reliable hit. Random Point picks a different visible spot each time tracking starts, so your shots don't all land on the same pixel. HitPoint aims at the exact spot you selected (needs Select At > HitPoint).",
+	A3DSelectAt = "What your selection remembers. HitPoint keeps the exact spot you pointed at, even as the part moves or rotates. PartCenter remembers the part's middle. Aim At > HitPoint and Body Parts > Selected Hitpoint use this spot.",
+	A3DRandomPrecision = "How much of the target Random Point can use, centered on it. Lower keeps shots near the middle; 100% allows the whole visible part.",
+	A3DRandomSpread = "How evenly Random Point spreads. 100% is uniform across the area; lower values favor the center but still reach the edges; 0% always picks the center.",
+	A3DLimitNoTrack = "Semi legit aim: you keep control. The assist never drags your cursor onto an exact point; you move freely anywhere on the target, and it only stops you from sliding off its edge. Your aim keeps your own small movements and corrections, so it looks like a good player instead of a lock-on. It does not pull you to the target from outside: you aim there yourself, or let Initial Flick do the first move.",
+	A3DStartRadius = "Size of the free area as a percentage of the target's silhouette, scaled around the aim point. 100% is exactly the target; lower keeps you closer to the aim point; above 100% lets you drift past the edge.",
+	A3DLimitHold = "How firmly the edge holds you once you are on the target. 0% brings you back gently with your General smoothing; 100% is a rigid wall that stops you at the edge every frame.",
+	A3DSilhouetteShow = "Draws the free area on the target (the exact silhouette, scaled by Limit Radius): blue while your cursor is inside, gray outside. Useful to tune Limit Radius.",
+	A3DSticky = "Stays on the current target until it is no longer valid, so it doesn't jump to another one that crosses your aim in a crowd.",
+	A3DRightClickStop = "Pauses 3D tracking while right click is held, so aiming down sights or rotating the camera never fights the assist. 3D targets only.",
+	A3DFreeDynamic = "Aims at whichever allowed part is closest to your cursor, so you choose head or body just by where you aim.",
+	A3DDynamicEase = "How easily Dynamic Closest Part switches parts. Higher needs less movement and switches faster; lower makes switches deliberate.",
+	A3DMaxStuds = "Ignores targets farther than this many studs, so it focuses on the fights near you. 0 = no limit.",
 	A3DMarkers = "Main switch for every marker. Turn it on to choose which markers are drawn; turn it off to hide all of them at once.",
 	A3DShowMarker = "Show the calculated aim point so you can compare the predicted position with the target's current position.",
 	A3DMarkerColor = "Pick a color that separates the aim point from the other markers.",
 	A3DSelMarker = "Mark your selection so you can check which objects matched before tracking.",
 	A3DTargetMarker = "Show a diamond at the part center. Use targetmarker aim to follow Aim At or targetmarker center to restore the center.",
 	A3DTargetMarkerColor = "Choose the color of the target diamond.",
-	A3DSelectMode = "Select world parts in 3D or screen elements in 2D. Trigger Bot only works with 3D targets.",
+	A3DSelectMode = "3D selects parts and characters in the world; 2D selects elements on the screen, like buttons or GUI targets. Some options (Trigger Bot, Right-Click Stop) only work in 3D.",
 	A3DSelMarkerMode = "Mark every matching object or keep just the original selection visible.",
 	A3DSelMarkerPoint = "Place the selection marker at your exact pick or at the center of the part.",
 	A3DSelMarkerColor = "Choose a selection color distinct from the active target marker.",
-	A3DKey = "Point at a sample and press this key to match similar targets. Press over empty space to clear.",
-	A3DHoverHighlight = "Preview the object under your cursor before making your first selection.",
-	A3DHitboxSelection = "Expand the selection area around your cursor to make small or fast objects easier to pick.",
+	A3DKey = "Point at a target and press it to select it and everything like it. Press it again on the same kind to clear the selection.",
+	A3DHoverHighlight = "Outlines whatever is under your cursor before you select, so you can see exactly what the Select Key will pick.",
+	A3DHitboxSelection = "Selects with an area around the cursor instead of a single point, making small or fast targets easy to pick.",
 	A3DHitboxShape = "Use a circle for even reach in all directions or a square to include the corners.",
 	A3DHitboxColor = "Set the color of the selection area around the cursor.",
 	A3DHitboxWidth = "Set the selection width or circle diameter. A wider area may also catch nearby objects.",
 	A3DHitboxHeight = "Adjust vertical reach for square selection. Circles use the width as their diameter.",
-	A3DMulti = "Keep several selections at once to track different types of targets.",
-	A3DSameScene = "Only targets inside the scene of your selection count. The scene is the map, arena or level container that holds the part you selected.",
+	A3DMulti = "Keeps several kinds of targets selected at once, for example two different bot types.",
+	A3DSameScene = "Only counts targets inside the same map, arena or level as your selection, so copies in other areas or lobbies are ignored.",
 	A3DOnlySelected = "Require a matching selection. Turn off to allow automatic candidates when the selection is empty.",
-	A3DSkipBackdrops = "Skip terrain and very large surfaces so you can pick objects near walls and floors.",
-	A3DIgnoreInvisible = "Exclude invisible parts from selection to avoid hidden helper objects.",
-	A3DFamilyMatch = "Strict narrows matches to very similar objects. Relaxed accepts more variations. Balanced sits between them.",
-	A3DAncestorDepth = "Compare more parent models and folders to reject unrelated matches. Lower the depth if valid copies are missed.",
-	A3DWallCheck = "Check for an open line from the camera before tracking. This reduces pulls toward covered targets.",
-	A3DWallCheckLimitEnabled = "Allow a small margin at cover edges to keep tracking during brief partial obstructions.",
-	A3DWallCheckLimit = "Set the edge margin in pixels. A larger margin keeps more partially covered targets eligible.",
-	A3DHealthCheck = "Exclude characters with no health so tracking can move on to a live target.",
-	A3DInvisibleCheck = "Skip invisible parts and characters whose main body is hidden.",
-	A3DExtraChecks = "Combine filters to skip friends, protected characters or seated targets. Choose None to clear these filters.",
+	A3DSkipBackdrops = "Ignores terrain, walls and huge floors when selecting, so you can pick objects standing on or next to them.",
+	A3DIgnoreInvisible = "Ignores invisible parts when selecting, so hidden helper parts are never picked.",
+	A3DFamilyMatch = "How similar other targets must be to your selection. Strict: only identical copies. Balanced: recommended. Relaxed: also catches variations.",
+	A3DAncestorDepth = "How many parent folders and models must also match. Raise it if unrelated parts get picked; lower it if real copies are missed.",
+	A3DWallCheck = "Only tracks targets you can actually see, so it never pulls toward enemies behind walls.",
+	A3DWallCheckLimitEnabled = "Keeps tracking when a target is only slightly covered at the edge of cover, instead of dropping it instantly.",
+	A3DWallCheckLimit = "How many pixels of the target may be hidden at a cover edge before it stops counting as visible.",
+	A3DHealthCheck = "Ignores dead characters, so the aim moves on to a live target instead of staying on a body.",
+	A3DInvisibleCheck = "Ignores invisible parts and characters whose body is hidden.",
+	A3DExtraChecks = "Extra filters: skip friends, players with a spawn shield (ForceField) or seated players. None clears them.",
 	A3DSmoothnessXY = "Smooth both tracking axes together. Set 0 for no extra smoothing.",
 	A3DFlickSmoothnessXY = "Soften the initial flick equally on both axes. Higher values slow the first approach.",
 	A3DShotSmoothnessXY = "Apply the same smoothing to both axes during Flick Shot.",
-	A3DTeamCheck = "Exclude teammates from player tracking. NPCs remain eligible.",
-	A3DTargetAge = "Oldest favors the first target detected. Newest favors the most recent. Targets present at startup share the same age. Order By breaks ties. Off restores normal priority.",
-	A3DPriority = "Combine criteria such as Closest + Smallest to favor small targets near your cursor. Earlier choices carry more weight. With Target Age enabled, these criteria break ties.",
-	A3DCheckCanQuery = "Exclude parts that Roblox spatial queries cannot detect.",
-	A3DRequireCanCollide = "Require solid parts. This removes many decorations but can exclude valid character parts.",
-	A3DIgnoreFading = "Drop targets as they fade out to avoid following disappearing objects.",
-	A3DFadeThreshold = "Lower the transparency threshold to release fading objects earlier.",
-	A3DIgnoreStale = "Skip objects that stay still for too long. Useful when moving and stationary dummies share the screen.",
-	A3DStaleTime = "Choose how many seconds a target may remain still before it is skipped.",
-	A3DShowFOV = "Display the acquisition radius so you can see which targets fall inside it.",
-	A3DOnlyInFOV = "Restrict selection to the circle. Displaying the circle alone does not limit tracking.",
-	A3DFOVRadius = "Set the radius in pixels. Reduce it to select only near your aim or widen it to acquire more targets.",
-	A3DTrackOffscreen = "Allow tracking beyond the screen when no suitable target is visible. This can turn your view sharply.",
+	A3DTeamCheck = "Ignores players on your team. NPCs always stay eligible.",
+	A3DTargetAge = "Oldest prefers the target that appeared first, Newest the latest one. Order By breaks ties. Off uses Order By only.",
+	A3DPriority = "How the next target is chosen. Combine rules, for example Closest + Smallest to prefer small targets near your cursor; earlier rules weigh more.",
+	A3DCheckCanQuery = "Ignores parts the game marks as not detectable, which are usually effects or decorations.",
+	A3DRequireCanCollide = "Ignores parts you can walk through, such as effects and decorations. Some character parts are not solid, so leave it off for players.",
+	A3DIgnoreFading = "Drops targets while they fade out, so you don't keep aiming at something that is disappearing.",
+	A3DFadeThreshold = "How transparent a fading target must be before it is dropped. Lower drops it earlier.",
+	A3DIgnoreStale = "Skips targets that stay perfectly still for too long, useful when idle dummies are mixed with moving targets.",
+	A3DStaleTime = "How many seconds a target may stay still before it is skipped.",
+	A3DShowFOV = "Draws the FOV shape so you can see which area the aim picks targets from.",
+	A3DOnlyInFOV = "Only picks targets inside the FOV shape, so you decide where the assist can act. Off lets it pick targets anywhere on screen.",
+	A3DFOVRadius = "Size of the FOV in pixels. Small keeps the assist near your crosshair; large reaches more targets.",
+	A3DTrackOffscreen = "When no target is on screen, turns you toward the nearest one, even behind you. It can turn the view sharply.",
 	A3DFOVThickness = "Adjust the width of the acquisition circle's border.",
 	A3DFOVTransparency = "Increase transparency to make the border less distracting.",
 	A3DFOVFilled = "Shade the area inside the FOV to highlight the selection zone. Triangle and Hexagon are drawn as outlines only.",
-	A3DFOVShape = "The shape of the FOV. Targets are picked inside this exact shape: Circle, Square, Rounded Square, Diamond, Hexagon or Triangle.",
+	A3DFOVShape = "The FOV's shape; targets are picked inside this exact shape.",
 	A3DFOVFillTransparency = "Increase transparency to see the scene more clearly through the circle.",
 	A3DFOVColor = "Choose the color of the acquisition circle.",
-	A3DSmoothMode = "Exponential slows near the target. Factor closes a fraction of the gap. Constant uses a fixed rate. Instant skips the glide.",
-	A3DSpeed = "Increase the exponential response for faster catch-up. Lower it if tracking feels abrupt.",
-	A3DFactor = "Set the fraction of the remaining gap closed per step. Larger fractions correct errors faster.",
-	A3DPixelsPerSecond = "Set a fixed tracking speed in pixels per second. Distant targets take longer to reach.",
+	A3DSmoothMode = "How tracking moves toward the target. Exponential: natural, slows down as it arrives (recommended). Factor: closes a fixed part of the gap. Constant: same speed everywhere. Instant: no glide.",
+	A3DSpeed = "How fast Exponential tracking catches up. Lower feels smoother and more human; higher sticks tighter to fast targets.",
+	A3DFactor = "Part of the remaining gap closed every step. Higher corrects faster.",
+	A3DPixelsPerSecond = "Fixed tracking speed in pixels per second. Far targets take longer to reach.",
 	A3DSmoothnessEnabled = "Tune horizontal and vertical smoothing independently. Turn off to use one value for both axes.",
 	A3DSmoothnessX = "Soften horizontal corrections. Reduce smoothing if the cursor trails sideways movement.",
 	A3DSmoothnessY = "Soften vertical corrections to reduce bounce. Too much can delay tracking during jumps.",
-	A3DStrength = "Scale the overall pull toward the target. Lower values leave more room for manual adjustments.",
+	A3DStrength = "Overall pull toward the target. Lower leaves more of the movement to you; higher locks on firmly.",
 	A3DEaseEnabled = "Vary tracking strength with distance from the aim point so the final approach can feel gentler.",
 	A3DEasePreset = "Choose Fast Finish for a firm approach or Soft Finish for fine control near the target. Drag the curve to customize.",
 	A3DEaseX1 = "Drag the curve to set pull strength. The left edge is on target, the right is the range limit and higher means stronger.",
 	A3DEaseRange = "Set the interval in pixels over which the curve changes strength. Beyond it the pull reaches full strength.",
 	A3DEaseFloor = "Keep a minimum pull near the target to prevent tracking from stalling just short.",
-	A3DJitter = "Add random cursor movement in Mouse Move mode. Set 0 for the most consistent path.",
-	A3DFlickEnabled = "Move quickly to a new target. Normal tracking takes over as soon as the cursor touches its silhouette.",
-	A3DFlickFinishRadius = "End the flick within this many pixels of the aim point, even if it lies outside the silhouette. Contact with the silhouette always starts tracking immediately.",
-	A3DFlickSmoothMode = "Choose how the first movement closes the gap. Instant jumps directly and Exponential slows as it approaches.",
-	A3DFlickSpeed = "Increase the first flick's exponential speed to close a large gap sooner.",
+	A3DJitter = "Adds tiny random movement so tracking doesn't look perfectly mechanical (Mouse Move only). 0 = perfectly steady.",
+	A3DFlickEnabled = "Makes the first move onto a new target as one quick flick with its own speed, like a real snap. With Semi Legit it flicks to the edge of the free area; off, you make that first move yourself.",
+	A3DFlickFinishRadius = "The flick ends this close to the aim point (in pixels), and tracking takes over.",
+	A3DFlickSmoothMode = "How the initial flick moves. Exponential: fast and natural. Factor: steady. Constant: same speed at every distance. Instant: jumps straight there.",
+	A3DFlickSpeed = "How fast the initial flick is. Low glides; high snaps.",
 	A3DFlickFactor = "Set the fraction of the remaining gap covered each step of the first flick.",
 	A3DFlickPixelsPerSecond = "Set the first flick's constant speed in pixels per second.",
 	A3DFlickSmoothnessEnabled = "Tune the initial flick separately for horizontal and vertical movement.",
 	A3DFlickSmoothnessX = "Soften side-to-side motion during the first approach.",
 	A3DFlickSmoothnessY = "Soften up-and-down motion during the first approach.",
-	A3DFlickStrength = "Adjust how strongly the first flick pulls toward a new target.",
+	A3DFlickStrength = "How strongly the initial flick pulls. Lower gives a lighter, more natural snap.",
 	A3DFlickJitter = "Add variation to the initial cursor movement. Set 0 for a repeatable approach.",
-	A3DAdjustFlick = "Needs Semi Legit. When the cursor goes beyond the trigger area, one quick flick brings it back halfway into the free area, with its own speed. Tracking resumes after the flick lands.",
+	A3DAdjustFlick = "Needs Semi Legit. If you drift far off the target (beyond the trigger area), one quick flick brings you back halfway into the free area, with its own speed, like a natural readjustment. Then you keep control again.",
 	A3DAdjustSilhouette = "Scale the 3D silhouette to define the trigger area. When off, use a circle based on the shorter side of the target.",
-	A3DAdjustFlickRadius = "Size of the trigger area, measured like the Limit Radius: the silhouette scaled around the aim point. It is normally larger than the Limit Radius; if it is smaller, the Limit Radius is used.",
-	A3DAdjustFlickMode = "Choose how the correction returns inside the target. This profile is independent of normal tracking and Initial Flick.",
+	A3DAdjustFlickRadius = "How far you may drift before the readjustment flick, measured like Limit Radius. Larger allows more drift; if it is smaller than Limit Radius, Limit Radius is used.",
+	A3DAdjustFlickMode = "How the readjustment flick moves. It has its own speed, independent of tracking and Initial Flick.",
 	A3DAdjustFlickSpeed = "Control how quickly Exponential closes the remaining gap.",
 	A3DAdjustFlickFactor = "Fraction of the remaining gap covered per 16 ms, adjusted for frame time.",
 	A3DAdjustFlickRate = "Distance covered per second in Constant mode, in pixels.",
 	A3DAdjustFlickSmoothness = "Reduce the correction step. Zero applies no extra smoothing.",
 	A3DAdjustFlickStrength = "Multiply the final correction in all four modes. Zero disables movement.",
-	A3DLimitShow = "Show the correction boundary so you can see what triggers a readjustment.",
-	A3DPredictionEnabled = "Aim ahead of moving targets to reduce tracking lag. Use Adaptive Lead for automatic timing or tune the offset manually.",
+	A3DLimitShow = "Draws the trigger area of the readjustment flick in orange, so you can see where it kicks in.",
+	A3DPredictionEnabled = "Aims slightly ahead of moving targets so you stay on them instead of lagging behind.",
 	A3DPredictionTime = "Set manual lead in seconds. Increase it if tracking falls behind or decrease it if it runs ahead.",
 	A3DPredictionX = "Divide the manual sideways prediction by this value. Raise it to reduce horizontal overshoot.",
 	A3DPredictionY = "Divide the manual vertical prediction by this value. Raise it to reduce overshoot on jumps.",
@@ -14942,14 +14954,14 @@ Theme.help = {
 	A3DSpinDuration = "How long one full turn takes. It speeds up and slows down smoothly.",
 	A3DSpinCooldown = "Minimum time between two spins.",
 	A3DSpinOnlyAiming = "Only spins while the Aim Assist is active. Turn off to spin at any time.",
-	A3DShotEnabled = "Press once for a single move and click. Flick Shot uses its own timing and smoothing without replacing normal tracking.",
-	A3DFlickAnyPart = "Click as soon as any visible part of the target is reached. Turn off to wait for the chosen aim point.",
+	A3DShotEnabled = "One quick flick onto the target followed by a click, with its own settings, without changing your normal tracking.",
+	A3DFlickAnyPart = "Clicks as soon as your cursor touches any visible part of the target. Off waits until it reaches the aim point.",
 	A3DShotFinishRadius = "Set the allowed distance from the aim point in pixels. A tighter radius may delay the click.",
-	A3DShotActivation = "Press Key: each press of the Flick Shot key does one flick and click. Always: flicks and clicks on its own whenever a valid target is available; the Flick Shot key, if set, pauses or resumes it.",
+	A3DShotActivation = "Press Key: each press of the Flick Shot key does one flick and click. Always: flicks and clicks on its own whenever a target is available; the Flick Shot key, if set, pauses or resumes it.",
 	A3DShotAlwaysDelay = "Wait this long after each flick before Always starts the next one.",
 	A3DShotActivationKey = "In Always, the Flick Shot key pauses or resumes Always. With no key set, Always stays on.",
-	A3DShotWeaponCheck = "Also checks a line from your weapon's barrel to the aim point. The flick and click only happen when that line can reach the target, so walls or cover in front of the gun block the shot.",
-	A3DShotConfirm = "Check overlap now and again at the predicted click time to reduce clicks after a target moves away.",
+	A3DShotWeaponCheck = "Also checks a line from your gun's barrel to the target. It only flicks and clicks when that line is clear, so cover in front of the gun doesn't waste the shot.",
+	A3DShotConfirm = "Only clicks when your real cursor is on the target now and will still be when the click lands, so it never clicks empty space.",
 	A3DShotSmoothMode = "Choose the approach for a single flick. Constant fixes travel speed and Instant removes the glide.",
 	A3DShotSpeed = "Increase the exponential speed to reach the click area sooner.",
 	A3DShotFactor = "Set the fraction of the remaining distance covered per step during Flick Shot.",
@@ -14959,16 +14971,16 @@ Theme.help = {
 	A3DShotSmoothnessY = "Soften vertical cursor movement during a single flick.",
 	A3DShotStrength = "Scale the pull during Flick Shot. Low strength may need a longer timeout.",
 	A3DShotJitter = "Add random variation to the flick in Mouse Move mode. Set 0 for a consistent path.",
-	A3DTriggerBotEnabled = "Click automatically when a valid 3D target overlaps your aim. The activation key is independent of Aim Assist.",
-	A3DTriggerVisibleCheck = "Require a clear path at the cursor before clicking so cover can block the trigger.",
+	A3DTriggerBotEnabled = "Clicks for you when your cursor is on a valid 3D target. Its key is separate from Aim Assist.",
+	A3DTriggerVisibleCheck = "Only clicks when nothing blocks the line to the target at your cursor.",
 	A3DTriggerNeedWeapon = "Only clicks while you have a weapon equipped (a tool in your hand, or a first-person gun model).",
 	A3DShotNeedWeapon = "Always only flicks while you have a weapon equipped (a tool in your hand, or a first-person gun model).",
-	A3DGuiCheck = "Does not track a target while a game menu or other opaque screen element covers most of it. Ignores see-through, hidden or disabled elements, thin lines like crosshairs and full-screen overlay images like vignettes or scopes, and waits a moment so brief pop-ups do not count.",
+	A3DGuiCheck = "Doesn't track a target while a game menu or other solid screen element covers most of it. See-through, hidden, thin (crosshairs) and full-screen overlay elements are ignored, and short pop-ups don't count.",
 	A3DTriggerTeamCheck = "Skip players on your team even if their character overlaps your aim.",
-	A3DTriggerHitboxMul = "Scale the trigger radius around the projected part. Higher values allow clicks farther from its center.",
-	A3DTriggerDelay = "Wait this many milliseconds on a new target before the first click. Leaving the area resets the delay.",
-	A3DTriggerRelease = "Set the minimum time between clicks in milliseconds while the target remains eligible.",
-	A3DTriggerSilhouette = "Require overlap with the visible body outline. This replaces the circular trigger area and its size multiplier.",
+	A3DTriggerHitboxMul = "Size of the circle around the part that counts as a hit. Higher clicks farther from its center.",
+	A3DTriggerDelay = "Waits this long on a new target before the first click, like a human reaction.",
+	A3DTriggerRelease = "Minimum time between clicks while you stay on the target.",
+	A3DTriggerSilhouette = "Only clicks on the target's real body outline instead of a circle around the part.",
 	A3DTriggerAutoEquip = "When a valid target is under your cursor and you are not holding your saved gun, takes it out of your backpack first and then clicks. Hold your gun and press Use Equipped to choose it.",
 	A3DTriggerGunName = "The gun Auto Equip Gun takes out, saved with Use Equipped.",
 	MoveEnabled = "Turn your character toward movement input to reduce the delay when changing direction or strafing.",
@@ -34240,7 +34252,7 @@ do
 		desc = "Once tracking a target, it stays on it and won't jump to another, so you finish one target before moving to the next.",
 	})
 	createToggle(p, "Right-Click Stop", "A3DRightClickStop", {
-		lock = a3dLocked,
+		lock = function() return a3dLocked() or Theme.only3D() end, lockText = "3D only", showLocked = true,
 		desc = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
 	})
 	createToggle(p, "Dynamic Closest Part", "A3DFreeDynamic", {
@@ -38285,8 +38297,8 @@ bind(RunService.RenderStepped, function(dt)
 		local limitMode, limitX, limitY, x, y = H2D.lim.step2D(target, cx, cy, flickBusy, aimX, aimY)
 		if limitMode ~= "pause" and Config.FlickEnabled then
 			local fdist = 0
-			if limitMode == "hold" then fdist = sqrt((limitX - x) ^ 2 + (limitY - y) ^ 2) end
-			if Flick.update(Flick.s2D, "Flick", target.obj, fdist, clock()) and limitMode == "hold" then
+			if limitMode == "approach" then fdist = sqrt((limitX - x) ^ 2 + (limitY - y) ^ 2) end
+			if Flick.update(Flick.s2D, "Flick", target.obj, fdist, clock()) and limitMode == "approach" then
 				local sx, sy = computeStep(limitX - x, limitY - y, dt, "Flick", false, true)
 				if sx then
 					H2D.lim.holdMouse(Camera, sx, sy, false)
@@ -38296,7 +38308,7 @@ bind(RunService.RenderStepped, function(dt)
 				return
 			end
 		end
-		if limitMode == "pause" or limitMode == "free" then
+		if limitMode == "pause" or limitMode == "free" or limitMode == "approach" then
 			return
 		elseif limitMode == "adjust" then
 			H2D.lim.holdMouse(Camera, limitX - x, limitY - y, false)
