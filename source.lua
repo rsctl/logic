@@ -388,7 +388,7 @@ local Config = {
 	A3DWideLeadPixels = 240,
 	A3DRightClickStop = false,
 	A3DLimitNoTrack = false,
-	A3DStartRadius = 100,
+	A3DStartRadius = 60,
 	A3DLimitHold = 80,
 	A3DAdjustFlick = false,
 	A3DAdjustFlickRadius = 150,
@@ -439,7 +439,6 @@ local Config = {
 	A3DShotKey = Enum.KeyCode.Unknown,
 	A3DShotActivation = "Press Key",
 	A3DShotAlwaysDelay = 0.3,
-	A3DShotAlwaysKey = Enum.KeyCode.Unknown,
 	A3DShotWeaponCheck = false,
 	A3DSpinEnabled = false,
 	A3DSpinActivation = "Keybind",
@@ -12166,75 +12165,52 @@ function H2D.lim.beyond3D(camera, list, x, y, inside)
 	return not inside and dx * dx + dy * dy > trigger * trigger
 end
 
--- The outer threshold starts a correction. Crossing it again does not end
--- the correction: continue toward half depth until 80% of the contour.
-function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY, inside)
-	local noTrack, adjustOn = Config.A3DLimitNoTrack, Config.A3DAdjustFlick
-	if not (noTrack or adjustOn) then return "track" end
+function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY)
+	if not Config.A3DLimitNoTrack then return "track" end
 	local lim = H2D.lim
-	local list, unit = lim.silhouette(part, clock())
 	local st = lim.s3D
-	lim.begin(st, unit or part, noTrack, Flick.s3D)
-	local gate = st.gate
+	local list, unit = lim.silhouette(part, clock())
+	lim.begin(st, unit or part, true, Flick.s3D)
 	st.gate = nil
-	local x, y = ax, ay
-	if noTrack then x, y = lim.pointer(camera) end
+	local x, y = lim.pointer(camera)
 	if not lim.inView(camera, x, y) then return lim.release(st, Rem.A3D) end
-	if inside == nil or noTrack then inside = lim.hitAt(camera, x, y, true) end
-	if noTrack and Config.A3DSilhouetteShow then lim.showGhost(camera, list, inside) end
-	if noTrack and inside and not st.armed then
-		-- Inverse scale only the first contact test. Keep holes between limbs
-		-- and require a real hit as well as a hit on the reduced projection.
-		local k = math.clamp(Config.A3DStartRadius or 100, 25, 100) / 100
-		if k == 1 then
-			st.armed = true
-		else
-			local _, left, top, right, bottom = lim.outline(camera, list, x, y)
-			if left then
-				local mx, my = (left + right) * 0.5, (top + bottom) * 0.5
-				st.armed = lim.hitAt(camera, mx + (x - mx) / k, my + (y - my) / k, true)
-			end
+	local contact = lim.hitAt(camera, x, y, true)
+	local one = lim.one
+	if not one then
+		one = {}
+		lim.one = one
+	end
+	one[1] = part
+	local _, left, top, right, bottom = lim.outline(camera, one, x, y)
+	if not left then return lim.release(st, Rem.A3D) end
+	local vs = camera.ViewportSize
+	local vl, vt = math.max(0, left), math.max(0, top)
+	local w = math.max(1, math.min(vs.X, right) - vl)
+	local h = math.max(1, math.min(vs.Y, bottom) - vt)
+	local inner = math.min(w, h) * 0.5
+	local r = math.max(0.5, inner * math.clamp((Config.A3DStartRadius or 60) / 100, 0.01, 2))
+	local cx = aimX or (vl + w * 0.5)
+	local cy = aimY or (vt + h * 0.5)
+	local ox, oy = x - cx, y - cy
+	local dc = sqrt(ox * ox + oy * oy)
+	if Config.A3DSilhouetteShow then lim.draw("limit3D", lim.limitColor, cx - r, cy - r, r * 2, r * 2, r) end
+	if Config.A3DAdjustFlick and not busy then
+		local adjR = math.max(r, inner * math.clamp(Config.A3DAdjustFlickRadius or 150, 1, 500) / 100)
+		if Config.A3DLimitShow then lim.draw("adjust3D", lim.adjustColor, cx - adjR, cy - adjR, adjR * 2, adjR * 2, adjR) end
+		if dc <= r * 0.8 then
+			st.adj = false
+		elseif not st.adj and dc > adjR then
+			st.adj = true
 		end
-	end
-	if noTrack and not st.armed then
-		if gate and clock() - gate <= 0.35 then A3DGroup.rejectStart() end
-		return lim.release(st, Rem.A3D)
-	end
-
-	if not adjustOn or busy then st.adj = false end
-	local beyond = false
-	if adjustOn and not busy and (Config.A3DLimitShow or (not inside and not st.adj)) then
-		beyond = lim.beyond3D(camera, list, x, y, inside)
-	end
-	if inside then
-		if st.adj then
-			local seed = st.seed
-			if seed and seed.Parent and table.find(list, seed) and get3DTransparency(seed) < 1 then
-				local center = camera:WorldToViewportPoint(seed.Position)
-				local dx, dy = x - center.X, y - center.Y
-				local d = sqrt(dx * dx + dy * dy)
-				if center.Z > 0 and d > 0.5 and not lim.hitAt(camera, center.X + dx / 0.8, center.Y + dy / 0.8, true) then
-					local k = math.min(0.625, (st.depth or d) * 0.5 / d)
-					local tx, ty = center.X + dx * k, center.Y + dy * k
-					if lim.hitAt(camera, tx, ty, true) then return "adjust", tx, ty, x, y, true end
-				end
-			end
+		if st.adj and dc > 0 then
+			local k = (dc - r * 0.5) / dc
+			return "adjust", x - ox * k, y - oy * k, x, y, contact
 		end
-		st.adj, st.seed = false, nil
-		return noTrack and "free" or "track", nil, nil, x, y, true
+	else
+		st.adj = false
 	end
-
-	if not noTrack and not st.adj and not beyond then return "track" end
-	local tx, ty, mx, my, seed = lim.edge3D(camera, list, x, y)
-	if not tx then return lim.release(st, Rem.A3D) end
-	if lim.adjusting(st, false, beyond, busy) then
-		local dx, dy = tx - mx, ty - my
-		st.seed, st.depth = seed, sqrt(dx * dx + dy * dy)
-		local hx, hy = mx + dx * 0.5, my + dy * 0.5
-		if not lim.hitAt(camera, hx, hy, true) then hx, hy = mx, my end
-		return "adjust", hx, hy, x, y, false
-	end
-	return "hold", tx, ty, x, y, false
+	if dc <= r or dc <= 0 then return "free", nil, nil, x, y, contact end
+	return "hold", cx + ox / dc * r, cy + oy / dc * r, x, y, contact
 end
 
 function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holding)
@@ -14474,10 +14450,10 @@ Theme.help = {
 	A3DSelectAt = "HitPoint keeps the selection marker on the spot you clicked as the part moves or rotates. PartCenter marks its center. To track that spot, use Aim At > HitPoint for objects or Body Parts > Selected Hitpoint for characters.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
-	A3DLimitNoTrack = "Touch the target first. You can then move freely inside its silhouette. Limit Hold returns to the edge unless Flick Adjustment takes over.",
-	A3DStartRadius = "Require first contact inside this percentage of the silhouette, centered on the target. Once engaged, movement and Limit Hold use the full silhouette.",
-	A3DLimitHold = "Return to the silhouette edge using normal smoothing at 0% or the full correction in one step at 100%.",
-	A3DSilhouetteShow = "Show the area that counts as on target. Blue means assistance is active and gray means paused.",
+	A3DLimitNoTrack = "Works like Hydrogen's dynamic point. Your cursor is free inside a circle around the aim point. When it tries to leave, tracking brings it back to the edge of the circle with your tracking smoothing and Limit Hold.",
+	A3DStartRadius = "Size of the free circle as a percentage of the target's inner radius (100% = the largest circle that fits in the aimed part; up to 200% it reaches beyond it).",
+	A3DLimitHold = "How hard it is to leave the circle. 0% = brought back with the normal tracking smoothing; 100% = a rigid wall that returns it to the edge every frame.",
+	A3DSilhouetteShow = "Draws the free circle over the target being tracked.",
 	A3DSticky = "Keep the current target when others cross your aim, reducing unwanted switches in crowds.",
 	A3DRightClickStop = "Stops tracking while right click is pressed, so an accidental right click doesn't drag your locked cursor. Example: in RCL games, if you hit right click by accident while tracking with the cursor, the assist won't keep tracking with the cursor locked.",
 	A3DFreeDynamic = "Follow the closest eligible point. For a character selected with the cursor, only the enabled Body Parts compete.",
@@ -14560,9 +14536,9 @@ Theme.help = {
 	A3DFlickSmoothnessY = "Soften up-and-down motion during the first approach.",
 	A3DFlickStrength = "Adjust how strongly the first flick pulls toward a new target.",
 	A3DFlickJitter = "Add variation to the initial cursor movement. Set 0 for a repeatable approach.",
-	A3DAdjustFlick = "When the cursor leaves both the target and the trigger area, use a separate correction. Stop once the cursor is back inside at 80% of the distance to the edge.",
+	A3DAdjustFlick = "Needs Semi Legit. When the cursor goes beyond the trigger radius, a quick correction brings it back inside the free circle with its own smoothing, aiming halfway into the circle, until it is inside 80% of it.",
 	A3DAdjustSilhouette = "Scale the 3D silhouette to define the trigger area. When off, use a circle based on the shorter side of the target.",
-	A3DAdjustFlickRadius = "Set the minimum drift before correction. 150% gives extra room outside the target. Values below 100% use 100%.",
+	A3DAdjustFlickRadius = "Measured like the Limit Radius: a percentage of the target's inner radius. It is normally larger than the Limit Radius; if it is smaller, the Limit Radius is used.",
 	A3DAdjustFlickMode = "Choose how the correction returns inside the target. This profile is independent of normal tracking and Initial Flick.",
 	A3DAdjustFlickSpeed = "Control how quickly Exponential closes the remaining gap.",
 	A3DAdjustFlickFactor = "Fraction of the remaining gap covered per 16 ms, adjusted for frame time.",
@@ -14597,9 +14573,9 @@ Theme.help = {
 	A3DShotEnabled = "Press once for a single move and click. Flick Shot uses its own timing and smoothing without replacing normal tracking.",
 	A3DFlickAnyPart = "Click as soon as any visible part of the target is reached. Turn off to wait for the chosen aim point.",
 	A3DShotFinishRadius = "Set the allowed distance from the aim point in pixels. A tighter radius may delay the click.",
-	A3DShotActivation = "Press Key: each press of the Flick Shot key does one flick and click. Always: flicks and clicks on its own whenever a valid target is available, without a key.",
+	A3DShotActivation = "Press Key: each press of the Flick Shot key does one flick and click. Always: flicks and clicks on its own whenever a valid target is available; the Flick Shot key, if set, pauses or resumes it.",
 	A3DShotAlwaysDelay = "Wait this long after each flick before Always starts the next one.",
-	A3DShotAlwaysKey = "Optional. Each press pauses or resumes Always. No key means Always stays on.",
+	A3DShotActivationKey = "In Always, the Flick Shot key pauses or resumes Always. With no key set, Always stays on.",
 	A3DShotWeaponCheck = "Also checks a line from your weapon's barrel to the aim point. The flick and click only happen when that line can reach the target, so walls or cover in front of the gun block the shot.",
 	A3DShotConfirm = "Check overlap now and again at the predicted click time to reduce clicks after a target moves away.",
 	A3DShotLatency = "Add milliseconds to the one-frame confirmation estimate. Too much can reject brief overlaps.",
@@ -16152,8 +16128,8 @@ local MouseBindNames = {
 	[Enum.UserInputType.MouseButton3] = "Middle Click",
 }
 
-Theme.keySide = { ToggleKey = "2D", HitboxKey = "2D", A3DTrackKey = "3D", A3DKey = "3D", A3DShotKey = "3D", A3DShotAlwaysKey = "3D", A3DSpinKey = "3D", A3DWideLeadKey = "3D" }
-Theme.keyNames = { ToggleKey = "2D Aim Assist", HitboxKey = "2D Select Key", A3DTrackKey = "3D Aim Assist", A3DKey = "3D Select Key", A3DShotKey = "3D Flick Shot", A3DShotAlwaysKey = "3D Flick Shot Always", A3DSpinKey = "3D 360 Spin", A3DWideLeadKey = "3D Wide Lead X" }
+Theme.keySide = { ToggleKey = "2D", HitboxKey = "2D", A3DTrackKey = "3D", A3DKey = "3D", A3DShotKey = "3D", A3DSpinKey = "3D", A3DWideLeadKey = "3D" }
+Theme.keyNames = { ToggleKey = "2D Aim Assist", HitboxKey = "2D Select Key", A3DTrackKey = "3D Aim Assist", A3DKey = "3D Select Key", A3DShotKey = "3D Flick Shot", A3DSpinKey = "3D 360 Spin", A3DWideLeadKey = "3D Wide Lead X" }
 function Theme.keyConflict(key, value)
 	if not Theme.keySide[key] or value == nil or value == Enum.KeyCode.Unknown then return nil end
 	if Theme.keySide[key] == "3D" then
@@ -33832,12 +33808,12 @@ do
 
 
 	createSection(p, "Tracking Behavior")
-	createToggle(p, "Legit Aim", "A3DLimitNoTrack", {
+	createToggle(p, "Semi Legit", "A3DLimitNoTrack", {
 		lock = a3dLocked,
 		desc = Theme.help.A3DLimitNoTrack,
 	})
 	Theme.conditional(p, function() return Config.A3DLimitNoTrack end, function()
-		createSlider(p, "Limit Radius (%)", "A3DStartRadius", 25, 100, 1, {
+		createSlider(p, "Limit Radius (%)", "A3DStartRadius", 1, 200, 1, {
 			lock = a3dLocked,
 			desc = Theme.help.A3DStartRadius,
 		})
@@ -33845,9 +33821,9 @@ do
 			lock = a3dLocked,
 			desc = Theme.help.A3DLimitHold,
 		})
-		createToggle(p, "Show Silhouette", "A3DSilhouetteShow", {
+		createToggle(p, "Show Limit Radius", "A3DSilhouetteShow", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = "Show the target silhouette in blue on contact and gray outside. Limit Hold can still pull back from the gray area.",
+			desc = Theme.help.A3DSilhouetteShow,
 		})
 	end)
 	createToggle(p, "Sticky Target", "A3DSticky", {
@@ -33918,19 +33894,21 @@ end
 
 do
 	local p = newPage(A3D, "3D Selection")
-	register(function()
-		local category = Categories["Aim"]
-		if not category then return end
-		local visible = Config.A3DTargetSource == "Select With Cursor"
-		local tabButton = category.tabButtons["3D Selection"]
-		if tabButton then
-			tabButton:SetAttribute("CondHidden", not visible)
-			if category.applyGroups then category.applyGroups() end
-		end
-		if not visible and category.active == "3D Selection" then
-			selectTab("Aim", "3D General")
-		end
+	local function cursorOn() return Config.A3DTargetSource == "Select With Cursor" end
+	Theme.conditional(p, function() return not cursorOn() end, function()
+		createSection(p, "Selection")
+		local need = Instance.new("TextLabel")
+		need.Size = UDim2.new(1, 0, 0, 0)
+		need.AutomaticSize = Enum.AutomaticSize.Y
+		need.BackgroundTransparency = 1
+		need.TextWrapped = true
+		need.TextXAlignment = Enum.TextXAlignment.Left
+		need.Text = "Selection needs Select With Cursor. Set Target Source to Select With Cursor in General to use it."
+		Theme.label(need, 14, Theme.Sub)
+		need.LayoutOrder = nextOrder(p)
+		need.Parent = p.frame
 	end)
+	Theme.conditional(p, cursorOn, function()
 	createSection(p, "Selection")
 	createKeybind(p, "Select Key", "A3DKey", {
 		lock = a3dLocked,
@@ -34291,6 +34269,7 @@ do
 		lock = Theme.only3D, lockText = "3D only", showLocked = true,
 		desc = "How much of the surroundings (the folders and models the part is inside) must match when looking for similar targets. Raise it if unrelated parts get picked; lower it if real targets are missed. 10 = every level.",
 	})
+	end)
 end
 
 do
@@ -34475,15 +34454,23 @@ do
 	end
 	local p = newPage(A3D, "3D Smoothing Adjustment")
 	createSection(p, "Flick Adjustment")
+	Theme.conditional(p, function() return not Config.A3DLimitNoTrack end, function()
+		local need = Instance.new("TextLabel")
+		need.Size = UDim2.new(1, 0, 0, 0)
+		need.AutomaticSize = Enum.AutomaticSize.Y
+		need.BackgroundTransparency = 1
+		need.TextWrapped = true
+		need.TextXAlignment = Enum.TextXAlignment.Left
+		need.Text = "Flick Adjustment only works with Semi Legit. Turn on Semi Legit in General > Tracking Behavior to use it."
+		Theme.label(need, 14, Theme.Sub)
+		need.LayoutOrder = nextOrder(p)
+		need.Parent = p.frame
+	end)
 	createToggle(p, "Enabled", "A3DAdjustFlick", {
-		lock = a3dLocked,
+		lock = function() return a3dLocked() or not Config.A3DLimitNoTrack end, lockText = "Semi Legit", showLocked = true,
 		desc = Theme.help.A3DAdjustFlick,
 	})
-	Theme.conditional(p, function() return Config.A3DAdjustFlick end, function()
-		createToggle(p, "Silhouette Shape", "A3DAdjustSilhouette", {
-			lock = Theme.only3D, lockText = "3D only", showLocked = true,
-			desc = Theme.help.A3DAdjustSilhouette,
-		})
+	Theme.conditional(p, function() return Config.A3DAdjustFlick and Config.A3DLimitNoTrack end, function()
 		createSlider(p, "Trigger Radius (%)", "A3DAdjustFlickRadius", 1, 500, 5, {
 			lock = a3dLocked, desc = Theme.help.A3DAdjustFlickRadius,
 		})
@@ -34661,10 +34648,6 @@ do
 		createSlider(p, "Delay Between Flicks (s)", "A3DShotAlwaysDelay", 0, 2, 0.05, {
 			lock = function() return not Config.A3DShotEnabled end, lockText = NA,
 			desc = Theme.help.A3DShotAlwaysDelay,
-		})
-		createKeybind(p, "Always Toggle Key", "A3DShotAlwaysKey", {
-			mouse = true, lock = function() return not Config.A3DShotEnabled end, lockText = NA,
-			desc = Theme.help.A3DShotAlwaysKey,
 		})
 	end)
 	createToggle(p, "Weapon Line Check", "A3DShotWeaponCheck", {
@@ -37576,9 +37559,8 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 		if Config.A3DShotEnabled and Config.A3DShotActivation ~= "Always" and Config.A3DShotKey ~= Enum.KeyCode.Unknown and not mouseBlocked
 			and not pointerOverWindow() and inputIs(input, Config.A3DShotKey) then
 			Flick3DState.toggleShot()
-		end
-		if Config.A3DShotEnabled and Config.A3DShotActivation == "Always" and Config.A3DShotAlwaysKey ~= Enum.KeyCode.Unknown and not mouseBlocked
-			and not pointerOverWindow() and inputIs(input, Config.A3DShotAlwaysKey) then
+		elseif Config.A3DShotEnabled and Config.A3DShotActivation == "Always" and Config.A3DShotKey ~= Enum.KeyCode.Unknown and not mouseBlocked
+			and not pointerOverWindow() and inputIs(input, Config.A3DShotKey) then
 			Flick3DState.alwaysOff = not Flick3DState.alwaysOff
 			if Flick3DState.alwaysOff and Flick3DState.flick3DPending and Flick3DState.source == "key" then Flick3DState.finishFlick3D() end
 			Theme.notify("Flick Shot", Flick3DState.alwaysOff and "Always paused." or "Always resumed.")
