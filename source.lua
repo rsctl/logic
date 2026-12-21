@@ -38271,11 +38271,6 @@ bind(RunService.RenderStepped, function(dt)
 	setMarker(Config.ShowMarker, aimX + ix, aimY + iy)
 
 	if clock() - AcquiredAt < Config.ReactionDelay then return end
-	if Config.A3DRightClickStop and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
-		Rem[""][1], Rem[""][2] = 0, 0
-		return
-	end
-
 	local dx, dy = aimX - cx, aimY - cy
 	local flicking = false
 	if Config.FlickEnabled and target.inFOV and not Config.LimitNoTrack then
