@@ -7184,7 +7184,8 @@ local function validate3DPart(part, now, manualSelection, matchedSelectedGroup)
 		end
 	end
 
-	if Config.A3DIgnoreFading and transparency >= Config.A3DFadeThreshold then
+	if Config.A3DIgnoreFading and transparency >= Config.A3DFadeThreshold
+		and (not rec or transparency > (rec.minTransparency or 0) + 0.02) then
 		return false, "fading"
 	end
 	if Config.A3DIgnoreInvisible and transparency >= 1 then
@@ -7598,11 +7599,19 @@ function A3DGroup.wallAdjusted(candidate, score, cx, cy, bestClearScore, best, o
 	return score
 end
 
+function A3DGroup.targetOffset(target, part)
+	if Config.A3DAimPoint == "Random Point" then
+		local rec = target.randomPoint
+		return rec and rec.part == part and rec.norm and rec.norm * part.Size or nil
+	end
+	return target.groupSignature and A3DGroup.aimOffset(part) or target.localOffset
+end
+
 function A3DGroup.targetOffScreen(target)
 	local part = target and target.part
 	local camera = Camera
 	if not (part and part.Parent and camera) then return false end
-	local offset = target.groupSignature and A3DGroup.aimOffset(part) or target.localOffset
+	local offset = A3DGroup.targetOffset(target, part)
 	local _, visible = camera:WorldToViewportPoint(get3DAimWorldPos(part, offset))
 	return not visible
 end
@@ -7611,7 +7620,7 @@ function A3DGroup.targetInsideFOV(target, cx, cy)
 	local part = target and target.part
 	local camera = Camera
 	if not (part and part.Parent and camera) then return false end
-	local offset = target.groupSignature and A3DGroup.aimOffset(part) or target.localOffset
+	local offset = A3DGroup.targetOffset(target, part)
 	local projected = camera:WorldToViewportPoint(get3DAimWorldPos(part, offset))
 	if projected.Z <= 0 then return false end
 	local ox, oy = getA3DFOVOrigin(cx, cy)
@@ -10473,7 +10482,7 @@ function A3DGroup.randomSample(camera, part)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Include
 	params.FilterDescendantsInstances = list
-	for _ = 1, 24 do
+	for _ = 1, 64 do
 		local x, y = H2D.randomAxis(spread) * hw, H2D.randomAxis(spread) * hh
 		local px, py = bx + c * x - s * y, by + s * x + c * y
 		local ok, ray
@@ -10496,13 +10505,14 @@ function A3DGroup.randomSample(camera, part)
 end
 
 -- The current selection owns its sample. Changing targets or settings gets a new one.
-function A3DGroup.randomOffset(camera, target, tracking)
-	local part = target.part
+function A3DGroup.randomOffset(camera, target, tracking, override)
+	local part = override or target.part
 	local rec = target.randomPoint
 	local precision, spread = Config.A3DRandomPrecision, Config.A3DRandomSpread
 	if not rec or rec.part ~= part or rec.precision ~= precision or rec.spread ~= spread
 		or (tracking and rec.used and not rec.tracking) or (rec.retry and clock() >= rec.retry) then
 		local norm = A3DGroup.randomSample(camera, part)
+		if not norm and rec and rec.part == part and rec.norm then norm = rec.norm end
 		rec = { part = part, norm = norm, precision = precision, spread = spread }
 		if not norm then rec.retry = clock() + 0.25 end
 		target.randomPoint = rec
@@ -12822,7 +12832,11 @@ local function aim3DStep(dt)
 
 	if body then part = body.bodyPart end
 	local familyAimOffset = nil
-	if not body and Config.A3DAimPoint == "Random Point" then
+	local randomBody = body and Config.A3DAimPoint == "Random Point" and body.bodyChoice ~= "Selected Hitpoint"
+	if randomBody then
+		familyAimOffset = A3DGroup.randomOffset(camera, Target3D, trackingActive, part)
+		if not familyAimOffset then randomBody = false end
+	elseif not body and Config.A3DAimPoint == "Random Point" then
 		familyAimOffset = A3DGroup.randomOffset(camera, Target3D, trackingActive)
 	else
 		Target3D.randomPoint = nil
@@ -12830,7 +12844,7 @@ local function aim3DStep(dt)
 			familyAimOffset = Target3D.groupSignature and A3DGroup.aimOffset(part) or Target3D.localOffset
 		end
 	end
-	local worldPosition = body and body.aimWorld or get3DAimWorldPos(part, familyAimOffset)
+	local worldPosition = (body and not randomBody) and body.aimWorld or get3DAimWorldPos(part, familyAimOffset)
 	Flick3DState.predBase = worldPosition
 	if Config.A3DPredictionEnabled and Config.A3DPredictionPing then
 		worldPosition += A3DGroup.pingPredict(camera, part, now, 0, worldPosition)
@@ -15540,7 +15554,7 @@ Theme.help = {
 	A3DTargetSource = "Memory finds players automatically. Select With Cursor uses a sample to find similar parts, bots or screen elements.",
 	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 	A3DCursorPart = "Named parts use their centers regardless of Select At. Selected Hitpoint uses your exact pick. Numbered choices run in order. Dynamic Closest Part picks the nearest enabled choice.",
-	A3DAimPoint = "PartCenter uses the center of the chosen part. Random Point picks a new spot each time tracking starts and holds it until the target changes. HitPoint is available only with Select With Cursor. NPCs use Body Parts.",
+	A3DAimPoint = "PartCenter uses the center of the chosen part. Random Point picks a new spot on the visible part each time tracking starts and holds it until the target or body part changes. On characters it uses the body part chosen in Body Parts, except Selected Hitpoint. HitPoint is available only with Select With Cursor.",
 	A3DSelectAt = "HitPoint keeps the selection marker on the spot you clicked as the part moves or rotates. PartCenter marks its center. To track that spot, use Aim At > HitPoint for objects or Body Parts > Selected Hitpoint for characters.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
