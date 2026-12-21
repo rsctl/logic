@@ -15225,21 +15225,43 @@ end
 function Theme.shrinkText(label, minSize)
 	local base = label.TextSize
 	local lastKey
-	local function fit()
+	local gate = {}
+	local fit
+	fit = function()
+		if gate.busy then
+			gate.pending = true
+			return
+		end
 		local scale = math.max(WindowScale.Scale, 0.01)
 		local pad = label:FindFirstChildOfClass("UIPadding")
-		local avail = label.AbsoluteSize.X / scale - (pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0)
+		local width = label.AbsoluteSize.X
+		if label.AutomaticSize == Enum.AutomaticSize.X or label.AutomaticSize == Enum.AutomaticSize.XY then
+			local parent = label.Parent
+			width = parent and parent:IsA("GuiObject") and parent.AbsoluteSize.X or width
+		end
+		local avail = math.floor(width / scale - (pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0))
 		if avail < 8 then return end
-		local key = label.Text .. "\0" .. math.floor(avail)
+		local key = label.Text .. "\0" .. avail
 		if key == lastKey then return end
+		if not Theme.layoutGate(gate) then return end
 		lastKey = key
+		local measure = Theme.shrinkProbe
+		if not measure then
+			measure = { Text = "", TextSize = base, Font = label.Font }
+			Theme.shrinkProbe = measure
+		end
+		measure.Text, measure.Font = label.Text, label.Font
 		local size = base
 		while size > minSize do
-			label.TextSize = size
-			if Theme.textSize(label).X <= avail then break end
+			measure.TextSize = size
+			if Theme.textSize(measure).X <= avail then break end
 			size -= 1
 		end
-		if label.TextSize ~= size then label.TextSize = size end
+		if label.TextSize ~= size then
+			gate.busy = true
+			label.TextSize = size
+			Theme.layoutSettle(gate, fit)
+		end
 	end
 	label:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
 	label:GetPropertyChangedSignal("Text"):Connect(fit)
