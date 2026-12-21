@@ -11981,47 +11981,89 @@ function H2D.lim.edge2D(target, x, y)
 	return "hold", mx + u * c - v * sn, my + u * sn + v * c
 end
 
-function H2D.lim.step2D(target, cx, cy, busy)
-	local noTrack, adjustOn = Config.LimitNoTrack, Config.AdjustFlick
-	if not (noTrack or adjustOn) then return "track" end
+function H2D.lim.in2D(target, ax, ay, k, x, y)
+	return H2D.lim.edge2D(target, ax + (x - ax) / k, ay + (y - ay) / k) == "free"
+end
+
+function H2D.lim.edgeScaled2D(target, ax, ay, k, x, y)
+	local dx, dy = x - ax, y - ay
+	local span = sqrt(dx * dx + dy * dy)
+	if span < 0.5 then return ax, ay end
+	local lo, hi = 0, 1
+	for _ = 1, 16 do
+		if (hi - lo) * span <= 0.5 then break end
+		local t = (lo + hi) * 0.5
+		if H2D.lim.in2D(target, ax, ay, k, ax + dx * t, ay + dy * t) then lo = t else hi = t end
+	end
+	return ax + dx * lo, ay + dy * lo
+end
+
+function H2D.lim.show2D(key, color, target, ax, ay, k)
+	local lim = H2D.lim
+	local mx, my = target.left + target.width * 0.5, target.top + target.height * 0.5
+	local w, h = target.width * k, target.height * k
+	local cx, cy = ax + (mx - ax) * k, ay + (my - ay) * k
+	local r = 0
+	local corner = target.obj:FindFirstChildOfClass("UICorner")
+	if corner then
+		local size, radius = math.min(target.width, target.height) * 0.5, corner.CornerRadius
+		r = math.clamp(radius.Scale * size * 2 + radius.Offset, 0, size) * k
+	end
+	lim.draw(key, color, cx - w * 0.5, cy - h * 0.5, w, h, r)
+	local f = lim.vis[key]
+	if f then
+		local rot = target.obj.AbsoluteRotation
+		if f.Rotation ~= rot then f.Rotation = rot end
+		local stroke = f:FindFirstChildOfClass("UIStroke")
+		if stroke and stroke.Color ~= color then stroke.Color = color end
+	end
+end
+
+function H2D.lim.step2D(target, cx, cy, busy, ax, ay)
+	if not Config.LimitNoTrack then return "track" end
 	local camera = Camera
 	local lim = H2D.lim
 	local st = lim.s2D
-	lim.begin(st, target.obj, noTrack, Flick.s2D)
+	lim.begin(st, target.obj, true, Flick.s2D)
 	if not camera then return lim.release(st, Rem[""]) end
 	local x, y = lim.pointer(camera)
 	if not lim.inView(camera, x, y) then return lim.release(st, Rem[""]) end
-	local mode, tx, ty = lim.edge2D(target, x, y)
-	if mode == "pause" or (tx and not lim.inView(camera, tx, ty)) then
-		return lim.release(st, Rem[""])
+	if target.width <= 0 or target.height <= 0 then return lim.release(st, Rem[""]) end
+	local mx, my = target.left + target.width * 0.5, target.top + target.height * 0.5
+	if not (ax and ay) or lim.edge2D(target, ax, ay) ~= "free" then ax, ay = mx, my end
+	local k = math.clamp((Config.A3DStartRadius or 100) / 100, 0.01, 2)
+	local inside = lim.in2D(target, ax, ay, k, x, y)
+	if Config.A3DSilhouetteShow then
+		lim.show2D("limit2D", inside and lim.limitColor or Color3.fromRGB(150, 150, 150), target, ax, ay, k)
 	end
-	local inside = mode == "free"
-	if noTrack and inside and not st.armed then
-		local k = math.clamp(Config.A3DStartRadius or 100, 25, 100) / 100
-		local mx, my = target.left + target.width * 0.5, target.top + target.height * 0.5
-		st.armed = k == 1 or lim.edge2D(target, mx + (x - mx) / k, my + (y - my) / k) == "free"
-	end
-	if noTrack and not st.armed then return lim.release(st, Rem[""]) end
-
-	if adjustOn and not busy then
-		local mx = target.left + target.width * 0.5
-		local my = target.top + target.height * 0.5
-		local r = math.max(0.5, math.min(target.width, target.height) * 0.5)
-		local trigger = r * math.clamp(Config.AdjustFlickRadius, 100, 500) / 100
-		local dx, dy = x - mx, y - my
-		local d = sqrt(dx * dx + dy * dy)
-		if Config.LimitShow then
-			lim.draw("adjust2D", lim.adjustColor, mx - trigger, my - trigger, trigger * 2, trigger * 2, trigger)
+	if Config.AdjustFlick and not busy then
+		local ka = math.max(k, math.clamp((Config.AdjustFlickRadius or 150) / 100, 0.01, 5))
+		if Config.LimitShow then lim.show2D("adjust2D", lim.adjustColor, target, ax, ay, ka) end
+		local fl = st.flick
+		if not fl and not inside and not lim.in2D(target, ax, ay, ka, x, y) then
+			local ex, ey = lim.edgeScaled2D(target, ax, ay, k, x, y)
+			fl = { t0 = clock(), sx = x - ax, sy = y - ay, ex = (ex - ax) * 0.5, ey = (ey - ay) * 0.5 }
+			local dx, dy = fl.ex - fl.sx, fl.ey - fl.sy
+			fl.dur = lim.flickTime(sqrt(dx * dx + dy * dy))
+			st.flick = fl
 		end
-		if lim.adjusting(st, inside and d <= r * 0.8, not inside and d > trigger, false) then
-			local k = r * 0.5 / math.max(d, 0.001)
-			return "adjust", mx + dx * k, my + dy * k, x, y
+		if fl then
+			local u = fl.dur > 0 and (clock() - fl.t0) / fl.dur or 1
+			if u >= 1 then
+				st.flick, st.adj = nil, false
+				return "adjust", ax + fl.ex, ay + fl.ey, x, y
+			end
+			st.adj = true
+			local e = 1 - (1 - u) ^ 3
+			return "adjust", ax + fl.sx + (fl.ex - fl.sx) * e, ay + fl.sy + (fl.ey - fl.sy) * e, x, y
 		end
-	else
 		st.adj = false
+	else
+		st.adj, st.flick = false, nil
 	end
-	if noTrack then return mode, tx, ty, x, y end
-	return "track"
+	if inside then return "free", nil, nil, x, y end
+	local ex, ey = lim.edgeScaled2D(target, ax, ay, k, x, y)
+	return "hold", ex, ey, x, y
 end
 
 H2D.lim.silParams = RaycastParams.new()
@@ -38224,13 +38266,12 @@ bind(RunService.RenderStepped, function(dt)
 			flicking = false
 		end
 	end
-	if Config.LimitNoTrack or Config.AdjustFlick then
-		local limitMode, limitX, limitY, x, y = H2D.lim.step2D(target, cx, cy, flicking)
+	if Config.LimitNoTrack then
+		local limitMode, limitX, limitY, x, y = H2D.lim.step2D(target, cx, cy, flicking, aimX, aimY)
 		if limitMode == "pause" or limitMode == "free" then
 			return
 		elseif limitMode == "adjust" then
-			local sx, sy = H2D.lim.adjustStep(limitX - x, limitY - y, dt)
-			H2D.lim.holdMouse(Camera, sx, sy, false)
+			H2D.lim.holdMouse(Camera, limitX - x, limitY - y, false)
 			return
 		elseif limitMode == "hold" then
 			local sx, sy = H2D.lim.holdStep(limitX - x, limitY - y, Config.LimitHold, dt, "")
