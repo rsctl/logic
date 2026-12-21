@@ -12064,7 +12064,14 @@ function H2D.lim.step2D(target, cx, cy, busy, ax, ay)
 	else
 		st.adj, st.flick = false, nil
 	end
-	if inside then return "track", nil, nil, x, y end
+	if inside then
+		st.lastInside = clock()
+		return "track", nil, nil, x, y
+	end
+	if (Config.A3DLimitHold or 0) > 0 and clock() - (st.lastInside or 0) <= 0.15 then
+		local ex, ey = lim.edgeScaled2D(target, ax, ay, k, x, y)
+		return "hold", ex, ey, x, y
+	end
 	return "outside", nil, nil, x, y
 end
 
@@ -12548,7 +12555,14 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY)
 	else
 		st.adj, st.flick = false, nil
 	end
-	if inside then return "track", nil, nil, x, y, contact end
+	if inside then
+		st.lastInside = clock()
+		return "track", nil, nil, x, y, contact
+	end
+	if (Config.A3DLimitHold or 0) > 0 and clock() - (st.lastInside or 0) <= 0.15 then
+		local ex, ey = lim.scaledEdge(camera, cx, cy, k, x, y)
+		return "hold", ex, ey, x, y, contact
+	end
 	return "outside", nil, nil, x, y, contact
 end
 
@@ -13478,7 +13492,8 @@ local function aim3DStep(dt)
 		return true
 	end
 	if limitMode == "hold" then
-		local sx, sy = A3DGroup.lim.holdStep(limitX - pointerX, limitY - pointerY, Config.A3DLimitHold, dt, "A3D", switchAlpha)
+		local a = A3DGroup.lim.holdAlpha(Config.A3DLimitHold, dt)
+		local sx, sy = (limitX - pointerX) * a, (limitY - pointerY) * a
 		if sx ~= 0 or sy ~= 0 then
 			A3DGroup.lim.adjust3D(camera, pointerX + sx, pointerY + sy, pointerX, pointerY, dt, true)
 		end
@@ -14834,7 +14849,7 @@ Theme.help = {
 	A3DRandomSpread = "How evenly Random Point spreads. 100% is uniform across the area; lower values favor the center but still reach the edges; 0% always picks the center.",
 	A3DLimitNoTrack = "Semi legit aim: the assist only helps while you are already on the target. Inside the free area it tracks toward the aim point with your General smoothing; the moment you leave it, tracking stops until you aim back in yourself. Nothing pulls you onto a target from outside (only Initial Flick for a new target, and Flick Adjustment if you drift far), so your aim keeps your own movements and misses and looks like a good player instead of a lock-on.",
 	A3DStartRadius = "Size of the free area as a percentage of the target's silhouette, scaled around the aim point. 100% is exactly the target; lower means you must be closer to the aim point before tracking helps; above 100% it helps slightly past the edge.",
-	A3DLimitHold = "How firmly the edge holds you once you are on the target. 0% brings you back gently with your General smoothing; 100% is a rigid wall that stops you at the edge every frame.",
+	A3DLimitHold = "How hard it is to leave the free area. When your cursor crosses its edge, it is pushed back toward the edge for a moment: 0% = no resistance, you leave freely; 50% = a soft edge you can push through; 100% = a rigid wall you cannot leave while tracking. Once you are out, nothing pulls you back.",
 	A3DSilhouetteShow = "Draws the free area on the target (the exact silhouette, scaled by Limit Radius): blue while your cursor is inside and tracking helps, gray outside where it does nothing.",
 	A3DSticky = "Stays on the current target until it is no longer valid, so it doesn't jump to another one that crosses your aim in a crowd.",
 	A3DRightClickStop = "Pauses 3D tracking while right click is held, so aiming down sights or rotating the camera never fights the assist. 3D targets only.",
@@ -34236,6 +34251,10 @@ do
 			lock = a3dLocked,
 			desc = Theme.help.A3DStartRadius,
 		})
+		createSlider(p, "Limit Hold (%)", "A3DLimitHold", 0, 100, 1, {
+			lock = a3dLocked,
+			desc = Theme.help.A3DLimitHold,
+		})
 		createToggle(p, "Show Limit Radius", "A3DSilhouetteShow", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
 			desc = Theme.help.A3DSilhouetteShow,
@@ -38308,7 +38327,8 @@ bind(RunService.RenderStepped, function(dt)
 			H2D.lim.holdMouse(Camera, limitX - x, limitY - y, false)
 			return
 		elseif limitMode == "hold" then
-			local sx, sy = H2D.lim.holdStep(limitX - x, limitY - y, Config.LimitHold, dt, "")
+			local a = H2D.lim.holdAlpha(Config.LimitHold, dt)
+			local sx, sy = (limitX - x) * a, (limitY - y) * a
 			H2D.lim.holdMouse(Camera, sx, sy, false)
 			return
 		end
