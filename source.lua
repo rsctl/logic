@@ -2239,12 +2239,12 @@ local Theme = {
 
 function Theme.slice()
 	local B = Theme.boot
-	if not B or not B.loading or B.thread ~= coroutine.running() then return end
+	if not B or not B.hold or not B.thread or B.thread ~= coroutine.running() then return end
 	local now = os.clock()
 	local at = B.sliceAt
 	if not at then
 		B.sliceAt = now
-	elseif now - at > 0.009 then
+	elseif now - at > 0.005 then
 		task.wait()
 		B.sliceAt = os.clock()
 	end
@@ -3288,13 +3288,15 @@ function Theme.bootLoading(overlay, fromCard)
 end
 
 function Theme.loadStep(progress, text)
-	local L = Theme.boot.loading
-	if not L or not L.card.Parent then return end
-	L.target = math.max(L.target, progress)
-	if text then L.status.Text = text end
-	Theme.boot.thread = coroutine.running()
+	local B = Theme.boot
+	B.thread = coroutine.running()
+	local L = B.loading
+	if L and L.card.Parent then
+		L.target = math.max(L.target, progress)
+		if text then L.status.Text = text end
+	end
 	task.wait()
-	Theme.boot.sliceAt = os.clock()
+	B.sliceAt = os.clock()
 end
 
 
@@ -6023,6 +6025,12 @@ function Perf.apply()
 end
 Perf.apply()
 
+function Perf.slice(scale)
+	local fps = Perf.fpsAvg or 60
+	local budget = fps >= 55 and 0.002 or fps >= 40 and 0.0013 or 0.0008
+	return budget * (scale or 1)
+end
+
 function A3DGroup.nameKey(name)
 	local cache = A3DGroup.nameKeys
 	local key = cache[name]
@@ -6240,19 +6248,57 @@ local function start3DSeed()
 	task.defer(function()
 		if generation ~= SeedGeneration then return end
 		local firstSeen = clock()
-		local descendants = workspace:GetDescendants()
-		local i = 1
-		while i <= #descendants do
+		local queue, head, tail = { workspace }, 1, 1
+		local kids, k = nil, 1
+		while true do
 			if ShouldStop3DSeed or generation ~= SeedGeneration or not Config.A3DMaster then
 				if generation == SeedGeneration then Is3DSeedRunning = false end
 				return
 			end
-			local last = math.min(i + 399, #descendants)
-			for j = i, last do
-				local obj = descendants[j]
-				if obj:IsA("BasePart") then add3DTarget(obj, firstSeen) end
+			local t0, budget = clock(), Perf.slice(Theme.boot.hold and 0.3 or 1)
+			local steps, out, done = 0, false, false
+			while not out do
+				if not kids then
+					if head > tail then
+						done = true
+						break
+					end
+					local inst = queue[head]
+					queue[head] = false
+					head += 1
+					local ok, list = pcall(inst.GetChildren, inst)
+					kids, k = ok and list or nil, 1
+				end
+				if kids then
+					local n = #kids
+					while k <= n do
+						local obj = kids[k]
+						k += 1
+						if obj:IsA("BasePart") then add3DTarget(obj, firstSeen) end
+						tail += 1
+						queue[tail] = obj
+						steps += 1
+						if steps >= 24 then
+							steps = 0
+							if clock() - t0 > budget then
+								out = true
+								break
+							end
+						end
+					end
+					if k > n then kids = nil end
+				end
+				steps += 1
+				if steps >= 24 then
+					steps = 0
+					if clock() - t0 > budget then out = true end
+				end
 			end
-			i = last + 1
+			if done then break end
+			if head > 4096 and head * 2 > tail then
+				queue = table.move(queue, head, tail, 1, {})
+				tail, head = tail - head + 1, 1
+			end
 			task.wait()
 		end
 		if generation == SeedGeneration then
@@ -6261,6 +6307,7 @@ local function start3DSeed()
 		end
 	end)
 end
+Theme.seedMap = start3DSeed
 
 A3DGroup.CollectionService = game:GetService("CollectionService")
 A3DGroup.deep = setmetatable({}, { __mode = "k" })
@@ -9267,18 +9314,30 @@ end
 H2D.hover.corners = {}
 H2D.hover.edges = {}
 H2D.hover.pts = {}
+H2D.hover.byX = function(a, b) return a.X < b.X or (a.X == b.X and a.Y < b.Y) end
+H2D.hover.cross = function(o, a, b) return (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X) end
+H2D.hover.hull = {}
+
 function H2D.hoverPart(camera, part)
 	local hv = H2D.hover
 	local dots, edges = hv.corners, hv.edges
 	if not part then
+		if hv.cleared then return end
 		for i = 1, #dots do
 			if dots[i].Visible then dots[i].Visible = false end
 		end
 		for i = 1, #edges do
 			if edges[i].Visible then edges[i].Visible = false end
 		end
+		hv.cleared, hv.drawPart = true, nil
 		return
 	end
+	local camCF, fov, vs = camera.CFrame, camera.FieldOfView, camera.ViewportSize
+	local partCF, partSize = part.CFrame, part.Size
+	if hv.drawPart == part and hv.drawCam == camCF and hv.drawFov == fov and hv.drawVs == vs
+		and hv.drawCF == partCF and hv.drawSize == partSize then return end
+	hv.cleared = false
+	hv.drawPart, hv.drawCam, hv.drawFov, hv.drawVs, hv.drawCF, hv.drawSize = part, camCF, fov, vs, partCF, partSize
 	if #dots == 0 then
 		for i = 1, 8 do
 			local d = Instance.new("Frame")
@@ -9327,10 +9386,11 @@ function H2D.hoverPart(camera, part)
 			end
 		end
 	end
-	local hull = {}
+	local hull = hv.hull
+	table.clear(hull)
 	if not behind and #pts >= 3 then
-		table.sort(pts, function(a, b) return a.X < b.X or (a.X == b.X and a.Y < b.Y) end)
-		local function cross(o, a, b) return (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X) end
+		table.sort(pts, hv.byX)
+		local cross = hv.cross
 		for _, pt in ipairs(pts) do
 			while #hull >= 2 and cross(hull[#hull - 1], hull[#hull], pt) <= 0 do table.remove(hull) end
 			hull[#hull + 1] = pt
@@ -18769,60 +18829,86 @@ function Visuals2D.collectEntities()
 			table.clear(botList)
 		end
 		Visuals2D.botNext = 0
+		Visuals2D.botJob = nil
 		rebuilt = true
 	else
 		local nowT = clock()
-		if nowT >= Visuals2D.botNext or Visuals2D.botCount ~= A3DGroup.count
-			or Visuals2D.botSig ~= A3DGroup.activeSignature then
-			Visuals2D.botNext = nowT + Visuals2D.botInterval
-			Visuals2D.botCount = A3DGroup.count
-			Visuals2D.botSig = A3DGroup.activeSignature
-			rebuilt = true
+		local sig = A3DGroup.activeSignature
+		local job = Visuals2D.botJob
+		if Visuals2D.botSig ~= sig then
+			Visuals2D.botSig = sig
 			table.clear(seen)
 			table.clear(botList)
-			local counts = Visuals2D.modelCount
-			table.clear(counts)
+			rebuilt = true
+			job = nil
+			Visuals2D.botNext = 0
+		end
+		if not job and nowT >= Visuals2D.botNext then
+			job = { phase = 1, i = 1, counts = {}, seen = {}, list = {}, sig = sig }
+		end
+		Visuals2D.botJob = job
+		if job then
+			local t0, budget = clock(), Perf.slice(0.75)
 			local localChar = LocalPlayer.Character
 			local parts = A3DGroup.list
-			local total = A3DGroup.count
-
-			for i = 1, total do
-				local part = parts[i]
-				if part and part.Parent then
-					local model = A3DGroup.nearestModel(part)
-					if model then counts[model] = (counts[model] or 0) + 1 end
-				end
-			end
-			for i = 1, total do
-				local part = parts[i]
-				if part and part.Parent and part:IsDescendantOf(workspace)
-					and not (localChar and part:IsDescendantOf(localChar))
-					and A3DGroup.scnAllows(part) then
-					local model = A3DGroup.nearestModel(part)
-					if model and Players:GetPlayerFromCharacter(model) then
-						model = false
-					elseif model and counts[model] > 1 then
-						model = nil
-					end
-					if model ~= false then
-						local key = model or part
-						if not seen[key] then
-							seen[key] = true
-							local proxy = Visuals2D.bots[key]
-							if not proxy then
-								Visuals2D.botUid += 1
-								local label = model and model.Name or part.Name
-								proxy = {
-									IsBot = true, UserId = -Visuals2D.botUid, Name = label, DisplayName = label,
-									Team = nil, Character = key, Model = model, Key = key,
-								}
-								Visuals2D.bots[key] = proxy
+			local counts = job.counts
+			local steps = 0
+			while job.phase <= 2 do
+				local total = A3DGroup.count
+				if job.i > total then
+					job.phase += 1
+					job.i = 1
+				else
+					local part = parts[job.i]
+					job.i += 1
+					if part and part.Parent then
+						if job.phase == 1 then
+							local model = A3DGroup.nearestModel(part)
+							if model then counts[model] = (counts[model] or 0) + 1 end
+						elseif part:IsDescendantOf(workspace)
+							and not (localChar and part:IsDescendantOf(localChar))
+							and A3DGroup.scnAllows(part) then
+							local model = A3DGroup.nearestModel(part)
+							if model and Players:GetPlayerFromCharacter(model) then
+								model = false
+							elseif model and (counts[model] or 0) > 1 then
+								model = nil
 							end
-							proxy.Part = part
-							botList[#botList + 1] = proxy
+							if model ~= false then
+								local key = model or part
+								if not job.seen[key] then
+									job.seen[key] = true
+									local proxy = Visuals2D.bots[key]
+									if not proxy then
+										Visuals2D.botUid += 1
+										local label = model and model.Name or part.Name
+										proxy = {
+											IsBot = true, UserId = -Visuals2D.botUid, Name = label, DisplayName = label,
+											Team = nil, Character = key, Model = model, Key = key,
+										}
+										Visuals2D.bots[key] = proxy
+									end
+									proxy.Part = part
+									job.list[#job.list + 1] = proxy
+								end
+							end
 						end
 					end
 				end
+				steps += 1
+				if steps >= 24 then
+					steps = 0
+					if clock() - t0 > budget then break end
+				end
+			end
+			if job.phase > 2 then
+				Visuals2D.botJob = nil
+				Visuals2D.botNext = nowT + Visuals2D.botInterval
+				table.clear(seen)
+				table.clear(botList)
+				for key in pairs(job.seen) do seen[key] = true end
+				for i, proxy in ipairs(job.list) do botList[i] = proxy end
+				rebuilt = true
 			end
 		end
 	end
@@ -19138,6 +19224,10 @@ end
 
 function Visuals2D.drawEntity(player, camera, S)
 	local isSelf = player == LocalPlayer
+	if not S.preview and not Visuals2D.records[player] then
+		if (Visuals2D.createLeft or 0) <= 0 then return end
+		Visuals2D.createLeft -= 1
+	end
 	local rec = Visuals2D.getVisualRecord(player)
 	local char = rec.character
 	local hum = rec.humanoid
@@ -19678,6 +19768,7 @@ function Visuals2D.updateEntities(camera, S)
 		Visuals2D.visibilityParams.FilterDescendantsInstances = localCharacter and { localCharacter } or {}
 	end
 
+	Visuals2D.createLeft = 3
 	local list = Visuals2D.collectEntities()
 
 	local pass = (Visuals2D.pass or 0) + 1
@@ -35112,6 +35203,64 @@ do
 			for i = 1, H2D.count do out[#out + 1] = { kind = "2D", sig = H2D.sigs[i] } end
 			return out
 		end
+		local gathered = nil
+		local function gather()
+			local sig0 = A3DGroup.activeSignature
+			local scene = sig0 and A3DGroup.currentScene() or nil
+			local cam = Camera
+			local origin = cam and cam.CFrame.Position or Vector3.zero
+			local byKind, seen = {}, {}
+			local inside, outside = 0, 0
+			local i, steps = 1, 0
+			local t0, budget = clock(), Perf.slice()
+			while i <= (A3DGroup.count or 0) do
+				if A3DGroup.activeSignature ~= sig0 then return nil end
+				local part = A3DGroup.list[i]
+				i += 1
+				if part and part.Parent then
+					local sig = A3DGroup.sigOf[part] or sig0
+					local bucket = byKind[sig]
+					if not bucket then
+						bucket = { top = {}, count = 0, outside = 0 }
+						byKind[sig] = bucket
+					end
+					local unit = A3DGroup.unitModel(part)
+					local key = unit or part
+					if not seen[key] then
+						seen[key] = true
+						if not scene or part:IsDescendantOf(scene) then
+							inside += 1
+							bucket.count += 1
+							local dist = (part.Position - origin).Magnitude
+							local top = bucket.top
+							local last = #top
+							if last < 40 or dist < top[last].dist then
+								local j = last
+								while j >= 1 and top[j].dist > dist do
+									top[j + 1] = top[j]
+									j -= 1
+								end
+								top[j + 1] = { name = unit and unit.Name or part.Name, part = part, unit = unit, dist = dist }
+								if #top > 40 then top[41] = nil end
+							end
+						else
+							outside += 1
+							bucket.outside += 1
+						end
+					end
+				end
+				steps += 1
+				if steps >= 32 then
+					steps = 0
+					if clock() - t0 > budget then
+						task.wait()
+						if not info.Parent then return nil end
+						t0, budget = clock(), Perf.slice()
+					end
+				end
+			end
+			return { sig = sig0, scene = scene, byKind = byKind, inside = inside, outside = outside }
+		end
 		local function update()
 			local items = kinds()
 			if #items == 0 then
@@ -35119,47 +35268,32 @@ do
 				holder.Visible = false
 				return
 			end
-			local scene = A3DGroup.activeSignature and A3DGroup.currentScene() or nil
-			local cam = Camera
-			local origin = cam and cam.CFrame.Position or Vector3.zero
-			local byKind = {}
-			local inside, outside = 0, 0
-			for i = 1, A3DGroup.count or 0 do
-				local part = A3DGroup.list[i]
-				if part and part.Parent then
-					local sig = A3DGroup.sigOf[part] or A3DGroup.activeSignature
-					local bucket = byKind[sig]
-					if not bucket then
-						bucket = { units = {}, seen = {}, outside = 0 }
-						byKind[sig] = bucket
-					end
-					local ok, unit = pcall(A3DGroup.unitModel, part)
-					local key = (ok and unit) or part
-					local isIn = not scene or part:IsDescendantOf(scene)
-					if not bucket.seen[key] then
-						bucket.seen[key] = true
-						if isIn then inside = inside + 1 else outside = outside + 1 end
-						if isIn then
-							bucket.units[#bucket.units + 1] = { name = ok and unit and unit.Name or part.Name, part = part, unit = ok and unit or nil,
-								dist = (part.Position - origin).Magnitude, hum = ok and unit and unit:FindFirstChildOfClass("Humanoid") }
-						else
-							bucket.outside = bucket.outside + 1
-						end
-					end
-				end
-			end
+			local res = gathered
+			if res and res.sig ~= A3DGroup.activeSignature then res = nil end
+			local scene = res and res.scene or nil
+			local byKind = res and res.byKind or {}
+			local inside, outside = res and res.inside or 0, res and res.outside or 0
 			local head = {}
-			if scene then head[#head + 1] = "Scene: " .. scene:GetFullName() elseif A3DGroup.activeSignature then head[#head + 1] = "No scene detected" end
+			if scene and scene.Parent then
+				head[#head + 1] = "Scene: " .. scene:GetFullName()
+			elseif A3DGroup.activeSignature then
+				head[#head + 1] = res and "No scene detected" or "Counting targets..."
+			end
 			head[#head + 1] = #items .. (#items == 1 and " kind" or " kinds")
-			if A3DGroup.activeSignature then head[#head + 1] = inside .. (inside == 1 and " target" or " targets") end
+			if A3DGroup.activeSignature and res then head[#head + 1] = inside .. (inside == 1 and " target" or " targets") end
 			if outside > 0 then head[#head + 1] = outside .. " outside the scene" .. (Config.A3DSameScene and " (ignored)" or "") end
 			local total2D = 0
 			for i = 1, H2D.count do total2D = total2D + (H2D.sigs[i].members or 0) end
 			if total2D > 0 then head[#head + 1] = total2D .. " on screen" end
-			info.Text = table.concat(head, "  ·  ")
+			local text = table.concat(head, "  ·  ")
+			if info.Text ~= text then info.Text = text end
 			holder.Visible = true
 			local n = 0
 			local tracked = Target3D and Target3D.part
+			local function setRow(r, txt, color)
+				if r.text.Text ~= txt then r.text.Text = txt end
+				if r.text.TextColor3 ~= color then r.text.TextColor3 = color end
+			end
 			for _, item in ipairs(items) do
 				n = n + 1
 				local r = row(n)
@@ -35170,14 +35304,13 @@ do
 				r.release = function() release(item) end
 				local sig = item.sig
 				if item.kind == "3D" then
-					local bucket = byKind[sig] or { units = {}, outside = 0 }
-					table.sort(bucket.units, function(a, b) return a.dist < b.dist end)
-					r.text.Text = string.format("%s  ·  %s  ·  %d %s%s%s", sig.partName or "?", sig.className or "?", #bucket.units,
-						#bucket.units == 1 and "target" or "targets", bucket.outside > 0 and ("  ·  " .. bucket.outside .. " outside") or "", item.main and #items > 1 and "  ·  main" or "")
-					r.text.TextColor3 = Theme.Text
-					local shown = math.min(#bucket.units, 40)
+					local bucket = byKind[sig] or { top = {}, count = 0, outside = 0 }
+					setRow(r, string.format("%s  ·  %s  ·  %s %s%s%s", sig.partName or "?", sig.className or "?",
+						res and tostring(bucket.count) or "…", bucket.count == 1 and "target" or "targets",
+						bucket.outside > 0 and ("  ·  " .. bucket.outside .. " outside") or "", item.main and #items > 1 and "  ·  main" or ""), Theme.Text)
+					local shown = #bucket.top
 					for k = 1, shown do
-						local u = bucket.units[k]
+						local u = bucket.top[k]
 						n = n + 1
 						local c = row(n)
 						c.frame.Visible = true
@@ -35185,12 +35318,13 @@ do
 						c.tag.Text = ""
 						c.x.Visible = false
 						c.release = nil
+						local alive = u.part.Parent ~= nil
 						local on = tracked and (tracked == u.part or (u.unit and tracked:IsDescendantOf(u.unit)))
-						c.text.Text = string.format("%s%s  ·  %s  ·  %.0f st%s", on and "> " or "   ", u.name, u.part.Name, u.dist,
-							u.hum and string.format("  ·  %.0f hp", u.hum.Health) or "")
-						c.text.TextColor3 = on and Theme.Accent or Theme.Sub
+						local hum = u.unit and u.unit.Parent and u.unit:FindFirstChildOfClass("Humanoid")
+						setRow(c, string.format("%s%s  ·  %s  ·  %.0f st%s", on and "> " or "   ", u.name, u.part.Name, u.dist,
+							hum and string.format("  ·  %.0f hp", hum.Health) or (alive and "" or "  ·  gone")), on and Theme.Accent or Theme.Sub)
 					end
-					if #bucket.units > shown then
+					if bucket.count > shown then
 						n = n + 1
 						local c = row(n)
 						c.frame.Visible = true
@@ -35198,22 +35332,26 @@ do
 						c.tag.Text = ""
 						c.x.Visible = false
 						c.release = nil
-						c.text.Text = "   " .. (#bucket.units - shown) .. " more"
-						c.text.TextColor3 = Theme.Sub
+						setRow(c, "   " .. (bucket.count - shown) .. " more", Theme.Sub)
 					end
 				else
-					r.text.Text = string.format("%s  ·  %s  ·  %d on screen", sig.name or "?", sig.className or "?", sig.members or 0)
-					r.text.TextColor3 = Theme.Text
+					setRow(r, string.format("%s  ·  %s  ·  %d on screen", sig.name or "?", sig.className or "?", sig.members or 0), Theme.Text)
 				end
 			end
 			for i = n + 1, #rows do
-				rows[i].frame.Visible = false
+				if rows[i].frame.Visible then rows[i].frame.Visible = false end
 				rows[i].release = nil
 			end
 		end
 		register(function() pcall(update) end, p)
 		task.spawn(function()
 			while info.Parent and Screen.Parent do
+				if p.frame.Visible and WindowShown and A3DGroup.activeSignature then
+					local ok, res = pcall(gather)
+					if ok and res then gathered = res end
+				elseif not A3DGroup.activeSignature then
+					gathered = nil
+				end
 				if p.frame.Visible and WindowShown then pcall(update) end
 				task.wait(0.5)
 			end
