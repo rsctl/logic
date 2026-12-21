@@ -14807,7 +14807,7 @@ Theme.help = {
 	A3DTargetSource = "Memory finds players automatically. Select With Cursor uses a sample to find similar parts, bots or screen elements.",
 	A3DMemoryPart = "Pick one or more body parts. Without Closest Part they are tried in the order you picked them, falling back to the next when one is hidden. Closest Part is a rule: with other parts picked (for example Torso and Head) it aims at whichever of those is nearest your cursor. Picked alone it is both the rule and the choice, aiming at the nearest part of the whole character.",
 	A3DCursorPart = "Named parts use their centers regardless of Select At. Selected Hitpoint uses your exact pick. Numbered choices run in order. Dynamic Closest Part picks the nearest enabled choice.",
-	A3DAimPoint = "PartCenter uses the center of the chosen part. Random Point picks a new spot on the visible part each time tracking starts and holds it until the target or body part changes. On characters it uses the body part chosen in Body Parts, except Selected Hitpoint. HitPoint is available only with Select With Cursor.",
+	A3DAimPoint = "PartCenter uses the center of the chosen part. Random Point picks a new spot on the visible part each time tracking starts and holds it until the target or body part changes. On characters it uses the body part chosen in Body Parts, except Selected Hitpoint. HitPoint is available only with Select With Cursor and Select At set to HitPoint.",
 	A3DSelectAt = "HitPoint keeps the selection marker on the spot you clicked as the part moves or rotates. PartCenter marks its center. To track that spot, use Aim At > HitPoint for objects or Body Parts > Selected Hitpoint for characters.",
 	A3DRandomPrecision = "Choose the central area for Random Point. At 60% it spans 60% of the width and height. At 100% the whole target is available.",
 	A3DRandomSpread = "At 100%, points are uniform across Precision Area. Lower values favor the center while keeping the edges reachable. At 0% the point stays centered.",
@@ -34154,7 +34154,7 @@ do
 	-- The dropdown and console share this table, including after a source change.
 	local aimChoices = { "PartCenter", "Random Point" }
 	function Theme.syncAimPoint()
-		aimChoices[3] = Config.A3DTargetSource == "Select With Cursor" and "HitPoint" or nil
+		aimChoices[3] = (Config.A3DTargetSource == "Select With Cursor" and Config.A3DSelectAt == "HitPoint") and "HitPoint" or nil
 		if not table.find(aimChoices, Config.A3DAimPoint) then
 			Config.A3DAimPoint = Defaults.A3DAimPoint
 		end
@@ -34314,6 +34314,10 @@ do
 	})
 	createCycle(p, "Select At", "A3DSelectAt", { "PartCenter", "HitPoint" }, {
 		desc = Theme.help.A3DSelectAt,
+		onChange = function()
+			if Theme.syncAimPoint then Theme.syncAimPoint() end
+			refreshAll()
+		end,
 	})
 	register(function()
 		local changed = false
@@ -36201,7 +36205,7 @@ do
 				touched[key] = true
 			end
 		end
-		if touched.A3DTargetSource or touched.A3DAimPoint then Theme.syncAimPoint() end
+		if touched.A3DTargetSource or touched.A3DAimPoint or touched.A3DSelectAt then Theme.syncAimPoint() end
 		if touched.A3DMaster or touched.A3DEnabled or touched.A3DKey or touched.A3DTrackKey or touched.A3DMode
 			or touched.A3DTargetSource or touched.A3DShotEnabled or touched.A3DShotKey then
 			Flick3DState.finishFlick3D()
