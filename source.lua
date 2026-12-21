@@ -13524,7 +13524,10 @@ do
 		local visible = not Theme.resizeCursorHidden
 		if UserInputService.MouseIconEnabled ~= visible then UserInputService.MouseIconEnabled = visible end
 	end
-	local function sink()
+	local function sink(_, inputState)
+		if inputState == Enum.UserInputState.End or inputState == Enum.UserInputState.Cancel then
+			return Enum.ContextActionResult.Pass
+		end
 		return state.active and Enum.ContextActionResult.Sink or Enum.ContextActionResult.Pass
 	end
 	function state.release()
@@ -13536,8 +13539,22 @@ do
 		if Theme.resizeLight then pcall(Theme.resizeLight, nil) end
 		shade.Visible = false
 		Perf.uiBlock = false
-		UserInputService.MouseBehavior = state.behavior
+		local behavior = state.behavior
+		if behavior == Enum.MouseBehavior.LockCurrentPosition then behavior = Enum.MouseBehavior.Default end
+		UserInputService.MouseBehavior = behavior
 		UserInputService.MouseIconEnabled = state.icon
+		local token = {}
+		state.unstick = token
+		task.spawn(function()
+			local started = os.clock()
+			while state.unstick == token and not state.active and os.clock() - started < 1.5 do
+				if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCurrentPosition
+					and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+					UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+				end
+				RunService.RenderStepped:Wait()
+			end
+		end)
 	end
 	function state.paint(progress)
 		if state.dead then return end
@@ -15263,9 +15280,21 @@ function Theme.shrinkText(label, minSize)
 			Theme.layoutSettle(gate, fit)
 		end
 	end
-	label:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
-	label:GetPropertyChangedSignal("Text"):Connect(fit)
+	local later = Theme.layoutLater({}, fit)
+	label:GetPropertyChangedSignal("AbsoluteSize"):Connect(later)
+	label:GetPropertyChangedSignal("Text"):Connect(later)
 	fit()
+end
+
+function Theme.layoutLater(state, fn)
+	return function()
+		if state.queued then return end
+		state.queued = true
+		task.defer(function()
+			state.queued = false
+			fn()
+		end)
+	end
 end
 
 function Theme.layoutGate(state)
@@ -15322,8 +15351,9 @@ function Theme.fitButton(btn, row)
 		end
 		Theme.layoutSettle(gate, relayout)
 	end
-	row:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
-	btn:GetPropertyChangedSignal("Text"):Connect(relayout)
+	local later = Theme.layoutLater({}, relayout)
+	row:GetPropertyChangedSignal("AbsoluteSize"):Connect(later)
+	btn:GetPropertyChangedSignal("Text"):Connect(later)
 	relayout()
 end
 
@@ -15377,9 +15407,10 @@ function Theme.fitRow(row, label, indent, ctrlWidth, layout, watch)
 	end
 	label.TextTruncate = Enum.TextTruncate.None
 	label.TextWrapped = true
-	row:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
-	label:GetPropertyChangedSignal("Text"):Connect(relayout)
-	for _, w in ipairs(watch or {}) do w[1]:GetPropertyChangedSignal(w[2]):Connect(relayout) end
+	local later = Theme.layoutLater({}, relayout)
+	row:GetPropertyChangedSignal("AbsoluteSize"):Connect(later)
+	label:GetPropertyChangedSignal("Text"):Connect(later)
+	for _, w in ipairs(watch or {}) do w[1]:GetPropertyChangedSignal(w[2]):Connect(later) end
 	relayout()
 	return relayout
 end
@@ -16272,7 +16303,7 @@ function Theme.easingEditor(page, opts)
 		hint.Size = UDim2.new(1, 0, 0, hintH)
 		holder.Size = UDim2.new(holder.Size.X.Scale, holder.Size.X.Offset, 0, panelH + 5 + hintH)
 	end
-	holder:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+	holder:GetPropertyChangedSignal("AbsoluteSize"):Connect(Theme.layoutLater({}, layout))
 	layout()
 
 	local function place(f, ax, ay, bx, by, w, h)
@@ -35228,8 +35259,9 @@ function Theme.groupColumns(page)
 			right.Position = UDim2.new(0.5, 4, 0, 0)
 		end
 	end
-	row:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
-	cols[1].frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
+	local later = Theme.layoutLater({}, relayout)
+	row:GetPropertyChangedSignal("AbsoluteSize"):Connect(later)
+	cols[1].frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(later)
 	Theme.columnLayouts[row] = relayout
 	relayout()
 	return cols[1], cols[2]
@@ -35296,7 +35328,7 @@ function Theme.groupBox(page, column, title)
 		split.Position = UDim2.fromOffset(8, h + 4)
 		inner.Position = UDim2.fromOffset(0, h + 9)
 	end
-	head:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeHead)
+	head:GetPropertyChangedSignal("AbsoluteSize"):Connect(Theme.layoutLater({}, placeHead))
 	placeHead()
 	inner.ChildAdded:Connect(function(child) task.defer(Theme.rowHover, child) end)
 	return setmetatable({ frame = inner, order = 0, title = head, box = box, base = rawget(page, "base") or page }, { __index = page })
