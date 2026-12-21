@@ -2657,8 +2657,23 @@ function Theme.askReplace()
 	prompt.Name = Theme.randomName()
 	prompt.ResetOnSpawn = false
 	prompt.IgnoreGuiInset = true
-	prompt.DisplayOrder = 1000
+	prompt.DisplayOrder = 2147483647
 	prompt.ZIndexBehavior = Enum.ZIndexBehavior.Global
+	local hidden = {}
+	for _, g in ipairs(Theme.findOtherInstances()) do
+		if g.Enabled then
+			g.Enabled = false
+			hidden[#hidden + 1] = g
+		end
+	end
+	if Auth.splash and Auth.splash.gui then
+		pcall(function()
+			if Auth.splash.gui.Enabled then
+				Auth.splash.gui.Enabled = false
+				hidden[#hidden + 1] = Auth.splash.gui
+			end
+		end)
+	end
 	local frame = Instance.new("Frame")
 	frame.AnchorPoint = Vector2.new(0.5, 0.5)
 	frame.Position = UDim2.fromScale(0.5, 0.5)
@@ -2714,6 +2729,9 @@ function Theme.askReplace()
 
 	if answer and not prompt.Parent then answer = false end
 	prompt:Destroy()
+	for _, g in ipairs(hidden) do
+		pcall(function() if g.Parent then g.Enabled = true end end)
+	end
 	return answer
 end
 
