@@ -11883,9 +11883,6 @@ function H2D.lim.inView(camera, x, y)
 end
 
 function H2D.lim.begin(st, identity, legit, flick)
-	if legit and (flick.active or flick.blendStart) then
-		flick.active, flick.blendStart, flick.lastFrame = false, nil, -1
-	end
 	if st.frame ~= FrameId - 1 or st.id ~= identity or st.legit ~= legit then
 		st.id, st.legit, st.armed = identity, legit, false
 		st.adj, st.seed, st.depth, st.flick = false, nil, nil, nil
@@ -13437,7 +13434,8 @@ local function aim3DStep(dt)
 	-- a separate condition for actions that require the pointer on target.
 	local limitMode, limitX, limitY, pointerX, pointerY, contact
 	if Config.A3DLimitNoTrack then
-		limitMode, limitX, limitY, pointerX, pointerY, contact = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, false, aimX, aimY)
+		local flickBusy = Config.A3DFlickEnabled and Flick.s3D.active and Flick.s3D.lastFrame == FrameId - 1
+		limitMode, limitX, limitY, pointerX, pointerY, contact = A3DGroup.lim.step3D(camera, part, trackAnchorX, trackAnchorY, flickBusy, aimX, aimY)
 		if limitMode == "pause" then return true end
 	end
 
@@ -13451,6 +13449,19 @@ local function aim3DStep(dt)
 	end
 
 	local switchAlpha = Dyn.alpha(part, now)
+	if limitMode and limitMode ~= "pause" and Config.A3DFlickEnabled then
+		local fdist = 0
+		if limitMode == "hold" then fdist = sqrt((limitX - pointerX) ^ 2 + (limitY - pointerY) ^ 2) end
+		if Flick.update(Flick.s3D, "A3DFlick", Target3D.part, fdist, now) and limitMode == "hold" then
+			local sx, sy = computeStep(limitX - pointerX, limitY - pointerY, dt, "A3DFlick", false, true)
+			if sx and (sx ~= 0 or sy ~= 0) then
+				A3DGroup.lim.adjust3D(camera, pointerX + sx, pointerY + sy, pointerX, pointerY, dt, true)
+			elseif not sx then
+				Flick.stop(Flick.s3D, now)
+			end
+			return true
+		end
+	end
 	if limitMode == "free" then return true end
 	if limitMode == "adjust" then
 		A3DGroup.lim.adjust3D(camera, limitX, limitY, pointerX, pointerY, dt, true)
@@ -38260,6 +38271,10 @@ bind(RunService.RenderStepped, function(dt)
 	setMarker(Config.ShowMarker, aimX + ix, aimY + iy)
 
 	if clock() - AcquiredAt < Config.ReactionDelay then return end
+	if Config.A3DRightClickStop and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+		Rem[""][1], Rem[""][2] = 0, 0
+		return
+	end
 
 	local dx, dy = aimX - cx, aimY - cy
 	local flicking = false
@@ -38271,7 +38286,21 @@ bind(RunService.RenderStepped, function(dt)
 		end
 	end
 	if Config.LimitNoTrack then
-		local limitMode, limitX, limitY, x, y = H2D.lim.step2D(target, cx, cy, flicking, aimX, aimY)
+		local flickBusy = Config.FlickEnabled and Flick.s2D.active and Flick.s2D.lastFrame == FrameId - 1
+		local limitMode, limitX, limitY, x, y = H2D.lim.step2D(target, cx, cy, flickBusy, aimX, aimY)
+		if limitMode ~= "pause" and Config.FlickEnabled then
+			local fdist = 0
+			if limitMode == "hold" then fdist = sqrt((limitX - x) ^ 2 + (limitY - y) ^ 2) end
+			if Flick.update(Flick.s2D, "Flick", target.obj, fdist, clock()) and limitMode == "hold" then
+				local sx, sy = computeStep(limitX - x, limitY - y, dt, "Flick", false, true)
+				if sx then
+					H2D.lim.holdMouse(Camera, sx, sy, false)
+				else
+					Flick.stop(Flick.s2D, clock())
+				end
+				return
+			end
+		end
 		if limitMode == "pause" or limitMode == "free" then
 			return
 		elseif limitMode == "adjust" then
