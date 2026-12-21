@@ -6966,6 +6966,7 @@ function A3DGroup.markSpot(p, norm)
 end
 
 function A3DGroup.selMarker(camera, part, show, aimOffset)
+	A3DGroup.selMarkFrame = FrameId
 	if Target3D and Target3D.manual and Target3D.part then
 		A3DGroup.picked, A3DGroup.pickedNorm = Target3D.part, Target3D.selNorm
 	end
@@ -13639,7 +13640,14 @@ do
 		shade.Visible = false
 		Perf.uiBlock = false
 		local behavior = state.behavior
-		if behavior == Enum.MouseBehavior.LockCurrentPosition then behavior = Enum.MouseBehavior.Default end
+		if behavior == Enum.MouseBehavior.LockCurrentPosition then
+			behavior = Enum.MouseBehavior.Default
+		elseif behavior == Enum.MouseBehavior.LockCenter then
+			local cam = workspace.CurrentCamera
+			local firstPerson = LocalPlayer.CameraMode == Enum.CameraMode.LockFirstPerson
+				or (cam ~= nil and (cam.Focus.Position - cam.CFrame.Position).Magnitude < 1.1)
+			if not firstPerson then behavior = Enum.MouseBehavior.Default end
+		end
 		UserInputService.MouseBehavior = behavior
 		UserInputService.MouseIconEnabled = state.icon
 		local token = {}
@@ -38146,6 +38154,9 @@ bind(RunService.RenderStepped, function(dt)
 	end
 	pcall(Flick3DState.autoShot)
 	local aim3DOk, aim3DControlsCursor = pcall(aim3DStep, dt)
+	if A3DGroup.selMarkFrame ~= FrameId and Camera then
+		pcall(A3DGroup.selMarker, Camera, nil, not isA3DTrackingActive(), nil)
+	end
 	if Flick3DState.solara.frame ~= FrameId or not aim3DOk then
 		Flick3DState.solara.identity, Flick3DState.solara.nextClick = nil, 0
 	end
