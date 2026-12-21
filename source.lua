@@ -22149,6 +22149,7 @@ function WorldState.avatarFetch(userId, label)
 	if not look then return nil end
 	look.Name = label
 	look:SetAttribute("User", label)
+	look:SetAttribute("UserId", userId)
 	for _, d in ipairs(look:GetDescendants()) do
 		if d:IsA("BaseScript") then pcall(function() d.Disabled = true end) end
 	end
@@ -24108,18 +24109,56 @@ function WorldState.avatarValidRig(rig, fallback)
 	return fallback == "R15" and "R15" or "R6"
 end
 
+function WorldState.avatarNeedsR15(look, desc)
+	if look then
+		local head = look:FindFirstChild("Head")
+		if head and head:FindFirstChildOfClass("FaceControls") then return true end
+		for _, item in ipairs(look:GetChildren()) do
+			if item:IsA("Accoutrement") and (item:GetAttribute("Layered") or item:FindFirstChildWhichIsA("WrapLayer", true)) then return true end
+		end
+	end
+	if desc then
+		local ok, list = pcall(desc.GetAccessories, desc, true)
+		for _, entry in ipairs(ok and type(list) == "table" and list or {}) do
+			if entry.IsLayered then return true end
+		end
+	end
+	return false
+end
+
+function WorldState.avatarOwnerRig(userId)
+	userId = tonumber(userId)
+	if not userId or userId <= 0 then return nil end
+	local A = WorldState.avatar
+	A.ownerRig = A.ownerRig or {}
+	local cached = A.ownerRig[userId]
+	if cached ~= nil then return cached or nil end
+	local data = WorldState.httpJson("https://avatar.roblox.com/v1/users/" .. tostring(userId) .. "/avatar")
+	local kind = type(data) == "table" and tostring(data.playerAvatarType or ""):upper() or ""
+	local rig = (kind == "R6" or kind == "R15") and kind or false
+	A.ownerRig[userId] = rig
+	return rig or nil
+end
+
+function WorldState.avatarBestRig(look, desc)
+	if WorldState.avatarNeedsR15(look, desc) then return "R15", "it has layered clothing or a dynamic head" end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		local rig = hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
+		return rig, "this game uses " .. rig
+	end
+	local owner = look and WorldState.avatarOwnerRig(look:GetAttribute("UserId"))
+	if owner then return owner, "its owner uses " .. owner end
+	return "R15", "default"
+end
+
 function WorldState.avatarPutOn(look, fromServer, savedRig)
 	local A = WorldState.avatar
 	if savedRig == "R6" or savedRig == "R15" then
 		A.wornRig = savedRig
-	elseif fromServer then
-		-- Server Players wears the outfit on the live rig. The Avatar tab's
-		-- preview choice must not force classic scales on an R15 character.
-		local char = LocalPlayer.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		A.wornRig = hum and hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
 	else
-		A.wornRig = WorldState.avatarValidRig(Config.AvatarViewRig)
+		A.wornRig = WorldState.avatarBestRig(look, WorldState.avatarDescFor(look))
 	end
 	WorldState.avatarRemember(look, WorldState.avatarDescFor(look))
 	-- Keep the intended outfit and rig together, including if the character
@@ -24493,14 +24532,16 @@ function WorldState.avatarCopy(wear, fromServer)
 		A.open[look] = true
 		WorldState.avatarCommit((wear ~= false and "Load " or "Preview ") .. name, log)
 		A.serverPreview = fromServer and wear == false and look or nil
+		local bestRig = WorldState.avatarBestRig(look, desc)
 		if wear ~= false then
 			if WorldState.avatarPutOn(look, fromServer) then
-				WorldState.avatarStatus("Wearing " .. name .. "'s avatar.")
+				WorldState.avatarStatus("Wearing " .. name .. "'s avatar (" .. bestRig .. ").")
 			else
 				WorldState.avatarStatus("Saved. It will be applied when you spawn.")
 			end
 		else
-			WorldState.avatarStatus("Previewing " .. name .. ". Press Load to wear it.")
+			Config.AvatarViewRig = bestRig
+			WorldState.avatarStatus("Previewing " .. name .. " (" .. bestRig .. "). Press Load to wear it.")
 		end
 		WorldState.avatarView()
 		WorldState.avatarExplorer()
