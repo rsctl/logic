@@ -12194,10 +12194,24 @@ function Flick3DState.rayHitsPart(camera, part, x, y, anyPart)
 	local model = part:FindFirstAncestorOfClass("Model")
 	local params = Flick3DState.solara.ray
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = LocalPlayer.Character and { LocalPlayer.Character } or {}
+	local ignore = { camera }
+	if LocalPlayer.Character then ignore[2] = LocalPlayer.Character end
+	params.FilterDescendantsInstances = ignore
 	local ray = camera:ViewportPointToRay(x, y)
-	local hit = workspace:Raycast(ray.Origin, ray.Direction * ((part.Position - ray.Origin).Magnitude + part.Size.Magnitude + 10), params)
-	return hit ~= nil and (hit.Instance == part or (anyPart and model ~= nil and hit.Instance:IsDescendantOf(model)))
+	local direction = ray.Direction * ((part.Position - ray.Origin).Magnitude + part.Size.Magnitude + 10)
+	for _ = 1, 8 do
+		local result = workspace:Raycast(ray.Origin, direction, params)
+		if not result then return false end
+		local hit = result.Instance
+		local own = hit == part or (model ~= nil and hit:IsDescendantOf(model))
+		if own then return hit == part or anyPart == true end
+		if not (hit:IsA("BasePart") and (get3DTransparency(hit) >= A3DHitbox.invisibleWallThreshold or A3DGroup.cameraBound(hit))) then
+			return false
+		end
+		ignore[#ignore + 1] = hit
+		params.FilterDescendantsInstances = ignore
+	end
+	return false
 end
 function Flick3DState.anyPartReached(camera, part, x, y)
 	if not camera or not part or not part.Parent then return false end
@@ -12227,7 +12241,8 @@ function Flick3DState.anyPartReached(camera, part, x, y)
 		if not result then return false end
 		local hit = result.Instance
 		if not hit or not hit:IsA("BasePart") then return false end
-		if get3DTransparency(hit) >= A3DHitbox.invisibleWallThreshold then
+		local own = hit == part or table.find(list, hit) ~= nil or (unit ~= nil and hit:IsDescendantOf(unit))
+		if get3DTransparency(hit) >= A3DHitbox.invisibleWallThreshold or (not own and A3DGroup.cameraBound(hit)) then
 			ignore[#ignore + 1] = hit
 			params.FilterDescendantsInstances = ignore
 		else
