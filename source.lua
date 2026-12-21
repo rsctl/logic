@@ -6853,6 +6853,19 @@ function A3DGroup.normalizeOffset(part, offset)
 end
 
 A3DGroup.markerFollowsAim = false
+function A3DGroup.markSpot(p, norm)
+	if not p then return p, norm end
+	local rig = A3DGroup.cursorRig(p)
+	if rig then
+		for _, name in ipairs(A3DGroup.cursorOptions()) do
+			if name == "Selected Hitpoint" then return p, norm end
+			local b = A3DGroup.cursorBody(rig, name)
+			if b and b.Parent and b:IsA("BasePart") then return b, nil end
+		end
+	end
+	return p, norm
+end
+
 function A3DGroup.selMarker(camera, part, show, aimOffset)
 	if Target3D and Target3D.manual and Target3D.part then
 		A3DGroup.picked, A3DGroup.pickedNorm = Target3D.part, Target3D.selNorm
@@ -6888,13 +6901,16 @@ function A3DGroup.selMarker(camera, part, show, aimOffset)
 			A3DGroup.markerPoints, A3DGroup.markerParts, A3DGroup.markerSet = points, kept, shown
 			table.clear(points)
 			table.clear(shown)
+			if picked then shown[(A3DGroup.markSpot(picked))] = true end
 			local function draw(other)
-				if other and other ~= picked and other.Parent and not shown[other] then
+				if other and other ~= picked and other.Parent then
 					local sig = A3DGroup.sigOf[other]
-					local sp = project(other, hitPoint and (sig and sig.hitNorm or A3DGroup.aimOffsetNormalized) or nil)
+					local spot, spotNorm = A3DGroup.markSpot(other, hitPoint and (sig and sig.hitNorm or A3DGroup.aimOffsetNormalized) or nil)
+					if shown[spot] then return end
+					local sp = project(spot, spotNorm)
 					if sp then
 						local n = #points + 1
-						kept[n], shown[other] = other, true
+						kept[n], shown[spot] = other, true
 						points[n] = Vector2.new(sp.X, sp.Y)
 					end
 				end
@@ -6902,7 +6918,8 @@ function A3DGroup.selMarker(camera, part, show, aimOffset)
 			local total, old = A3DGroup.count, #kept
 			if total > 160 then
 				for i = 1, old do
-					if A3DGroup.index[kept[i]] then draw(kept[i]) end
+					local k = kept[i]
+					if k and A3DGroup.index[k] then draw(k) end
 				end
 			end
 			local cursor = total > 160 and A3DGroup.markerCursor or 1
@@ -6916,7 +6933,11 @@ function A3DGroup.selMarker(camera, part, show, aimOffset)
 			A3DGroup.markerCursor = cursor
 			H2D.selAllDraw(points, Config.A3DSelMarkerColor)
 		end
-		local sp = picked and project(picked, norm)
+		local sp
+		if picked then
+			local spot, spotNorm = A3DGroup.markSpot(picked, norm)
+			sp = project(spot, spotNorm)
+		end
 		if sp then
 			H2D.ring("SelMarker3D", sp.X, sp.Y, true, Config.A3DSelMarkerColor)
 		else
@@ -34294,6 +34315,7 @@ do
 									j -= 1
 								end
 								top[j + 1] = { name = unit and unit.Name or part.Name, part = part, unit = unit, dist = dist }
+								top[j + 1].spot = (A3DGroup.markSpot(part))
 								if #top > 40 then top[41] = nil end
 							end
 						else
@@ -34374,7 +34396,7 @@ do
 						local alive = u.part.Parent ~= nil
 						local on = tracked and (tracked == u.part or (u.unit and tracked:IsDescendantOf(u.unit)))
 						local hum = u.unit and u.unit.Parent and u.unit:FindFirstChildOfClass("Humanoid")
-						setRow(c, string.format("%s%s  ·  %s  ·  %.0f st%s", on and "> " or "   ", u.name, u.part.Name, u.dist,
+						setRow(c, string.format("%s%s  ·  %s  ·  %.0f st%s", on and "> " or "   ", u.name, (u.spot or u.part).Name, u.dist,
 							hum and string.format("  ·  %.0f hp", hum.Health) or (alive and "" or "  ·  gone")), on and Theme.Accent or Theme.Sub)
 					end
 					if bucket.count > shown then
