@@ -1934,6 +1934,12 @@ end
 local function gather()
 
 	local cx, cy = frameCursor()
+	if H2D.count == 0 then
+		for i = 1, PoolUsed do Pool[i].obj = nil end
+		PoolUsed = 0
+		gCurC = nil
+		return 0, cx, cy, 0, 0
+	end
 
 	local needCenter = H2D.prio.hasCenter(Config.Priority)
 	local originIsCenter = Config.FOVOrigin == "ScreenCenter"
@@ -5878,6 +5884,98 @@ function H2D.pick(sx, sy)
 	return best
 end
 
+H2D.fastSeen, H2D.fastCands = {}, {}
+
+function H2D.pickFast(sx, sy)
+	local pg = H2D.resolvePlayerGui()
+	if not pg or not pg:IsA("PlayerGui") or not H2D.cacheOn or H2D.cacheRoot ~= pg or H2D.job then return nil end
+	local camera = workspace.CurrentCamera
+	local vs = camera and camera.ViewportSize
+	local vw, vh = vs and vs.X or 1920, vs and vs.Y or 1080
+	local areaMode = Config.HitboxSelection and Config.HitboxArea
+	local circle = areaMode and Config.HitboxShape == "Circle"
+	local ignoreBackdrops = Config.HitboxIgnoreBackdrops
+	local minSize, maxSize = Config.MinSize, Config.MaxSize
+	local offsetX, offsetY = H2D.selectionOffset()
+	local pointX, pointY = sx - offsetX, sy - offsetY
+	local seen, cands = H2D.fastSeen, H2D.fastCands
+	table.clear(seen)
+	table.clear(cands)
+	local function query(x, y)
+		local ok, list = pcall(pg.GetGuiObjectsAtPosition, pg, x, y)
+		if not ok or type(list) ~= "table" then return end
+		for _, o in ipairs(list) do
+			if not seen[o] then
+				seen[o] = true
+				cands[#cands + 1] = o
+			end
+		end
+	end
+	local function sample(dx, dy)
+		query(pointX + dx, pointY + dy)
+		if offsetX ~= 0 or offsetY ~= 0 then query(sx + dx, sy + dy) end
+	end
+	if areaMode then
+		local ahw = Config.HitboxWidth * 0.5
+		local ahh = circle and ahw or Config.HitboxHeight * 0.5
+		for gx = -2, 2 do
+			for gy = -2, 2 do
+				local fx, fy = gx / 2, gy / 2
+				if not circle or fx * fx + fy * fy <= 1.0001 then sample(fx * ahw, fy * ahh) end
+			end
+		end
+	else
+		local t = H2D.cursorTolerance
+		sample(0, 0)
+		sample(t, 0)
+		sample(-t, 0)
+		sample(0, t)
+		sample(0, -t)
+	end
+	if #cands == 0 then return nil end
+	local best, bestArea, bestSide
+	local passes = areaMode and 1 or 2
+	for pass = 1, passes do
+		local hw, hh
+		if areaMode then
+			hw = Config.HitboxWidth * 0.5
+			hh = circle and hw or Config.HitboxHeight * 0.5
+		else
+			hw = pass == 1 and 1 or H2D.cursorTolerance
+			hh = hw
+		end
+		best, bestArea, bestSide = nil, math.huge, math.huge
+		for _, obj in ipairs(cands) do
+			local rec = TRec[obj]
+			if rec and obj.Parent then
+				local size = obj.AbsoluteSize
+				local w, h = size.X, size.Y
+				if w > 0 and h > 0 then
+					local pos = obj.AbsolutePosition
+					if H2D.areaHit(pos.X, pos.Y, w, h, obj.AbsoluteRotation, pointX, pointY, circle, hw, hh)
+						and H2D.cachedVisible(rec) then
+						local sg = obj:FindFirstAncestorOfClass("ScreenGui")
+						if sg and sg:IsDescendantOf(pg) and H2D.selectionClipOk(obj, sg, nil, pointX, pointY, circle, hw, hh)
+							and not (ignoreBackdrops and w >= vw * 0.9 and h >= vh * 0.9) then
+							local longest = w > h and w or h
+							if longest > minSize and (maxSize <= 0 or longest <= maxSize) then
+								local area = w * h
+								if area < bestArea or (area == bestArea and longest < bestSide) then
+									best, bestArea, bestSide = obj, area, longest
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		if best then break end
+	end
+	table.clear(seen)
+	table.clear(cands)
+	return best
+end
+
 function H2D.tooBig(obj)
 	local camera = workspace.CurrentCamera
 	local vs = camera and camera.ViewportSize
@@ -5889,7 +5987,8 @@ end
 function H2D.press()
 	if not Config.AimMaster then return false end
 	local sx, sy = getCursorXY()
-	local obj = H2D.pick(sx, sy)
+	local okFast, fast = pcall(H2D.pickFast, sx, sy)
+	local obj = okFast and fast or H2D.pick(sx, sy)
 	if obj and H2D.tooBig(obj) and not H2D.members[obj] then obj = nil end
 	if not obj then
 		local st = H2D.stat
@@ -9502,7 +9601,7 @@ function H2D.hoverStep(camera)
 	if Config.HoverHighlight and Config.AimMaster and Config.A3DSelectMode == "2D" and nothingSelected and not overMenu then
 		if refresh2D then
 			local sx, sy = getCursorXY()
-			local ok, obj = pcall(H2D.pick, sx, sy)
+			local ok, obj = pcall(H2D.pickFast, sx, sy)
 			obj = ok and obj or nil
 			if obj and H2D.tooBig(obj) then obj = nil end
 			hv.obj = obj
