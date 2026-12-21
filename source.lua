@@ -12064,9 +12064,8 @@ function H2D.lim.step2D(target, cx, cy, busy, ax, ay)
 	else
 		st.adj, st.flick = false, nil
 	end
-	if inside then return "free", nil, nil, x, y end
-	local ex, ey = lim.edgeScaled2D(target, ax, ay, k, x, y)
-	return "hold", ex, ey, x, y
+	if inside then return "track", nil, nil, x, y end
+	return "outside", nil, nil, x, y
 end
 
 H2D.lim.silParams = RaycastParams.new()
@@ -12549,9 +12548,8 @@ function H2D.lim.step3D(camera, part, ax, ay, busy, aimX, aimY)
 	else
 		st.adj, st.flick = false, nil
 	end
-	if inside then return "free", nil, nil, x, y, contact end
-	local ex, ey = lim.scaledEdge(camera, cx, cy, k, x, y)
-	return "hold", ex, ey, x, y, contact
+	if inside then return "track", nil, nil, x, y, contact end
+	return "outside", nil, nil, x, y, contact
 end
 
 function H2D.lim.adjust3D(camera, tx, ty, ax, ay, dt, holding)
@@ -13474,7 +13472,7 @@ local function aim3DStep(dt)
 			return true
 		end
 	end
-	if limitMode == "free" or limitMode == "approach" then return true end
+	if limitMode == "free" or limitMode == "approach" or limitMode == "outside" then return true end
 	if limitMode == "adjust" then
 		A3DGroup.lim.adjust3D(camera, limitX, limitY, pointerX, pointerY, dt, true)
 		return true
@@ -14834,10 +14832,10 @@ Theme.help = {
 	A3DSelectAt = "What your selection remembers. HitPoint keeps the exact spot you pointed at, even as the part moves or rotates. PartCenter remembers the part's middle. Aim At > HitPoint and Body Parts > Selected Hitpoint use this spot.",
 	A3DRandomPrecision = "How much of the target Random Point can use, centered on it. Lower keeps shots near the middle; 100% allows the whole visible part.",
 	A3DRandomSpread = "How evenly Random Point spreads. 100% is uniform across the area; lower values favor the center but still reach the edges; 0% always picks the center.",
-	A3DLimitNoTrack = "Semi legit aim: you keep control. The assist never drags your cursor onto an exact point; you move freely anywhere on the target, and it only stops you from sliding off its edge. Your aim keeps your own small movements and corrections, so it looks like a good player instead of a lock-on. It does not pull you to the target from outside: you aim there yourself, or let Initial Flick do the first move.",
-	A3DStartRadius = "Size of the free area as a percentage of the target's silhouette, scaled around the aim point. 100% is exactly the target; lower keeps you closer to the aim point; above 100% lets you drift past the edge.",
+	A3DLimitNoTrack = "Semi legit aim: the assist only helps while you are already on the target. Inside the free area it tracks toward the aim point with your General smoothing; the moment you leave it, tracking stops until you aim back in yourself. Nothing pulls you onto a target from outside (only Initial Flick for a new target, and Flick Adjustment if you drift far), so your aim keeps your own movements and misses and looks like a good player instead of a lock-on.",
+	A3DStartRadius = "Size of the free area as a percentage of the target's silhouette, scaled around the aim point. 100% is exactly the target; lower means you must be closer to the aim point before tracking helps; above 100% it helps slightly past the edge.",
 	A3DLimitHold = "How firmly the edge holds you once you are on the target. 0% brings you back gently with your General smoothing; 100% is a rigid wall that stops you at the edge every frame.",
-	A3DSilhouetteShow = "Draws the free area on the target (the exact silhouette, scaled by Limit Radius): blue while your cursor is inside, gray outside. Useful to tune Limit Radius.",
+	A3DSilhouetteShow = "Draws the free area on the target (the exact silhouette, scaled by Limit Radius): blue while your cursor is inside and tracking helps, gray outside where it does nothing.",
 	A3DSticky = "Stays on the current target until it is no longer valid, so it doesn't jump to another one that crosses your aim in a crowd.",
 	A3DRightClickStop = "Pauses 3D tracking while right click is held, so aiming down sights or rotating the camera never fights the assist. 3D targets only.",
 	A3DFreeDynamic = "Aims at whichever allowed part is closest to your cursor, so you choose head or body just by where you aim.",
@@ -14909,7 +14907,7 @@ Theme.help = {
 	A3DEaseRange = "Set the interval in pixels over which the curve changes strength. Beyond it the pull reaches full strength.",
 	A3DEaseFloor = "Keep a minimum pull near the target to prevent tracking from stalling just short.",
 	A3DJitter = "Adds tiny random movement so tracking doesn't look perfectly mechanical (Mouse Move only). 0 = perfectly steady.",
-	A3DFlickEnabled = "Makes the first move onto a new target as one quick flick with its own speed, like a real snap. With Semi Legit it flicks to the edge of the free area; off, you make that first move yourself.",
+	A3DFlickEnabled = "Makes the first move onto a new target as one quick flick with its own speed, like a real snap. With Semi Legit it flicks into the free area only for a new target, never after you leave it; off, you make that first move yourself.",
 	A3DFlickFinishRadius = "The flick ends this close to the aim point (in pixels), and tracking takes over.",
 	A3DFlickSmoothMode = "How the initial flick moves. Exponential: fast and natural. Factor: steady. Constant: same speed at every distance. Instant: jumps straight there.",
 	A3DFlickSpeed = "How fast the initial flick is. Low glides; high snaps.",
@@ -14920,7 +14918,7 @@ Theme.help = {
 	A3DFlickSmoothnessY = "Soften up-and-down motion during the first approach.",
 	A3DFlickStrength = "How strongly the initial flick pulls. Lower gives a lighter, more natural snap.",
 	A3DFlickJitter = "Add variation to the initial cursor movement. Set 0 for a repeatable approach.",
-	A3DAdjustFlick = "Needs Semi Legit. If you drift far off the target (beyond the trigger area), one quick flick brings you back halfway into the free area, with its own speed, like a natural readjustment. Then you keep control again.",
+	A3DAdjustFlick = "Needs Semi Legit. If you drift far off the target (beyond the trigger area), one quick flick brings you back halfway into the free area with its own speed, like a natural readjustment. It is the only thing that acts while you are outside the free area.",
 	A3DAdjustSilhouette = "Scale the 3D silhouette to define the trigger area. When off, use a circle based on the shorter side of the target.",
 	A3DAdjustFlickRadius = "How far you may drift before the readjustment flick, measured like Limit Radius. Larger allows more drift; if it is smaller than Limit Radius, Limit Radius is used.",
 	A3DAdjustFlickMode = "How the readjustment flick moves. It has its own speed, independent of tracking and Initial Flick.",
@@ -34238,10 +34236,6 @@ do
 			lock = a3dLocked,
 			desc = Theme.help.A3DStartRadius,
 		})
-		createSlider(p, "Limit Hold (%)", "A3DLimitHold", 0, 100, 1, {
-			lock = a3dLocked,
-			desc = Theme.help.A3DLimitHold,
-		})
 		createToggle(p, "Show Limit Radius", "A3DSilhouetteShow", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
 			desc = Theme.help.A3DSilhouetteShow,
@@ -38308,7 +38302,7 @@ bind(RunService.RenderStepped, function(dt)
 				return
 			end
 		end
-		if limitMode == "pause" or limitMode == "free" or limitMode == "approach" then
+		if limitMode == "pause" or limitMode == "free" or limitMode == "approach" or limitMode == "outside" then
 			return
 		elseif limitMode == "adjust" then
 			H2D.lim.holdMouse(Camera, limitX - x, limitY - y, false)
