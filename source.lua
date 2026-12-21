@@ -318,7 +318,7 @@ local Config = {
 	A3DWallCheck = false,
 	A3DWallCheckLimitEnabled = false,
 	A3DWallCheckLimit = 10,
-	A3DHealthCheck = true,
+	A3DHealthCheck = false,
 	A3DTeamCheck = false,
 	A3DInvisibleCheck = false,
 	A3DExtraChecks = "None",
@@ -439,6 +439,8 @@ local Config = {
 	A3DShotKey = Enum.KeyCode.Unknown,
 	A3DShotActivation = "Press Key",
 	A3DShotAlwaysDelay = 0.3,
+	A3DShotAlwaysKey = Enum.KeyCode.Unknown,
+	A3DShotWeaponCheck = false,
 	A3DSpinEnabled = false,
 	A3DSpinActivation = "Keybind",
 	A3DSpinKey = Enum.KeyCode.Unknown,
@@ -800,7 +802,7 @@ function Flick3DState.solaraClick(shot)
 	if st.pressing then return false end
 	-- Free-cursor games may sample the button once per frame. Split the
 	-- press and release when both operations are available.
-	if shot and not st.noSplit and Flick3DState.freeCursor() and type(mouse1press) == "function" and type(mouse1release) == "function" then
+	if shot and not st.noSplit and type(mouse1press) == "function" and type(mouse1release) == "function" then
 		if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return false end
 		local release = mouse1release
 		st.syntheticUntil = clock() + 0.12
@@ -9712,14 +9714,93 @@ end
 
 function Flick3DState.autoShot()
 	if Config.A3DShotActivation ~= "Always" or not Config.A3DShotEnabled or not Config.A3DMaster then return end
-	if Flick3DState.flick3DPending or Perf.uiBlock or A3DGroup.spin.active or UserInputService:GetFocusedTextBox() then return end
+	if Flick3DState.alwaysOff or Flick3DState.flick3DPending or Perf.uiBlock or A3DGroup.spin.active or UserInputService:GetFocusedTextBox() then return end
 	local now = clock()
 	if now < (Flick3DState.autoNext or 0) then return end
 	if now - (Flick3DState.lastFinish or 0) < math.max(0, Config.A3DShotAlwaysDelay or 0.3) then return end
 	Flick3DState.autoNext = now + 0.1
 	if not (Target3D and Target3D.part and Target3D.part.Parent) and not acquireBest3D() then return end
 	if not (Target3D and Target3D.part and Target3D.part.Parent) then return end
+	if not Flick3DState.weaponClear(Target3D.part, Target3D.part.Position) then return end
 	Flick3DState.startShot("key")
+end
+
+Flick3DState.muzzleWords = { "muzzle", "firepoint", "fire_point", "barrel", "shootpoint", "shoot", "bulletspawn", "bullet", "nozzle", "flash", "tip", "aimpoint", "emit" }
+
+function Flick3DState.muzzleIn(root)
+	if not root then return nil end
+	local best, rank
+	for _, d in ipairs(root:GetDescendants()) do
+		if d:IsA("Attachment") or d:IsA("BasePart") then
+			local name = d.Name:lower()
+			for i, word in ipairs(Flick3DState.muzzleWords) do
+				if name:find(word, 1, true) then
+					local r = i * 2 + (d:IsA("Attachment") and 0 or 1)
+					if not rank or r < rank then best, rank = d, r end
+					break
+				end
+			end
+		end
+	end
+	return best
+end
+
+function Flick3DState.muzzle()
+	local char = LocalPlayer.Character
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	local cache = Flick3DState.muzzleCache
+	local now = clock()
+	if not cache or cache.tool ~= tool or now - cache.t > 1 or (cache.point and not cache.point.Parent) then
+		local point = Flick3DState.muzzleIn(tool)
+		if not point then
+			local cam = workspace.CurrentCamera
+			local found = cam and Flick3DState.muzzleIn(cam)
+			if found and A3DGroup.cameraBound(found:IsA("Attachment") and found.Parent or found) then point = found end
+		end
+		if not point and tool then point = tool:FindFirstChild("Handle") end
+		cache = { tool = tool, t = now, point = point }
+		Flick3DState.muzzleCache = cache
+	end
+	local point = cache.point
+	if point and point.Parent then
+		if point:IsA("Attachment") then return point.WorldPosition end
+		if point:IsA("BasePart") then return point.Position end
+	end
+	local head = char and char:FindFirstChild("Head")
+	return head and head.Position or nil
+end
+
+function Flick3DState.weaponClear(part, aimWorld)
+	if not Config.A3DShotWeaponCheck or not part or not aimWorld then return true end
+	local origin = Flick3DState.muzzle()
+	if not origin then return true end
+	local offset = aimWorld - origin
+	local length = offset.Magnitude
+	if length < 0.05 then return true end
+	local unit = A3DGroup.unitModel(part) or part:FindFirstAncestorOfClass("Model")
+	local cam = workspace.CurrentCamera
+	local ignore = { cam }
+	if LocalPlayer.Character then ignore[#ignore + 1] = LocalPlayer.Character end
+	local params = Flick3DState.weaponRay
+	if not params then
+		params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		Flick3DState.weaponRay = params
+	end
+	params.FilterDescendantsInstances = ignore
+	local direction = offset.Unit * (length + math.max(2, part.Size.Magnitude))
+	for _ = 1, 10 do
+		local result = workspace:Raycast(origin, direction, params)
+		if not result then return false end
+		local hit = result.Instance
+		if hit == part or (unit and hit:IsDescendantOf(unit)) then return true end
+		if not (hit:IsA("BasePart") and (get3DTransparency(hit) >= A3DHitbox.invisibleWallThreshold or not hit.CanCollide and not hit.CanQuery or A3DGroup.cameraBound(hit))) then
+			return false
+		end
+		ignore[#ignore + 1] = hit
+		params.FilterDescendantsInstances = ignore
+	end
+	return false
 end
 
 function Flick3DState.shotAllowed()
@@ -13048,8 +13129,9 @@ local function aim3DStep(dt)
 	end
 
 	local shotPending = Flick3DState.flick3DPending and Flick3DState.flick3DTarget == Target3D.part
+	local weaponOk = not shotPending or Flick3DState.weaponClear(part, worldPosition)
 	local flickProfile = shotPending and "A3DShot" or "A3DFlick"
-	if shotPending and not rmbHeld and (not Config.A3DLimitNoTrack or contact) then
+	if shotPending and weaponOk and not rmbHeld and (not Config.A3DLimitNoTrack or contact) then
 		if Flick3DState.commitFlick3D(camera, Target3D.part, part, aimX, aimY) then
 			return true
 		end
@@ -13069,7 +13151,7 @@ local function aim3DStep(dt)
 		return true
 	end
 	local flicking, insideTarget = false, nil
-	local forceOneShotFlick = shotPending and not Config.A3DLimitNoTrack
+	local forceOneShotFlick = shotPending and weaponOk and not Config.A3DLimitNoTrack
 	if not switchAlpha and (Config.A3DFlickEnabled or forceOneShotFlick) and not Config.A3DLimitNoTrack then
 		local insideFOV = Config.A3DGlobalMode
 		if not insideFOV then
@@ -13511,7 +13593,7 @@ end
 local PagesHolder = Instance.new("Frame")
 PagesHolder.Name = "Pages"
 PagesHolder.Position = UDim2.fromOffset(158, 0)
-PagesHolder.Size = UDim2.new(1, -158, 1, -24)
+PagesHolder.Size = UDim2.new(1, -158, 1, 0)
 PagesHolder.BackgroundColor3 = Theme.Panel
 PagesHolder.BorderSizePixel = 0
 PagesHolder.ClipsDescendants = true
@@ -13579,176 +13661,6 @@ function Theme.navEnter(category)
 	end
 end
 
-Theme.statusBar = Instance.new("Frame")
-Theme.statusBar.Name = "Status"
-Theme.statusBar.Position = UDim2.new(0, 0, 1, -20)
-Theme.statusBar.Size = UDim2.new(1, 0, 0, 20)
-Theme.statusBar.BackgroundColor3 = Theme.Well
-Theme.statusBar.BorderSizePixel = 0
-Theme.statusBar.ClipsDescendants = true
-Theme.statusBar.Parent = Content
-Instance.new("UICorner", Theme.statusBar).CornerRadius = Theme.Corner
-Theme.termStroke = Theme.border(Theme.statusBar, Theme.Border)
-do
-	local mono = Enum.Font.Code
-	local prompt = Instance.new("TextLabel")
-	prompt.Name = "Prompt"
-	prompt.Position = UDim2.fromOffset(6, 0)
-	prompt.Size = UDim2.new(0, 14, 1, 0)
-	prompt.BackgroundTransparency = 1
-	prompt.Text = ">"
-	Theme.label(prompt, 13, Theme.Accent)
-	prompt.Font = mono
-	prompt.Parent = Theme.statusBar
-	local box = Instance.new("TextBox")
-	box.Name = "Command"
-	box.Position = UDim2.fromOffset(20, 0)
-	box.Size = UDim2.new(1, -110, 1, 0)
-	box.BackgroundTransparency = 1
-	box.ClearTextOnFocus = false
-	box.Text = ""
-	box.PlaceholderText = "Type a command  (help)"
-	Theme.label(box, 13, Theme.Text)
-	box.Font = mono
-	box.PlaceholderColor3 = Theme.Sub
-	box.TextXAlignment = Enum.TextXAlignment.Left
-	box.TextTruncate = Enum.TextTruncate.AtEnd
-	box.Parent = Theme.statusBar
-	Theme.termBox = box
-	local keys = Instance.new("TextLabel")
-	keys.Name = "Keys"
-	keys.AnchorPoint = Vector2.new(1, 0)
-	keys.Position = UDim2.new(1, -6, 0, 0)
-	keys.Size = UDim2.new(0, 86, 1, 0)
-	keys.BackgroundTransparency = 1
-	keys.Text = "Click / Tab"
-	Theme.label(keys, 11, Theme.Sub)
-	keys.Font = mono
-	keys.TextXAlignment = Enum.TextXAlignment.Right
-	keys.Visible = false
-	keys.Parent = Theme.statusBar
-	Theme.termKeysHint = keys
-
-	local panel = Instance.new("Frame")
-	panel.Name = "TermPanel"
-	panel.Position = UDim2.new(0, 0, 1, 6)
-	panel.Size = UDim2.new(1, 0, 0, 120)
-	panel.Active = true
-	panel.BackgroundColor3 = Theme.Body
-	panel.BorderSizePixel = 0
-	panel.ZIndex = 40
-	panel.Visible = false
-	panel.Parent = Window
-	Instance.new("UICorner", panel).CornerRadius = Theme.Corner
-	Theme.border(panel, Theme.Border)
-	for i, color in ipairs({ Theme.Section, Theme.SectionShade }) do
-		local line = Instance.new("Frame")
-		line.Position = UDim2.fromOffset(0, i - 1)
-		line.Size = UDim2.new(1, 0, 0, 1)
-		line.BackgroundColor3 = color
-		line.BorderSizePixel = 0
-		line.ZIndex = 42
-		line.Parent = panel
-	end
-	local title = Instance.new("TextLabel")
-	title.Position = UDim2.fromOffset(8, 3)
-	title.Size = UDim2.new(1, -138, 0, 16)
-	title.BackgroundTransparency = 1
-	title.Text = "Output"
-	Theme.termTitle = title
-	Theme.label(title, 13, Theme.Sub)
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.ZIndex = 41
-	title.Parent = panel
-	local function headButton(text, x, w)
-		local b = Instance.new("TextButton")
-		b.AnchorPoint = Vector2.new(1, 0)
-		b.Position = UDim2.new(1, x, 0, 3)
-		b.Size = UDim2.fromOffset(w, 15)
-		b.Text = text
-		b.ZIndex = 41
-		b.BorderSizePixel = 0
-		b.AutoButtonColor = false
-		b.Selectable = false
-		b.BackgroundColor3 = Theme.Elem
-		b.Parent = panel
-		Instance.new("UICorner", b).CornerRadius = Theme.Round
-		local edge = Theme.border(b, Theme.Border)
-		b.MouseEnter:Connect(function() edge.Color = Theme.Hover end)
-		b.MouseLeave:Connect(function() edge.Color = Theme.Border end)
-		Theme.label(b, 12, Theme.Text)
-		return b
-	end
-	local close = headButton("X", -5, 18)
-	local clear = headButton("Clear", -27, 40)
-	Theme.termSwitch = headButton("Help", -71, 52)
-	Theme.termSwitch.Activated:Connect(function()
-		if Theme.termHelpActive then
-			Theme.termView(false)
-			Theme.termShow(true)
-		else
-			Theme.termHelp()
-		end
-	end)
-	local split = Instance.new("Frame")
-	split.Position = UDim2.fromOffset(6, 21)
-	split.Size = UDim2.new(1, -12, 0, 1)
-	split.BackgroundColor3 = Theme.FrameLine
-	split.BorderSizePixel = 0
-	split.ZIndex = 41
-	split.Parent = panel
-	local log = Instance.new("ScrollingFrame")
-	log.Name = "TermLog"
-	log.Position = UDim2.fromOffset(0, 23)
-	log.Size = UDim2.new(1, 0, 1, -24)
-	log.BackgroundTransparency = 1
-	log.BorderSizePixel = 0
-	log.ScrollBarThickness = 3
-	log.ScrollBarImageColor3 = Theme.Accent
-	log.CanvasSize = UDim2.new()
-	log.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	log.ZIndex = 41
-	log.Parent = panel
-	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 8), UDim.new(0, 8)
-	pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 2), UDim.new(0, 4)
-	pad.Parent = log
-	local list = Instance.new("UIListLayout")
-	list.SortOrder = Enum.SortOrder.LayoutOrder
-	list.Parent = log
-	local guide = log:Clone()
-	guide.Name = "TermHelp"
-	guide.Visible = false
-	guide:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, 2)
-	guide.Parent = panel
-	Theme.termGuide = guide
-	close.MouseButton1Click:Connect(function() Theme.termShow(false) end)
-	clear.MouseButton1Click:Connect(function() Theme.termClear() end)
-
-	local suggest = Instance.new("Frame")
-	suggest.Name = "TermSuggest"
-	suggest.AnchorPoint = Vector2.new(0, 1)
-	suggest.Position = UDim2.new(0, 0, 1, -24)
-	suggest.Size = UDim2.new(1, 0, 0, 0)
-	suggest.AutomaticSize = Enum.AutomaticSize.Y
-	suggest.BackgroundColor3 = Theme.Body
-	suggest.BorderSizePixel = 0
-	suggest.ZIndex = 45
-	suggest.Visible = false
-	suggest.Parent = Content
-	Instance.new("UICorner", suggest).CornerRadius = Theme.Corner
-	Theme.border(suggest, Theme.Accent)
-	local spad = Instance.new("UIPadding")
-	spad.PaddingTop, spad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
-	spad.Parent = suggest
-	local slist = Instance.new("UIListLayout")
-	slist.SortOrder = Enum.SortOrder.LayoutOrder
-	slist.Parent = suggest
-
-	Theme.termLog, Theme.termPanel, Theme.termList, Theme.termLines, Theme.termHistory, Theme.termIndex = log, panel, list, 0, {}, 0
-	Theme.termSuggest, Theme.termPick, Theme.termMatches = suggest, 1, {}
-end
-
 local GlobalRefreshers = {}
 local Categories = {}
 local ActiveCategory = nil
@@ -13758,1118 +13670,10 @@ local function refreshAll()
 end
 
 
--- Attach output to the window. Only reserve space inside when it would leave the screen.
-function Theme.termLayout()
-	local panel = Theme.termPanel
-	local show = Theme.termOpen and Content.Visible and not Minimized
-	panel.Visible = show == true
-	local extra = 0
-	if show then
-		local scale = math.max(WindowScale.Scale, 0.01)
-		local bottom = Window.AbsolutePosition.Y + Window.AbsoluteSize.Y
-		local room = math.floor((Screen.AbsolutePosition.Y + Screen.AbsoluteSize.Y - bottom) / scale) - 12
-		local desired = Theme.termHelpActive and 238
-			or math.clamp(math.ceil(Theme.termList.AbsoluteContentSize.Y / scale) + 34, 68, 196)
-		local height = math.min(desired, math.max(112, room))
-		extra = math.clamp(height - room, 0, height + 12)
-		panel.Position = UDim2.new(0, 0, 1, 6 - extra)
-		panel.Size = UDim2.new(1, 0, 0, height)
-	end
-	if Theme.termExtra == extra then return end
-	Theme.termExtra = extra
-	Theme.statusBar.Position = UDim2.new(0, 0, 1, -(20 + extra))
-	Theme.termSuggest.Position = UDim2.new(0, 0, 1, -(24 + extra))
-	PagesHolder.Size = UDim2.new(1, -158, 1, -(24 + extra))
-	for _, cat in pairs(Categories) do
-		if cat.sidebar then cat.sidebar.Size = UDim2.new(0, 150, 1, -(24 + extra)) end
-	end
-end
-
-function Theme.termShow(on)
-	Theme.termOpen = on and (Theme.termHelpActive or Theme.termLines > 0) or false
-	Theme.termLayout()
-end
-
-function Theme.termView(help, title)
-	Theme.termHelpActive = help
-	Theme.termLog.Visible = not help
-	Theme.termGuide.Visible = help
-	Theme.termTitle.Text = title or "Output"
-	Theme.termSwitch.Text = help and "Output" or "Help"
-end
-
-function Theme.termScroll()
-	if not Theme.termOpen or Theme.termHelpActive then return end
-	Theme.termLayout()
-	Theme.termLog.CanvasPosition = Vector2.new(0, 1e6)
-end
-
-for _, node in ipairs({ Window, Screen }) do
-	bind(node:GetPropertyChangedSignal("AbsoluteSize"), Theme.termLayout)
-end
-bind(Window:GetPropertyChangedSignal("AbsolutePosition"), Theme.termLayout)
-bind(Content:GetPropertyChangedSignal("Visible"), Theme.termLayout)
-bind(Theme.termList:GetPropertyChangedSignal("AbsoluteContentSize"), Theme.termScroll)
-
-function Theme.termClear()
-	for _, k in ipairs(Theme.termLog:GetChildren()) do
-		if k:IsA("TextLabel") then k:Destroy() end
-	end
-	Theme.termLines = 0
-	Theme.termView(false)
-	Theme.termShow(false)
-end
-
-function Theme.termPrint(text, color)
-	local log = Theme.termLog
-	if not log then return end
-	if Theme.termHelpActive then Theme.termView(false) end
-	for line in (tostring(text) .. "\n"):gmatch("(.-)\n") do
-		Theme.termLines = Theme.termLines + 1
-		local l = Instance.new("TextLabel")
-		l.Name = "Line"
-		l.LayoutOrder = Theme.termLines
-		l.Size = UDim2.new(1, -4, 0, 0)
-		l.AutomaticSize = Enum.AutomaticSize.Y
-		l.BackgroundTransparency = 1
-		l.Text = line
-		Theme.label(l, 12, color or Theme.Text)
-		l.Font = Enum.Font.Code
-		l.TextStrokeTransparency = 1
-		l.TextXAlignment = Enum.TextXAlignment.Left
-		l.TextWrapped = true
-		l.ZIndex = 42
-		l.Parent = log
-	end
-	local lines = {}
-	for _, k in ipairs(log:GetChildren()) do
-		if k:IsA("TextLabel") then lines[#lines + 1] = k end
-	end
-	if #lines > 200 then
-		table.sort(lines, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
-		for i = 1, #lines - 200 do lines[i]:Destroy() end
-	end
-	Theme.termOpen = true
-	Theme.termScroll()
-end
-
 Theme.termMeta = {}
 Theme.termButtons = {}
 
-function Theme.termNote(page, key, label, extra)
-	if not key then return end
-	local m = Theme.termMeta[key] or {}
-	if not m.label then
-		m.label = label
-		m.page = page and page.name
-		m.cat = page and page.cat
-	end
-	if extra then
-		for k, v in pairs(extra) do m[k] = v end
-	end
-	Theme.termMeta[key] = m
-end
-
-function Theme.termWhere(m)
-	if not m then return "" end
-	local cat, page = m.cat or "", m.page or ""
-	local group = Categories[cat] and Categories[cat].findGroup and Categories[cat].findGroup(page)
-	if group then page = group.title .. " / " .. string.sub(page, #group.key + 2) end
-	return cat ~= "" and (cat .. " / " .. page) or page
-end
-
-function Theme.termKey(name)
-	if not Theme.termKeys then
-		local map = {}
-		for k in pairs(Defaults) do map[string.lower(k)] = k end
-		Theme.termKeys = map
-	end
-	return Theme.termKeys[string.lower(name or "")]
-end
-
-function Theme.termValue(v)
-	local t = typeof(v)
-	if t == "Color3" then
-		return string.format("%d, %d, %d", math.floor(v.R * 255 + 0.5), math.floor(v.G * 255 + 0.5), math.floor(v.B * 255 + 0.5))
-	elseif t == "EnumItem" then
-		return v.Name
-	elseif t == "boolean" then
-		return v and "on" or "off"
-	elseif t == "number" then
-		return (math.floor(v) == v) and tostring(v) or string.format("%.3f", v)
-	end
-	return tostring(v)
-end
-
-function Theme.termParse(key, raw)
-	local cur = Defaults[key]
-	local t = typeof(cur)
-	local m = Theme.termMeta[key]
-	if m and m.options and t == "string" then
-		local wanted = {}
-		local parts = m.multi and string.split(raw, ",") or { raw }
-		for _, part in ipairs(parts) do
-			local item = part:match("^%s*(.-)%s*$")
-			local found
-			for _, opt in ipairs(m.options) do
-				if string.lower(opt) == string.lower(item) then found = opt end
-			end
-			if not found then return nil, "unknown option \"" .. item .. "\". Options: " .. table.concat(m.options, ", ") end
-			wanted[#wanted + 1] = found
-		end
-		return table.concat(wanted, ",")
-	end
-	if t == "boolean" then
-		local l = string.lower(raw)
-		if l == "true" or l == "on" or l == "1" or l == "yes" then return true end
-		if l == "false" or l == "off" or l == "0" or l == "no" then return false end
-		return nil, "expected on or off"
-	elseif t == "number" then
-		local n = tonumber(raw)
-		if not n then return nil, "expected a number" end
-		if m and m.min and m.max then
-			if n < m.min or n > m.max then return nil, string.format("out of range: %s to %s", Theme.termValue(m.min), Theme.termValue(m.max)) end
-			if m.step and m.step > 0 then n = m.min + math.floor((n - m.min) / m.step + 0.5) * m.step end
-		end
-		return n
-	elseif t == "Color3" then
-		local r, g, b = raw:match("^(%d+)[,%s]+(%d+)[,%s]+(%d+)$")
-		if r then return Color3.fromRGB(math.clamp(tonumber(r), 0, 255), math.clamp(tonumber(g), 0, 255), math.clamp(tonumber(b), 0, 255)) end
-		local hex = raw:match("^#?(%x%x%x%x%x%x)$")
-		if hex then return Color3.fromRGB(tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16)) end
-		return nil, "expected r, g, b or #hex"
-	elseif t == "string" then
-		return raw
-	elseif t == "EnumItem" then
-		for _, item in ipairs(cur.EnumType:GetEnumItems()) do
-			if string.lower(item.Name) == string.lower(raw) then return item end
-		end
-		if m and m.mouse then
-			local want = string.lower(raw):gsub("%s", "")
-			for input, name in pairs(m.mouse) do
-				if string.lower(input.Name) == want or (string.lower(name):gsub("%s", "")) == want then return input end
-			end
-		end
-		return nil, "unknown " .. tostring(cur.EnumType) .. " name"
-	end
-	return nil, "this setting can't be changed from the command line"
-end
-
-function Theme.termApply(key, value)
-	local m = Theme.termMeta[key]
-	if key == "UITheme" and Theme.setTheme then
-		Config[key] = value
-		pcall(Theme.setTheme, value, true)
-	else
-		Config[key] = value
-	end
-	if m and m.onChange then pcall(m.onChange, value) end
-	if Theme.prefsSave and Theme.globalKeys and table.find(Theme.globalKeys, key) then pcall(Theme.prefsSave) end
-	refreshAll()
-end
-
-Theme.termCommands = {
-	{ "help [command]", "List commands, or details of one", "General" },
-	{ "clear", "Clear the output", "General" },
-	{ "find <text>", "Search settings by name or label", "Settings" },
-	{ "get <setting>", "Show a setting, its default and where it is", "Settings" },
-	{ "set <setting> <value>", "Change a setting (suggests valid values)", "Settings" },
-	{ "toggle <setting>", "Flip an on/off setting", "Settings" },
-	{ "reset <setting>", "Restore a setting's default", "Settings" },
-	{ "settings [page]", "Every option of the Settings tab", "Settings" },
-	{ "press <button>", "Press any button of the menu", "Settings" },
-	{ "theme [name]", "List or apply a theme", "Settings" },
-	{ "status", "Aim, targets and movement state", "Aim" },
-	{ "target", "Current 3D target, lead and weapon learning", "Aim" },
-	{ "targetmarker [aim|center]", "Follow Aim At or use the part center", "Aim" },
-	{ "targets [count]", "Every target identified in the workspace", "Aim" },
-	{ "release", "Let go of the current 3D target", "Aim" },
-	{ "weapon [reset]", "View or reset the Adaptive Lead model shared by all tools", "Aim" },
-	{ "wallcheck [on|off|ray|center|multi]", "Wall check state and method", "Wall Check" },
-	{ "wallthreshold <0-1>", "Transparency from which a wall is seen through", "Wall Check" },
-	{ "los", "Line of sight test on the current target", "Wall Check" },
-	{ "under", "What is under your cursor", "Debug" },
-	{ "cache [rescan]", "3D scan cache size, or rebuild it", "Debug" },
-	{ "fps", "Frame rate and frame time", "Debug" },
-	{ "ping", "Round trip, network ping and jitter", "Debug" },
-	{ "game", "Place, server and player count", "Server" },
-	{ "players", "Everyone in the server with distance and health", "Server" },
-	{ "me", "Your position, speed and health", "Server" },
-	{ "say <player> <message>", "Show a chat message from a player, only for you", "Server" },
-	{ "copy <jobid|pos|placeid>", "Copy to the clipboard", "Server" },
-	{ "rejoin", "Rejoin this same server", "Server" },
-}
-Theme.termGroups = { "General", "Settings", "Aim", "Wall Check", "Debug", "Server" }
-
-function Theme.termPrefix(command)
-	local name = command[1]:match("^(%S+)")
-	return name .. (command[1]:find(" ", 1, true) and " " or "")
-end
-
--- The guide and the output have independent scroll positions and lifetimes.
-function Theme.termHelp(topic)
-	local guide = Theme.termGuide
-	local query = topic and string.lower(topic)
-	local matches = {}
-	for _, c in ipairs(Theme.termCommands) do
-		if not query or c[1]:match("^(%S+)") == query then matches[#matches + 1] = c end
-	end
-	if #matches == 0 then
-		Theme.termPrint("Unknown command " .. tostring(topic) .. ". Type help to see all commands.", Theme.DangerText)
-		return
-	end
-	for _, child in ipairs(guide:GetChildren()) do
-		if child:IsA("GuiObject") then child:Destroy() end
-	end
-	local order = 0
-	local function label(parent, text, color, code, x, width)
-		local l = Instance.new("TextLabel")
-		l.BackgroundTransparency = 1
-		l.Position = UDim2.new(x, 4, 0, 3)
-		l.Size = UDim2.new(width, -8, 0, 16)
-		l.AutomaticSize = Enum.AutomaticSize.Y
-		l.TextXAlignment = Enum.TextXAlignment.Left
-		l.TextWrapped = true
-		l.Text = text
-		l.ZIndex = 43
-		Theme.label(l, 13, color)
-		l.TextStrokeTransparency = 1
-		if code then l.Font = Enum.Font.Code end
-		l.Parent = parent
-	end
-	local function row(command, text)
-		order += 1
-		local item = Instance.new(command and "TextButton" or "Frame")
-		item.Size = UDim2.new(1, -4, 0, 22)
-		item.AutomaticSize = Enum.AutomaticSize.Y
-		item.BackgroundColor3 = command and Theme.Hover or Theme.Panel
-		item.BackgroundTransparency = command and 1 or 0
-		item.BorderSizePixel = 0
-		item.LayoutOrder = order
-		item.ZIndex = 42
-		local padding = Instance.new("UIPadding")
-		padding.PaddingBottom = UDim.new(0, 3)
-		padding.Parent = item
-		if command then
-			item.Text = ""
-			item.AutoButtonColor = false
-			item.Selectable = false
-			label(item, command[1], Theme.Accent, true, 0, 0.43)
-			label(item, command[2], Theme.Text, false, 0.43, 0.57)
-			item.MouseEnter:Connect(function() item.BackgroundTransparency = 0.35 end)
-			item.MouseLeave:Connect(function() item.BackgroundTransparency = 1 end)
-			item.Activated:Connect(function()
-				Theme.termComplete({ line = command.line or Theme.termPrefix(command) })
-			end)
-		else
-			label(item, text, Theme.Text, false, 0, 1)
-		end
-		item.Parent = guide
-	end
-	row(nil, "Click to fill  ·  Tab to complete  ·  Enter to run")
-	if not query then row(nil, "<required>   [optional]   ·   Try help set") end
-	for _, group in ipairs(Theme.termGroups) do
-		local heading = false
-		for _, c in ipairs(matches) do
-			if c[3] == group then
-				if not heading then row(nil, string.upper(group)) heading = true end
-				row(c)
-			end
-		end
-	end
-	if query == "targetmarker" then
-		row(nil, "EXAMPLES")
-		row({ "targetmarker aim", "Follow the same point as Aim At, including Random Point.", line = "targetmarker aim" })
-		row({ "targetmarker center", "Return to the part center for this session.", line = "targetmarker center" })
-	elseif query == "set" then
-		row(nil, "EXAMPLE")
-		row({ "set UITheme", "Choose a theme from the suggestions.", line = "set UITheme " })
-	end
-	Theme.termView(true, query and ("Help  /  " .. query) or ("Help  ·  " .. #matches .. " commands"))
-	guide.CanvasPosition = Vector2.new(0, 0)
-	Theme.termShow(true)
-end
-
-function Theme.termKeyEntries(cur, base, filter, more)
-	local lower = string.lower(cur)
-	local hits = {}
-	for k in pairs(Defaults) do
-		if not filter or filter(k) then
-			local m = Theme.termMeta[k]
-			local rank
-			if string.sub(string.lower(k), 1, #lower) == lower then
-				rank = 1
-			elseif m and m.label and string.sub(string.lower(m.label), 1, #lower) == lower then
-				rank = 2
-			elseif #lower >= 3 and string.find(string.lower(k), lower, 1, true) then
-				rank = 3
-			end
-			if rank then hits[#hits + 1] = { k, rank } end
-		end
-	end
-	table.sort(hits, function(a, b)
-		if a[2] ~= b[2] then return a[2] < b[2] end
-		return a[1] < b[1]
-	end)
-	local out = {}
-	for _, h in ipairs(hits) do
-		local k = h[1]
-		local m = Theme.termMeta[k]
-		local desc = "= " .. Theme.termValue(Config[k])
-		if m and m.label then desc = desc .. "   " .. m.label .. "  ·  " .. Theme.termWhere(m) end
-		out[#out + 1] = { text = k, desc = desc, line = base .. k .. (more and " " or "") }
-	end
-	return out
-end
-
-function Theme.termListEntries(list, cur, base)
-	local lower = string.lower(cur)
-	local out = {}
-	for _, item in ipairs(list) do
-		local value, desc = item, ""
-		if type(item) == "table" then value, desc = item[1], item[2] or "" end
-		if string.sub(string.lower(value), 1, #lower) == lower then
-			out[#out + 1] = { text = value, desc = desc, line = base .. value }
-		end
-	end
-	return out
-end
-
-function Theme.termValueEntries(key, cur, base)
-	local d = Defaults[key]
-	local t = typeof(d)
-	local m = Theme.termMeta[key] or {}
-	local now = "now " .. Theme.termValue(Config[key]) .. ", default " .. Theme.termValue(d)
-	if m.options and t == "string" then
-		local list = {}
-		local head, last = "", cur
-		if m.multi then
-			head, last = cur:match("^(.*,%s*)(.-)$")
-			if not head then head, last = "", cur end
-		end
-		for _, opt in ipairs(m.options) do
-			local on = Config[key] == opt or (m.multi and table.find(string.split(Config[key] or "", ","), opt) ~= nil)
-			list[#list + 1] = { opt, on and "current" or "" }
-		end
-		local out = Theme.termListEntries(list, last, base .. head)
-		if m.multi and #out > 0 then out[1].desc = (out[1].desc ~= "" and out[1].desc .. "  ·  " or "") .. "pick several with commas" end
-		return out
-	elseif t == "boolean" then
-		return Theme.termListEntries({ { "on", Config[key] == true and "current" or "" }, { "off", Config[key] == false and "current" or "" } }, cur, base)
-	elseif t == "EnumItem" then
-		local list = {}
-		if m.mouse then
-			for input, name in pairs(m.mouse) do list[#list + 1] = { input.Name, name } end
-		end
-		for _, item in ipairs(d.EnumType:GetEnumItems()) do
-			list[#list + 1] = { item.Name, Config[key] == item and "current" or "" }
-		end
-		return Theme.termListEntries(list, cur, base)
-	elseif t == "number" then
-		local range = (m.min and m.max) and string.format("from %s to %s%s", Theme.termValue(m.min), Theme.termValue(m.max), m.step and (", step " .. Theme.termValue(m.step)) or "") or "any number"
-		return { { text = "<number>", desc = range .. "  ·  " .. now } }
-	elseif t == "Color3" then
-		return { { text = "<r, g, b | #hex>", desc = now } }
-	elseif t == "string" then
-		return { { text = "<text>", desc = now } }
-	end
-	return { { text = "-", desc = "can't be set from the command line" } }
-end
-
-function Theme.termButtonEntries(cur, base)
-	local out, seen = {}, {}
-	local lower = string.lower(cur)
-	for _, b in ipairs(Theme.termButtons) do
-		local name = b.label
-		if not seen[name] and string.sub(string.lower(name), 1, #lower) == lower then
-			seen[name] = true
-			out[#out + 1] = { text = name, desc = Theme.termWhere(b), line = base .. name }
-		end
-	end
-	table.sort(out, function(a, b) return a.text < b.text end)
-	return out
-end
-
-Theme.termProviders = {
-	targetmarker = function(index, cur, base)
-		if index == 1 then
-			return Theme.termListEntries({
-				{ "aim", "Follow Aim At (" .. Config.A3DAimPoint .. ")" },
-				{ "center", "Use PartCenter (default)" },
-			}, cur, base)
-		end
-	end,
-	help = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local list = {}
-		for _, c in ipairs(Theme.termCommands) do list[#list + 1] = { c[1]:match("^(%S+)"), c[3] .. "  ·  " .. c[2] } end
-		return Theme.termListEntries(list, cur, base)
-	end,
-	get = function(index, cur, base) if index == 1 then return Theme.termKeyEntries(cur, base) end end,
-	reset = function(index, cur, base) if index == 1 then return Theme.termKeyEntries(cur, base) end end,
-	toggle = function(index, cur, base)
-		if index == 1 then return Theme.termKeyEntries(cur, base, function(k) return typeof(Defaults[k]) == "boolean" end) end
-	end,
-	find = function(index, cur, base, text)
-		local q = string.lower(text:match("^%s*%S+%s+(.-)%s*$") or "")
-		if #q < 1 then return nil end
-		local out = {}
-		for k in pairs(Defaults) do
-			local m = Theme.termMeta[k]
-			if string.find(string.lower(k), q, 1, true) or (m and m.label and string.find(string.lower(m.label), q, 1, true)) then
-				out[#out + 1] = { text = k, desc = "= " .. Theme.termValue(Config[k]) .. (m and m.label and ("   " .. m.label .. "  ·  " .. Theme.termWhere(m)) or ""), line = "get " .. k }
-			end
-		end
-		table.sort(out, function(a, b) return a.text < b.text end)
-		return out
-	end,
-	set = function(index, cur, base, text)
-		if index == 1 then return Theme.termKeyEntries(cur, base, nil, true) end
-		local keyText, rest = text:match("^%s*%S+%s+(%S+)%s+(.*)$")
-		local key = Theme.termKey(keyText)
-		if not key then return { { text = "?", desc = "unknown setting " .. tostring(keyText) } } end
-		local head = text:sub(1, #text - #rest)
-		return Theme.termValueEntries(key, rest, head)
-	end,
-	theme = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local list = {}
-		for _, name in ipairs(Theme.paletteNames()) do list[#list + 1] = { name, Config.UITheme == name and "current" or "" } end
-		return Theme.termListEntries(list, cur, base)
-	end,
-	copy = function(index, cur, base)
-		if index == 1 then return Theme.termListEntries({ { "jobid", "server id" }, { "pos", "your position" }, { "placeid", "place id" } }, cur, base) end
-	end,
-	weapon = function(index, cur, base)
-		if index == 1 then return Theme.termListEntries({ { "reset", "forget what was learned for this tool" } }, cur, base) end
-	end,
-	wallcheck = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local method = A3DGroup.wallMethod or "ray"
-		return Theme.termListEntries({
-			{ "on", Config.A3DWallCheck and "current" or "turn wall check on" },
-			{ "off", not Config.A3DWallCheck and "current" or "turn wall check off" },
-			{ "ray", (method == "ray" and "current  ·  " or "") .. "one ray to the aim point" },
-			{ "center", (method == "center" and "current  ·  " or "") .. "one ray to the part center" },
-			{ "multi", (method == "multi" and "current  ·  " or "") .. "visible if any of 7 points of the part is" },
-		}, cur, base)
-	end,
-	cache = function(index, cur, base)
-		if index == 1 then return Theme.termListEntries({ { "rescan", "clear the cache and scan the workspace again" } }, cur, base) end
-	end,
-	settings = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local list, seen = {}, {}
-		for _, m in pairs(Theme.termMeta) do
-			if m.cat == "Settings" and m.page and not seen[m.page] then
-				seen[m.page] = true
-				local word = string.lower(m.page:match("(%S+)$") or m.page)
-				list[#list + 1] = { word, m.page }
-			end
-		end
-		table.sort(list, function(a, b) return a[1] < b[1] end)
-		return Theme.termListEntries(list, cur, base)
-	end,
-	say = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local list = {}
-		for _, plr in ipairs(Players:GetPlayers()) do list[#list + 1] = { plr.Name, plr.DisplayName } end
-		table.sort(list, function(a, b) return a[1]:lower() < b[1]:lower() end)
-		local out = Theme.termListEntries(list, cur, base)
-		for _, e in ipairs(out) do e.line = e.line .. " " end
-		return out
-	end,
-	press = function(index, cur, base, text)
-		local rest = text:match("^%s*%S+%s+(.*)$") or ""
-		return Theme.termButtonEntries(rest, text:sub(1, #text - #rest))
-	end,
-}
-
-function Theme.termEntries(text)
-	if text == "" or not text:match("%S") then return {} end
-	local first = text:match("^%s*(%S*)") or ""
-	if not text:match("^%s*%S+%s") then
-		local out = {}
-		local lower = string.lower(first)
-		for _, c in ipairs(Theme.termCommands) do
-			local name = c[1]:match("^(%S+)")
-			if name:sub(1, #lower) == lower then
-				out[#out + 1] = { text = c[1], desc = c[3] .. "  ·  " .. c[2], line = Theme.termPrefix(c) }
-			end
-		end
-		return out
-	end
-	local cmd = string.lower(first)
-	local tokens = {}
-	for w in text:gmatch("%S+") do tokens[#tokens + 1] = w end
-	table.remove(tokens, 1)
-	local index, cur
-	if text:match("%s$") then
-		index, cur = #tokens + 1, ""
-	else
-		index, cur = #tokens, tokens[#tokens] or ""
-	end
-	local base = text:sub(1, #text - #cur)
-	local provider = Theme.termProviders[cmd]
-	local list = provider and provider(index, cur, base, text)
-	if list and #list > 0 then return list end
-	for _, c in ipairs(Theme.termCommands) do
-		if c[1]:match("^(%S+)") == cmd then return { { text = c[1], desc = c[2] } } end
-	end
-	return {}
-end
-
-function Theme.termBlur()
-	if Theme.termPress or UserInputService:GetFocusedTextBox() == Theme.termBox then return end
-	Theme.termSuggest.Visible = false
-	Theme.termKeysHint.Visible = false
-end
-
-function Theme.termSuggestShow(text)
-	local frame = Theme.termSuggest
-	if not frame then return end
-	for _, k in ipairs(frame:GetChildren()) do
-		if k:IsA("GuiObject") then k:Destroy() end
-	end
-	local entries = Theme.termEntries(text)
-	if #entries == 1 and entries[1].line == text then entries = {} end
-	Theme.termMatches = entries
-	local n = #entries
-	Theme.termPick = math.clamp(Theme.termPick or 1, 1, math.max(n, 1))
-	frame.Visible = n > 0 and UserInputService:GetFocusedTextBox() == Theme.termBox
-	local pickable = n > 0 and entries[Theme.termPick].line ~= nil
-	if Theme.termKeysHint then Theme.termKeysHint.Visible = frame.Visible and pickable end
-	local space = (Theme.statusBar.AbsolutePosition.Y - Screen.AbsolutePosition.Y) / math.max(WindowScale.Scale, 0.01)
-	local limit = math.clamp(math.floor((space - 30) / 21), 1, 9)
-	local first = math.clamp(Theme.termPick - math.floor(limit / 2), 1, math.max(1, n - limit + 1))
-	for i = first, math.min(n, first + limit - 1) do
-		local c = entries[i]
-		local picked = i == Theme.termPick and c.line ~= nil
-		local row = Instance.new("TextButton")
-		row.Size = UDim2.new(1, 0, 0, 21)
-		row.BackgroundColor3 = Theme.PickRow or Theme.Hover
-		row.BackgroundTransparency = picked and 0.35 or 1
-		row.BorderSizePixel = 0
-		row.AutoButtonColor = false
-		row.Text = ""
-		row.LayoutOrder = i
-		row.ZIndex = 46
-		row.Parent = frame
-		local cmd = Instance.new("TextLabel")
-		cmd.Position = UDim2.fromOffset(8, 0)
-		cmd.Size = UDim2.new(0.43, -12, 1, 0)
-		cmd.BackgroundTransparency = 1
-		cmd.Text = c.text
-		Theme.label(cmd, 12, picked and Theme.Text or (c.line and Theme.Accent or Theme.Sub))
-		cmd.Font = Enum.Font.Code
-		cmd.TextStrokeTransparency = 1
-		cmd.TextXAlignment = Enum.TextXAlignment.Left
-		cmd.TextTruncate = Enum.TextTruncate.AtEnd
-		cmd.ZIndex = 47
-		cmd.Parent = row
-		local desc = Instance.new("TextLabel")
-		desc.Position = UDim2.new(0.43, 0, 0, 0)
-		desc.Size = UDim2.new(0.57, -8, 1, 0)
-		desc.BackgroundTransparency = 1
-		desc.Text = c.desc or ""
-		Theme.label(desc, 12, Theme.Sub)
-		desc.TextStrokeTransparency = 1
-		desc.TextXAlignment = Enum.TextXAlignment.Left
-		desc.TextTruncate = Enum.TextTruncate.AtEnd
-		desc.ZIndex = 47
-		desc.Parent = row
-		if c.line then
-			row.MouseEnter:Connect(function() row.BackgroundTransparency = picked and 0.35 or 0.7 end)
-			row.MouseLeave:Connect(function() row.BackgroundTransparency = picked and 0.35 or 1 end)
-			-- The box loses focus on press, before Activated fires on release.
-			row.InputBegan:Connect(function(input)
-				local kind = input.UserInputType
-				if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
-					Theme.termPress = input
-				end
-			end)
-			row.Activated:Connect(function()
-				Theme.termPress = nil
-				Theme.termComplete(c)
-			end)
-		end
-	end
-	if n > limit then
-		local more = Instance.new("TextLabel")
-		more.Size = UDim2.new(1, 0, 0, 15)
-		more.BackgroundTransparency = 1
-		more.Text = string.format("  %d of %d  ·  Up/Down to browse, click or Tab to fill", Theme.termPick, n)
-		Theme.label(more, 11, Theme.Sub)
-		more.Font = Enum.Font.Code
-		more.TextStrokeTransparency = 1
-		more.TextXAlignment = Enum.TextXAlignment.Left
-		more.LayoutOrder = n + 1
-		more.ZIndex = 47
-		more.Parent = frame
-	end
-end
-
-function Theme.termComplete(c)
-	local box = Theme.termBox
-	c = c or (Theme.termMatches or {})[Theme.termPick or 1]
-	if not (box and c and c.line) then return end
-	Theme.termPress = nil
-	Theme.termPick = 1
-	box.Text = c.line
-	box.SelectionStart = -1
-	box.CursorPosition = #box.Text + 1
-	task.defer(function()
-		if not (box.Parent and WindowShown and Content.Visible) or box.Text ~= c.line then return end
-		if not box:IsFocused() then box:CaptureFocus() end
-		box.SelectionStart = -1
-		box.CursorPosition = #box.Text + 1
-	end)
-end
-
--- Both the keyboard handler and the text box can receive the same Tab.
-function Theme.termTab()
-	if Theme.termTabPending then return end
-	local match = Theme.termMatches[Theme.termPick]
-	if not (match and match.line) then return end
-	Theme.termTabPending = true
-	task.defer(function()
-		Theme.termTabPending = nil
-		if Theme.termBox:IsFocused() then Theme.termComplete(match) end
-	end)
-end
-
-function Theme.termUnits()
-	local cam = Camera
-	local units, order = {}, {}
-	local source
-	local function add(part, model)
-		if not (part and part.Parent) then return end
-		local key = model or part
-		local u = units[key]
-		if not u then
-			u = { model = model, part = part, parts = 0 }
-			units[key] = u
-			order[#order + 1] = u
-		end
-		u.parts = u.parts + 1
-	end
-	if A3DGroup.activeSignature and (A3DGroup.count or 0) > 0 then
-		source = string.format("Select With Cursor group (%d parts)", A3DGroup.count)
-		for i = 1, A3DGroup.count do
-			local part = A3DGroup.list[i]
-			if part and part.Parent then
-				local ok, model = pcall(A3DGroup.unitModel, part)
-				add(part, ok and model or nil)
-			end
-		end
-	else
-		source = "Players (Memory)"
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr ~= LocalPlayer and plr.Character then
-				local char = plr.Character
-				local part = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head") or char.PrimaryPart
-				add(part, char)
-			end
-		end
-	end
-	local origin = cam and cam.CFrame.Position or Vector3.zero
-	for _, u in ipairs(order) do
-		u.dist = (u.part.Position - origin).Magnitude
-		local hum = u.model and u.model:FindFirstChildOfClass("Humanoid")
-		u.hum = hum
-		if cam then
-			local v, on = cam:WorldToViewportPoint(u.part.Position)
-			u.onScreen = on
-			if on then
-				local ok, visible = pcall(A3DGroup.rawLineOfSight, u.part, u.part.Position, v.X, v.Y)
-				u.visible = ok and visible
-			end
-		end
-	end
-	table.sort(order, function(a, b) return a.dist < b.dist end)
-	return order, source
-end
-
-function Theme.termLos(part, point)
-	local cam = Camera
-	if not (cam and part and part.Parent) then return nil, "no part" end
-	local v = cam:WorldToViewportPoint(point)
-	local ray = cam:ViewportPointToRay(v.X, v.Y)
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	local ignore = { cam }
-	if LocalPlayer.Character then ignore[#ignore + 1] = LocalPlayer.Character end
-	params.FilterDescendantsInstances = ignore
-	local result = workspace:Raycast(ray.Origin, point - ray.Origin, params)
-	return result and result.Instance or nil
-end
-
-function Theme.termRun(line)
-	local P, E, S = Theme.termPrint, Theme.DangerText, Theme.Sub
-	local args = {}
-	for w in line:gmatch("%S+") do args[#args + 1] = w end
-	local cmd = string.lower(args[1] or "")
-	local rest = line:match("^%s*%S+%s+(.-)%s*$") or ""
-	P("> " .. line, Theme.Accent)
-	if cmd == "help" or cmd == "?" then
-		return Theme.termHelp(args[2])
-	elseif cmd == "targetmarker" then
-		local mode = string.lower(rest)
-		if mode ~= "" and mode ~= "center" and mode ~= "aim" then
-			return P("Use targetmarker aim or targetmarker center.", E)
-		end
-		if mode ~= "" then A3DGroup.markerFollowsAim = mode == "aim" end
-		P("Target Marker  ·  " .. (A3DGroup.markerFollowsAim and ("Aim At (" .. Config.A3DAimPoint .. ")") or "PartCenter"))
-		if not (Config.A3DMarkers and Config.A3DTargetMarker) then P("Target Marker is hidden. Enable it in Markers to see the diamond.", S) end
-	elseif cmd == "clear" or cmd == "cls" then
-		Theme.termClear()
-	elseif cmd == "find" then
-		local q = string.lower(rest)
-		if q == "" then return P("Usage: find <text>", E) end
-		local hits = {}
-		for k in pairs(Defaults) do
-			local m = Theme.termMeta[k]
-			if string.find(string.lower(k), q, 1, true) or (m and m.label and string.find(string.lower(m.label), q, 1, true)) then hits[#hits + 1] = k end
-		end
-		table.sort(hits)
-		for i = 1, math.min(#hits, 30) do
-			local m = Theme.termMeta[hits[i]]
-			P(string.format("%-28s = %-12s %s", hits[i], Theme.termValue(Config[hits[i]]), m and (m.label .. "  ·  " .. Theme.termWhere(m)) or ""))
-		end
-		if #hits == 0 then P("No setting matches \"" .. rest .. "\"", E) elseif #hits > 30 then P((#hits - 30) .. " more, refine the search", S) end
-	elseif cmd == "get" or cmd == "toggle" or cmd == "reset" or cmd == "set" then
-		local key = Theme.termKey(args[2])
-		if not key then return P("Unknown setting. Type " .. cmd .. " and a letter to see the list, or use find <text>.", E) end
-		local m = Theme.termMeta[key]
-		if cmd == "get" then
-			P(key .. " = " .. Theme.termValue(Config[key]) .. "   (default " .. Theme.termValue(Defaults[key]) .. ")")
-			if m then
-				P(m.label .. "  ·  " .. Theme.termWhere(m), S)
-				if m.options then P("Options: " .. table.concat(m.options, ", ") .. (m.multi and "  (several, comma separated)" or ""), S) end
-				if m.min and m.max then P(string.format("Range %s to %s%s", Theme.termValue(m.min), Theme.termValue(m.max), m.step and (", step " .. Theme.termValue(m.step)) or ""), S) end
-			end
-			local help = Theme.help and Theme.help[key]
-			if help then P(help, S) end
-			return
-		end
-		local value, err
-		if cmd == "toggle" then
-			if typeof(Config[key]) ~= "boolean" then return P(key .. " is not an on/off setting", E) end
-			value = not Config[key]
-		elseif cmd == "reset" then
-			value = Defaults[key]
-			if type(value) == "table" then value = table.clone(value) end
-		else
-			local raw = line:match("^%s*%S+%s+%S+%s+(.-)%s*$") or ""
-			if raw == "" then return P("Usage: set " .. key .. " <value>", E) end
-			value, err = Theme.termParse(key, raw)
-			if value == nil then return P(err, E) end
-		end
-		local old = Config[key]
-		Theme.termApply(key, value)
-		P(key .. ": " .. Theme.termValue(old) .. " -> " .. Theme.termValue(value), Theme.Accent)
-	elseif cmd == "settings" then
-		local pages, byPage = {}, {}
-		for key, m in pairs(Theme.termMeta) do
-			if m.cat == "Settings" and Defaults[key] ~= nil then
-				local page = m.page or "?"
-				if not byPage[page] then byPage[page] = {}; pages[#pages + 1] = page end
-				table.insert(byPage[page], key)
-			end
-		end
-		table.sort(pages)
-		local want = string.lower(rest)
-		local shown = 0
-		for _, page in ipairs(pages) do
-			if want == "" or string.find(string.lower(page), want, 1, true) then
-				shown = shown + 1
-				P(Theme.termWhere({ cat = "Settings", page = page }), S)
-				table.sort(byPage[page])
-				for _, key in ipairs(byPage[page]) do
-					P(string.format("  %-24s = %-14s %s", key, Theme.termValue(Config[key]), Theme.termMeta[key].label or ""))
-				end
-				for _, b in ipairs(Theme.termButtons) do
-					if b.cat == "Settings" and b.page == page then P("  press " .. b.label, Theme.Text) end
-				end
-			end
-		end
-		if shown == 0 then P("No Settings page matches \"" .. rest .. "\"", E) else P("Change one with set <setting> <value>", S) end
-	elseif cmd == "press" then
-		if rest == "" then return P("Usage: press <button>. Type press and a letter to see the buttons.", E) end
-		for _, b in ipairs(Theme.termButtons) do
-			if string.lower(b.label) == string.lower(rest) then
-				local ok, err = pcall(b.fn)
-				if not ok then return P("Error: " .. tostring(err), E) end
-				return P("Pressed " .. b.label .. "  ·  " .. Theme.termWhere(b), Theme.Accent)
-			end
-		end
-		P("No button called \"" .. rest .. "\"", E)
-	elseif cmd == "say" then
-		local who, msg = line:match("^%s*%S+%s+(%S+)%s+(.-)%s*$")
-		if not (who and msg and msg ~= "") then return P("Usage: say <player> <message>", E) end
-		local target
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if string.lower(plr.Name) == string.lower(who) or string.lower(plr.DisplayName) == string.lower(who) then target = plr end
-		end
-		if not target then return P("No player called " .. who, E) end
-		local shown = WorldState.playerAlias.playerSay(target, msg)
-		P((shown or target.DisplayName) .. ": " .. msg .. "   (only you see it)", Theme.Accent)
-	elseif cmd == "status" then
-		P(Theme.termStatus or "Open the menu once to read the status", Theme.Text)
-	elseif cmd == "target" then
-		local part = Target3D and Target3D.part
-		if not part or not part.Parent then return P("No 3D target", S) end
-		local model = part:FindFirstAncestorOfClass("Model")
-		local hum = model and model:FindFirstChildOfClass("Humanoid")
-		local cam = workspace.CurrentCamera
-		P(string.format("%s  (%s)  %.0f studs  health %s", model and model.Name or "?", part.Name,
-			cam and (part.Position - cam.CFrame.Position).Magnitude or 0, hum and string.format("%.0f/%.0f", hum.Health, hum.MaxHealth) or "-"))
-		P(part:GetFullName(), S)
-		local d = A3DGroup.ppInfo
-		if d and d.time and clock() - d.time < 1 then
-			P(string.format("Lead %d ms  |  speed %.1f st/s  |  confidence %d%%  |  round trip %d ms", math.floor((d.lead or 0) * 1000 + 0.5),
-				d.speed or 0, math.floor((d.confidence or 0) * 100 + 0.5), math.floor((d.rtt or 0) * 1000 + 0.5)))
-		else
-			P("Prediction is idle", S)
-		end
-	elseif cmd == "targets" then
-		local limit = math.clamp(tonumber(args[2] or "") or 25, 1, 150)
-		local units, source = Theme.termUnits()
-		local visible, onScreen = 0, 0
-		for _, u in ipairs(units) do
-			if u.onScreen then onScreen = onScreen + 1 end
-			if u.visible then visible = visible + 1 end
-		end
-		P(string.format("%s: %d targets  |  %d on screen  |  %d in line of sight  |  wall check %s (%s)", source, #units, onScreen, visible,
-			Config.A3DWallCheck and "on" or "off", A3DGroup.wallMethod or "ray"), S)
-		for i = 1, math.min(#units, limit) do
-			local u = units[i]
-			local name = u.model and u.model.Name or u.part.Name
-			local hp = u.hum and string.format("%.0f hp", u.hum.Health) or "-"
-			P(string.format("%3d  %-22s %-16s %6.0f st  %-7s %s", i, name:sub(1, 22), u.part.Name:sub(1, 16), u.dist, hp,
-				not u.onScreen and "off screen" or (u.visible and "visible" or "behind wall")), u.visible and Theme.Text or S)
-		end
-		if #units > limit then P((#units - limit) .. " more. Use targets <count> to see more.", S) end
-	elseif cmd == "cache" then
-		if string.lower(args[2] or "") == "rescan" then
-			clear3DCache()
-			if Config.A3DTargetSource == "Memory" then return P("Player cache cleared. Memory uses the player list.", Theme.Accent) end
-			if Config.A3DMaster then start3DSeed() end
-			return P("3D cache cleared" .. (Config.A3DMaster and ", scanning the workspace again" or ". Turn on 3D Aim to scan again"), Theme.Accent)
-		end
-		P(string.format("3D cache: %d parts  |  scanned %s  |  group %s (%d parts)", T3DCount, HasSeeded3D and "yes" or "no",
-			A3DGroup.activeSignature and "active" or "none", A3DGroup.count or 0))
-	elseif cmd == "release" then
-		if not (Target3D and Target3D.part) then return P("No 3D target to release", S) end
-		releaseTarget3D()
-		refreshAll()
-		P("Released the 3D target", Theme.Accent)
-	elseif cmd == "wallcheck" then
-		local what = string.lower(args[2] or "")
-		if what == "on" or what == "off" then
-			Theme.termApply("A3DWallCheck", what == "on")
-		elseif what == "ray" or what == "center" or what == "multi" then
-			A3DGroup.wallMethod = what
-		elseif what ~= "" then
-			return P("Usage: wallcheck [on|off|ray|center|multi]", E)
-		end
-		P(string.format("Wall check %s  |  method %s  |  edge margin %s  |  see-through from %.2f transparency", Config.A3DWallCheck and "on" or "off",
-			A3DGroup.wallMethod or "ray", Config.A3DWallCheckLimitEnabled and (Config.A3DWallCheckLimit .. " px") or "off", A3DHitbox.invisibleWallThreshold), what ~= "" and Theme.Accent or Theme.Text)
-		if what == "" then P("ray: aim point  ·  center: part center  ·  multi: any of 7 points of the part", S) end
-	elseif cmd == "wallthreshold" then
-		local n = tonumber(args[2] or "")
-		if not n then return P("Wall see-through threshold: " .. A3DHitbox.invisibleWallThreshold .. "  (usage: wallthreshold <0-1>)") end
-		A3DHitbox.invisibleWallThreshold = math.clamp(n, 0, 1)
-		P("Parts at or above " .. A3DHitbox.invisibleWallThreshold .. " transparency no longer block the wall check", Theme.Accent)
-	elseif cmd == "los" then
-		local part = Target3D and Target3D.part
-		if not (part and part.Parent) then return P("No 3D target. Select one first.", S) end
-		local cam = Camera
-		local v, on = cam:WorldToViewportPoint(part.Position)
-		if not on then return P("The target is off screen", S) end
-		local ok, visible = pcall(A3DGroup.rawLineOfSight, part, part.Position, v.X, v.Y)
-		P(string.format("%s: %s  (method %s)", part.Name, ok and (visible and "visible" or "blocked") or "error", A3DGroup.wallMethod or "ray"), visible and Theme.Accent or E)
-		local hit = Theme.termLos(part, part.Position)
-		if hit and not hit:IsDescendantOf(part.Parent) then
-			P(string.format("First hit: %s  (%s, transparency %.2f)", hit:GetFullName(), hit.ClassName, hit:IsA("BasePart") and hit.Transparency or 0), S)
-		end
-	elseif cmd == "under" then
-		local cam = Camera
-		local m = UserInputService:GetMouseLocation()
-		local ray = cam:ViewportPointToRay(m.X, m.Y)
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = { cam, LocalPlayer.Character }
-		local result = workspace:Raycast(ray.Origin, ray.Direction * 5000, params)
-		if not result then return P("Nothing under the cursor", S) end
-		local hit = result.Instance
-		local model = hit:FindFirstAncestorOfClass("Model")
-		local hum = model and model:FindFirstChildOfClass("Humanoid")
-		P(hit:GetFullName())
-		P(string.format("%s  |  %.0f studs  |  size %.1f, %.1f, %.1f  |  transparency %.2f  |  %s", hit.ClassName, (result.Position - ray.Origin).Magnitude,
-			hit.Size.X, hit.Size.Y, hit.Size.Z, hit.Transparency, result.Material.Name), S)
-		P(string.format("In 3D cache: %s  |  in target group: %s%s", T3DRec[hit] and "yes" or "no",
-			(A3DGroup.activeSignature and table.find(A3DGroup.list, hit)) and "yes" or "no", hum and string.format("  |  humanoid %.0f hp", hum.Health) or ""), S)
-	elseif cmd == "weapon" then
-		local W = A3DGroup.weapon()
-		if string.lower(args[2] or "") == "reset" then
-			A3DGroup.weaponReset()
-			return P("Reset Adaptive Lead for all tools.", Theme.Accent)
-		end
-		for index, line in ipairs(A3DGroup.weaponReport(W)) do P(line, index == 1 and Theme.Text or S) end
-		local d = A3DGroup.ppInfo
-		if d.weapon == W and d.time and clock() - d.time < 0.25 then
-			P(string.format("Delay %.0f ms  |  travel %.0f ms  |  jitter %.0f ms  |  sample age %.0f ms",
-				d.delay * 1000, d.travel * 1000, d.jitter * 1000, d.stale * 1000), S)
-			if not d.reachable then P("No reliable intercept inside the prediction window", S) end
-			if d.limited then P("Predicted offset capped", S) end
-		end
-	elseif cmd == "ping" then
-		local rtt = A3DGroup.rtt(clock())
-		P(string.format("Round trip %d ms  |  network ping %d ms  |  jitter %d ms", math.floor(rtt * 1000 + 0.5),
-			math.floor((A3DGroup.pingValue or 0) * 1000 + 0.5), math.floor((A3DGroup.pingJitter or 0) * 1000 + 0.5)))
-	elseif cmd == "fps" then
-		local dt = Flick3DState.frameDt or 1 / 60
-		P(string.format("%.0f fps  |  %.1f ms per frame  |  physics %.0f fps", 1 / math.max(dt, 1e-3), dt * 1000, workspace:GetRealPhysicsFPS()))
-	elseif cmd == "game" then
-		P(string.format("Place %d  (version %d)  |  %d/%d players  |  server up %d min", game.PlaceId, game.PlaceVersion,
-			#Players:GetPlayers(), Players.MaxPlayers, math.floor(workspace.DistributedGameTime / 60)))
-		P("Job " .. (game.JobId ~= "" and game.JobId or "(studio)"), S)
-		task.spawn(function()
-			local ok, info = pcall(function() return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId) end)
-			if ok and info and info.Name then P("Name: " .. info.Name .. (info.Creator and info.Creator.Name and ("  by " .. info.Creator.Name) or "")) end
-		end)
-	elseif cmd == "players" then
-		local mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-		local rows = {}
-		for _, plr in ipairs(Players:GetPlayers()) do
-			local char = plr.Character
-			local root = char and char:FindFirstChild("HumanoidRootPart")
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local dist = (root and mine) and (root.Position - mine.Position).Magnitude or math.huge
-			rows[#rows + 1] = { dist, string.format("%s (@%s)  %s  %s  %s", plr.DisplayName, plr.Name, plr.Team and plr.Team.Name or "no team",
-				hum and string.format("%.0f hp", hum.Health) or "-", dist < math.huge and string.format("%.0f st", dist) or "") }
-		end
-		table.sort(rows, function(a, b) return a[1] < b[1] end)
-		for _, r in ipairs(rows) do P(r[2]) end
-	elseif cmd == "me" then
-		local char = LocalPlayer.Character
-		local root = char and char:FindFirstChild("HumanoidRootPart")
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not root then return P("No character", E) end
-		local p, v = root.Position, root.AssemblyLinearVelocity
-		P(string.format("Position %.1f, %.1f, %.1f  |  speed %.1f st/s", p.X, p.Y, p.Z, v.Magnitude))
-		if hum then P(string.format("Health %.0f/%.0f  |  WalkSpeed %.0f  |  JumpPower %.0f  |  %s", hum.Health, hum.MaxHealth, hum.WalkSpeed, hum.JumpPower, hum:GetState().Name)) end
-	elseif cmd == "theme" then
-		if rest == "" then return P("Themes: " .. table.concat(Theme.paletteNames(), ", ") .. "   (current " .. tostring(Config.UITheme) .. ")") end
-		for _, name in ipairs(Theme.paletteNames()) do
-			if string.lower(name) == string.lower(rest) then
-				Theme.termApply("UITheme", name)
-				return P("Theme: " .. name, Theme.Accent)
-			end
-		end
-		P("Unknown theme", E)
-	elseif cmd == "copy" then
-		local what = string.lower(args[2] or "")
-		local text
-		if what == "jobid" then
-			text = game.JobId
-		elseif what == "placeid" then
-			text = tostring(game.PlaceId)
-		elseif what == "pos" then
-			local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-			text = root and string.format("%.2f, %.2f, %.2f", root.Position.X, root.Position.Y, root.Position.Z)
-		end
-		if not text then return P("Usage: copy <jobid|pos|placeid>", E) end
-		local clip = setclipboard or toclipboard
-		if type(clip) ~= "function" then return P("Your executor can't copy to the clipboard", E) end
-		pcall(clip, text)
-		P("Copied " .. text, Theme.Accent)
-	elseif cmd == "rejoin" then
-		P("Rejoining this server...", Theme.Accent)
-		task.spawn(function()
-			local ok = pcall(function() game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
-			if not ok then P("Rejoin failed", E) end
-		end)
-	elseif cmd ~= "" then
-		P("Unknown command. Type help.", E)
-	end
-end
-
-do
-	local box = Theme.termBox
-	local stroke = Theme.termStroke
-	box.Focused:Connect(function()
-		if stroke then stroke.Color = Theme.Accent end
-		Theme.termPick = 1
-		Theme.termSuggestShow(box.Text)
-	end)
-	box:GetPropertyChangedSignal("Text"):Connect(function()
-		local text = box.Text
-		if text:find("\t", 1, true) then
-			Theme.termTab()
-			box.Text = text:gsub("\t", "")
-			return
-		end
-		Theme.termPick = 1
-		Theme.termSuggestShow(text)
-	end)
-	box.FocusLost:Connect(function(enter)
-		if stroke then stroke.Color = Theme.Border end
-		local text = box.Text
-		if enter and not Theme.termPress and text:match("%S") then
-			local h = Theme.termHistory
-			if h[#h] ~= text then h[#h + 1] = text end
-			if #h > 40 then table.remove(h, 1) end
-			Theme.termIndex = #h + 1
-			box.Text = ""
-			local ok, err = pcall(Theme.termRun, text)
-			if not ok then Theme.termPrint("Error: " .. tostring(err), Theme.DangerText) end
-			task.defer(function() box:CaptureFocus() end)
-		else
-			RunService.Heartbeat:Once(Theme.termBlur)
-		end
-	end)
-	bind(UserInputService.InputEnded, function(input)
-		local pressed = Theme.termPress
-		if not pressed or (pressed ~= input and not (pressed.UserInputType == Enum.UserInputType.MouseButton1
-			and input.UserInputType == Enum.UserInputType.MouseButton1)) then return end
-		-- Allow Activated to run first. Releasing outside a row cancels the click.
-		RunService.Heartbeat:Once(function()
-			if Theme.termPress ~= pressed then return end
-			Theme.termPress = nil
-			Theme.termBlur()
-		end)
-	end)
-	bind(UserInputService.InputBegan, function(input)
-		local key = input.KeyCode
-		if key == Enum.KeyCode.Escape and Theme.termPanel and Theme.termPanel.Visible then
-			Theme.termShow(false)
-		end
-		if UserInputService:GetFocusedTextBox() ~= box then return end
-		local matches = Theme.termMatches or {}
-		local browsing = Theme.termSuggest.Visible and #matches > 0 and box.Text:match("%S") ~= nil
-		if key == Enum.KeyCode.Tab then
-			Theme.termTab()
-			return
-		end
-		if browsing and (key == Enum.KeyCode.Up or key == Enum.KeyCode.Down) then
-			Theme.termPick = ((Theme.termPick or 1) - 1 + (key == Enum.KeyCode.Down and 1 or -1)) % #matches + 1
-			Theme.termSuggestShow(box.Text)
-			return
-		end
-		local h = Theme.termHistory
-		if key == Enum.KeyCode.Up then
-			Theme.termIndex = math.max(1, Theme.termIndex - 1)
-		elseif key == Enum.KeyCode.Down then
-			Theme.termIndex = math.min(#h + 1, Theme.termIndex + 1)
-		else
-			return
-		end
-		box.Text = h[Theme.termIndex] or ""
-		box.CursorPosition = #box.Text + 1
-	end)
-end
+function Theme.termNote() end
 
 local function register(fn, page)
 	if page then
@@ -14937,7 +13741,7 @@ end
 local function newCategory(name, width)
 	local sidebar = Instance.new("ScrollingFrame")
 	sidebar.Position = UDim2.fromOffset(0, 0)
-	sidebar.Size = UDim2.new(0, 150, 1, -24)
+	sidebar.Size = UDim2.new(0, 150, 1, 0)
 	sidebar.BackgroundColor3 = Theme.Panel
 	sidebar.BorderSizePixel = 0
 	sidebar.ScrollBarThickness = 3
@@ -15795,6 +14599,8 @@ Theme.help = {
 	A3DShotFinishRadius = "Set the allowed distance from the aim point in pixels. A tighter radius may delay the click.",
 	A3DShotActivation = "Press Key: each press of the Flick Shot key does one flick and click. Always: flicks and clicks on its own whenever a valid target is available, without a key.",
 	A3DShotAlwaysDelay = "Wait this long after each flick before Always starts the next one.",
+	A3DShotAlwaysKey = "Optional. Each press pauses or resumes Always. No key means Always stays on.",
+	A3DShotWeaponCheck = "Also checks a line from your weapon's barrel to the aim point. The flick and click only happen when that line can reach the target, so walls or cover in front of the gun block the shot.",
 	A3DShotConfirm = "Check overlap now and again at the predicted click time to reduce clicks after a target moves away.",
 	A3DShotLatency = "Add milliseconds to the one-frame confirmation estimate. Too much can reject brief overlaps.",
 	A3DShotTimeout = "Cancel the flick without clicking after this many seconds if the target never meets the click conditions.",
@@ -17346,8 +16152,8 @@ local MouseBindNames = {
 	[Enum.UserInputType.MouseButton3] = "Middle Click",
 }
 
-Theme.keySide = { ToggleKey = "2D", HitboxKey = "2D", A3DTrackKey = "3D", A3DKey = "3D", A3DShotKey = "3D", A3DSpinKey = "3D", A3DWideLeadKey = "3D" }
-Theme.keyNames = { ToggleKey = "2D Aim Assist", HitboxKey = "2D Select Key", A3DTrackKey = "3D Aim Assist", A3DKey = "3D Select Key", A3DShotKey = "3D Flick Shot", A3DSpinKey = "3D 360 Spin", A3DWideLeadKey = "3D Wide Lead X" }
+Theme.keySide = { ToggleKey = "2D", HitboxKey = "2D", A3DTrackKey = "3D", A3DKey = "3D", A3DShotKey = "3D", A3DShotAlwaysKey = "3D", A3DSpinKey = "3D", A3DWideLeadKey = "3D" }
+Theme.keyNames = { ToggleKey = "2D Aim Assist", HitboxKey = "2D Select Key", A3DTrackKey = "3D Aim Assist", A3DKey = "3D Select Key", A3DShotKey = "3D Flick Shot", A3DShotAlwaysKey = "3D Flick Shot Always", A3DSpinKey = "3D 360 Spin", A3DWideLeadKey = "3D Wide Lead X" }
 function Theme.keyConflict(key, value)
 	if not Theme.keySide[key] or value == nil or value == Enum.KeyCode.Unknown then return nil end
 	if Theme.keySide[key] == "3D" then
@@ -17810,7 +16616,6 @@ local function createButton(page, text, color, fn)
 	btn.Text = text
 	Theme.describeAction(btn, page, text)
 	btn.MouseButton1Click:Connect(fn)
-	table.insert(Theme.termButtons, { label = text, page = page.name, cat = page.cat, fn = fn })
 	return btn
 end
 
@@ -35857,7 +34662,15 @@ do
 			lock = function() return not Config.A3DShotEnabled end, lockText = NA,
 			desc = Theme.help.A3DShotAlwaysDelay,
 		})
+		createKeybind(p, "Always Toggle Key", "A3DShotAlwaysKey", {
+			mouse = true, lock = function() return not Config.A3DShotEnabled end, lockText = NA,
+			desc = Theme.help.A3DShotAlwaysKey,
+		})
 	end)
+	createToggle(p, "Weapon Line Check", "A3DShotWeaponCheck", {
+		lock = function() return not Config.A3DShotEnabled end, lockText = NA,
+		desc = Theme.help.A3DShotWeaponCheck,
+	})
 
 	local function off() return not used() end
 	local function offExp() return off() or Config.A3DShotSmoothMode ~= "Exponential" end
@@ -38763,6 +37576,13 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 		if Config.A3DShotEnabled and Config.A3DShotActivation ~= "Always" and Config.A3DShotKey ~= Enum.KeyCode.Unknown and not mouseBlocked
 			and not pointerOverWindow() and inputIs(input, Config.A3DShotKey) then
 			Flick3DState.toggleShot()
+		end
+		if Config.A3DShotEnabled and Config.A3DShotActivation == "Always" and Config.A3DShotAlwaysKey ~= Enum.KeyCode.Unknown and not mouseBlocked
+			and not pointerOverWindow() and inputIs(input, Config.A3DShotAlwaysKey) then
+			Flick3DState.alwaysOff = not Flick3DState.alwaysOff
+			if Flick3DState.alwaysOff and Flick3DState.flick3DPending and Flick3DState.source == "key" then Flick3DState.finishFlick3D() end
+			Theme.notify("Flick Shot", Flick3DState.alwaysOff and "Always paused." or "Always resumed.")
+			UIDirty = true
 		end
 		if Config.A3DSpinEnabled and Config.A3DSpinActivation ~= "Mouse X" and Config.A3DSpinKey ~= Enum.KeyCode.Unknown
 			and not mouseBlocked and not pointerOverWindow() and inputIs(input, Config.A3DSpinKey) then
