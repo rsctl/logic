@@ -9728,21 +9728,71 @@ end
 
 Flick3DState.muzzleWords = { "muzzle", "firepoint", "fire_point", "barrel", "shootpoint", "shoot", "bulletspawn", "bullet", "nozzle", "flash", "tip", "aimpoint", "emit" }
 
-function A3DGroup.guiCovered(x, y)
-	if not Config.A3DGuiCheck then return false end
+function A3DGroup.guiSolid(g, vs)
+	if not g.Visible then return false end
+	local size = g.AbsoluteSize
+	if math.min(size.X, size.Y) < 6 then return false end
+	local image = g:IsA("ImageLabel") or g:IsA("ImageButton")
+	if image and size.X >= vs.X * 0.9 and size.Y >= vs.Y * 0.9 then return false end
+	local opaque
+	if g:IsA("ViewportFrame") or g:IsA("VideoFrame") then
+		opaque = true
+	elseif image and g.Image ~= "" and g.ImageTransparency <= 0.5 then
+		opaque = true
+	else
+		opaque = g.BackgroundTransparency <= 0.5
+	end
+	if not opaque then return false end
+	local node = g.Parent
+	while node and not node:IsA("LayerCollector") do
+		if node:IsA("GuiObject") and not node.Visible then return false end
+		if node:IsA("CanvasGroup") and node.GroupTransparency >= 0.5 then return false end
+		node = node.Parent
+	end
+	if not node or not node:IsA("ScreenGui") or not node.Enabled then return false end
+	return true
+end
+
+function A3DGroup.guiCovered(camera, part, x, y)
+	if not Config.A3DGuiCheck or not camera or not part then return false end
+	local st = A3DGroup.guiState
+	if not st then
+		st = {}
+		A3DGroup.guiState = st
+	end
+	if st.frame == FrameId and st.part == part then return st.result end
 	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-	if not pg then return false end
-	local inset = GuiService:GetGuiInset()
-	local ok, list = pcall(pg.GetGuiObjectsAtPosition, pg, x - inset.X, y - inset.Y)
-	if not ok or type(list) ~= "table" then return false end
-	for _, g in ipairs(list) do
-		if g.Visible then
-			if (g:IsA("ImageLabel") or g:IsA("ImageButton")) and g.Image ~= "" and g.ImageTransparency <= 0.5 then return true end
-			if g:IsA("ViewportFrame") or g:IsA("VideoFrame") then return true end
-			if g.BackgroundTransparency <= 0.5 then return true end
+	local result = false
+	if pg then
+		local inset = GuiService:GetGuiInset()
+		local vs = camera.ViewportSize
+		local depth = (part.Position - camera.CFrame.Position):Dot(camera.CFrame.LookVector)
+		local focal = vs.Y / (2 * math.tan(math.rad(math.clamp(camera.FieldOfView, 1, 120)) * 0.5))
+		local r = math.clamp(part.Size.Magnitude * 0.25 * focal / math.max(depth, 0.5), 2, 160)
+		local points = { 0, 0, -0.5, 0, 0.5, 0, 0, -0.5, 0, 0.5 }
+		local covered = 0
+		for i = 1, #points, 2 do
+			local px, py = x + points[i] * r, y + points[i + 1] * r
+			local ok, list = pcall(pg.GetGuiObjectsAtPosition, pg, px - inset.X, py - inset.Y)
+			if ok and type(list) == "table" then
+				for _, g in ipairs(list) do
+					if A3DGroup.guiSolid(g, vs) then
+						covered = covered + 1
+						break
+					end
+				end
+			end
+		end
+		local now = clock()
+		if covered >= 3 then
+			st.since = st.since or now
+			result = now - st.since >= 0.08
+		else
+			st.since = nil
 		end
 	end
-	return false
+	st.frame, st.part, st.result = FrameId, part, result
+	return result
 end
 
 function Flick3DState.hasWeapon()
@@ -13178,7 +13228,7 @@ local function aim3DStep(dt)
 	end
 	local aimX, aimY = projectedX + Config.A3DOffsetX, projectedY + Config.A3DOffsetY
 	if Flick3DState.watchAim(camera, part, aimX, aimY) then return trackingActive end
-	if A3DGroup.guiCovered(projectedX, projectedY) then
+	if A3DGroup.guiCovered(camera, part, projectedX, projectedY) then
 		setA3DMarker(false)
 		return trackingActive
 	end
@@ -14715,7 +14765,7 @@ Theme.help = {
 	A3DTriggerVisibleCheck = "Require a clear path at the cursor before clicking so cover can block the trigger.",
 	A3DTriggerNeedWeapon = "Only clicks while you have a weapon equipped (a tool in your hand, or a first-person gun model).",
 	A3DShotNeedWeapon = "Always only flicks while you have a weapon equipped (a tool in your hand, or a first-person gun model).",
-	A3DGuiCheck = "Does not track a target while a game menu or other opaque screen element covers it.",
+	A3DGuiCheck = "Does not track a target while a game menu or other opaque screen element covers most of it. Ignores see-through, hidden or disabled elements, thin lines like crosshairs and full-screen overlay images like vignettes or scopes, and waits a moment so brief pop-ups do not count.",
 	A3DTriggerTeamCheck = "Skip players on your team even if their character overlaps your aim.",
 	A3DTriggerHitboxMul = "Scale the trigger radius around the projected part. Higher values allow clicks farther from its center.",
 	A3DTriggerDelay = "Wait this many milliseconds on a new target before the first click. Leaving the area resets the delay.",
@@ -34473,11 +34523,12 @@ do
 		desc = "Ignores targets that are fading out (disappearing), so you don't waste time on targets that are already gone.",
 	})
 	do
+		Theme.conditional(p, function() return Config.A3DIgnoreFading end, function()
 		createSlider(p, "Fade Threshold", "A3DFadeThreshold", 0.05, 0.95, 0.05, {
 			desc = "How faded a target must be to be ignored. Lower values skip targets earlier in their fade.",
-			lock = function() return a3dLocked() or not Config.A3DIgnoreFading end,
-			lockText = NA,
+			lock = a3dLocked,
 		})
+		end)
 		createSection(p, "Idle Targets")
 		createToggle(p, "Skip Idle", "A3DIgnoreStale", {
 			lock = a3dLocked,
@@ -34494,24 +34545,29 @@ do
 	createSection(p, "Field of View")
 	createBanner(p, "Global Mode is active: FOV controls are hidden", function() return Config.A3DGlobalMode end)
 	Theme.conditional(p, function() return not Config.A3DGlobalMode end, function()
-	createToggle(p, "Show FOV", "A3DShowFOV", { lock = a3dFovLocked })
-	createCycle(p, "Shape", "A3DFOVShape", { "Circle", "Square", "Rounded Square", "Diamond", "Hexagon", "Triangle" }, { lock = a3dFovLocked })
 	createToggle(p, "Only Inside FOV", "A3DOnlyInFOV", {
 		lock = a3dFovLocked,
 		desc = "ON: only helps with targets inside the FOV shape, so you decide which area matters. OFF: can help with targets anywhere on screen.",
 	})
-	createSlider(p, "Radius (px)", "A3DFOVRadius", 10, 800, 5, { lock = a3dFovLocked })
-	createSlider(p, "Line Thickness", "A3DFOVThickness", 1, 10, 1, { lock = a3dFovLocked })
-	createSlider(p, "Line Transparency", "A3DFOVTransparency", 0, 1, 0.05, { lock = a3dFovLocked })
-	createToggle(p, "Fill", "A3DFOVFilled", { lock = a3dFovLocked })
-	createSlider(p, "Fill Transparency", "A3DFOVFillTransparency", 0, 1, 0.05, { lock = a3dFovLocked })
-	Visuals2D.createColorButton(p, "FOV Color", "A3DFOVColor")
+	end)
 	Theme.conditional(p, function() return Config.A3DGlobalMode or not Config.A3DOnlyInFOV end, function()
-		createSection(p, "Off-Screen")
 		createToggle(p, "Track Off-Screen", "A3DTrackOffscreen", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
 			desc = "When no target is on screen, turns you toward the nearest one, even behind you. Great for never losing track of enemies.",
 		})
+	end)
+	Theme.conditional(p, function() return not Config.A3DGlobalMode end, function()
+	createCycle(p, "Shape", "A3DFOVShape", { "Circle", "Square", "Rounded Square", "Diamond", "Hexagon", "Triangle" }, { lock = a3dFovLocked })
+	createSlider(p, "Radius (px)", "A3DFOVRadius", 10, 800, 5, { lock = a3dFovLocked })
+	createToggle(p, "Show FOV", "A3DShowFOV", { lock = a3dFovLocked })
+	Theme.conditional(p, function() return Config.A3DShowFOV end, function()
+		createSlider(p, "Line Thickness", "A3DFOVThickness", 1, 10, 1, { lock = a3dFovLocked })
+		createSlider(p, "Line Transparency", "A3DFOVTransparency", 0, 1, 0.05, { lock = a3dFovLocked })
+		Visuals2D.createColorButton(p, "FOV Color", "A3DFOVColor")
+		createToggle(p, "Fill", "A3DFOVFilled", { lock = a3dFovLocked })
+		Theme.conditional(p, function() return Config.A3DFOVFilled end, function()
+			createSlider(p, "Fill Transparency", "A3DFOVFillTransparency", 0, 1, 0.05, { lock = a3dFovLocked })
+		end)
 	end)
 	end)
 
@@ -34524,9 +34580,15 @@ do
 	createCycle(p, "Smoothing Type", "A3DSmoothMode", { "Exponential", "Factor", "Constant", "Instant" }, {
 		desc = "How the aim moves toward the target. Exponential: natural and smooth (recommended). Factor: steady catch-up. Constant: same speed at every distance. Instant: snaps right onto the target.",
 	})
-	createSlider(p, "Speed", "A3DSpeed", 1, 120, 1, { lock = a3dNotExp, lockText = NA })
-	createSlider(p, "Factor", "A3DFactor", 0.01, 1, 0.01, { lock = a3dNotFactor, lockText = NA })
-	createSlider(p, "Rate (px/s)", "A3DPixelsPerSecond", 100, 10000, 100, { lock = a3dNotConstant, lockText = NA })
+	Theme.conditional(p, function() return Config.A3DSmoothMode == "Exponential" end, function()
+		createSlider(p, "Speed", "A3DSpeed", 1, 120, 1, {})
+	end)
+	Theme.conditional(p, function() return Config.A3DSmoothMode == "Factor" end, function()
+		createSlider(p, "Factor", "A3DFactor", 0.01, 1, 0.01, {})
+	end)
+	Theme.conditional(p, function() return Config.A3DSmoothMode == "Constant" end, function()
+		createSlider(p, "Rate (px/s)", "A3DPixelsPerSecond", 100, 10000, 100, {})
+	end)
 	createToggle(p, "Per-Axis Smoothing", "A3DSmoothnessEnabled", {
 		desc = "Lets you set different smoothing for horizontal and vertical movement, for example fast side-to-side tracking with steadier up-and-down."
 	})
@@ -34568,9 +34630,15 @@ do
 		lock = off, lockText = NA,
 		desc = "How the snap moves. Exponential: fast but natural (recommended). Factor: steady. Constant: same speed at every distance. Instant: jumps straight onto the target.",
 	})
-	createSlider(p, "Speed", "A3DFlickSpeed", 1, 100, 1, { lock = offExp, lockText = NA, desc = "How fast the snap is. Low = a gentle, natural glide; high = a near-instant snap." })
-	createSlider(p, "Factor", "A3DFlickFactor", 0.01, 1, 0.01, { lock = offFactor, lockText = NA })
-	createSlider(p, "Rate (px/s)", "A3DFlickPixelsPerSecond", 100, 10000, 100, { lock = offConst, lockText = NA })
+	Theme.conditional(p, function() return Config.A3DFlickSmoothMode == "Exponential" end, function()
+		createSlider(p, "Speed", "A3DFlickSpeed", 1, 100, 1, { lock = offExp, lockText = NA, desc = "How fast the snap is. Low = a gentle, natural glide; high = a near-instant snap." })
+	end)
+	Theme.conditional(p, function() return Config.A3DFlickSmoothMode == "Factor" end, function()
+		createSlider(p, "Factor", "A3DFlickFactor", 0.01, 1, 0.01, { lock = offFactor, lockText = NA })
+	end)
+	Theme.conditional(p, function() return Config.A3DFlickSmoothMode == "Constant" end, function()
+		createSlider(p, "Rate (px/s)", "A3DFlickPixelsPerSecond", 100, 10000, 100, { lock = offConst, lockText = NA })
+	end)
 	createToggle(p, "Per-Axis Smoothing", "A3DFlickSmoothnessEnabled", {
 		lock = off, lockText = NA,
 		desc = "Gives the snap its own horizontal and vertical smoothing, separate from tracking.",
@@ -34626,21 +34694,20 @@ do
 		desc = "Aims slightly ahead of moving targets, so you stay on them instead of always lagging behind.",
 	})
 	Theme.conditional(p, function() return Config.A3DPredictionEnabled end, function()
-		createSlider(p, "Lead Time (s)", "A3DPredictionTime", 0, 1, 0.01, {
-			lock = function() return Config.A3DPredictionPing end, lockText = "AUTO", showLocked = true,
-			desc = "How far ahead to aim. Raise it if you keep falling behind moving targets; lower it if you overshoot.",
-		})
-		createSlider(p, "Horizontal Divisor", "A3DPredictionX", 0.01, 10, 0.01, {
-			lock = function() return Config.A3DPredictionPing end, lockText = "AUTO", showLocked = true,
-			desc = "Reduces how far ahead it aims sideways. Raise it if you overshoot targets moving left / right.",
-		})
-		createSlider(p, "Vertical Divisor", "A3DPredictionY", 0.01, 10, 0.01, {
-			lock = function() return Config.A3DPredictionPing end, lockText = "AUTO", showLocked = true,
-			desc = "Reduces how far ahead it aims vertically. Raise it if you overshoot jumping or falling targets.",
-		})
 		createToggle(p, "Adaptive Lead", "A3DPredictionPing", {
 			desc = Theme.help.A3DPredictionPing,
 		})
+		Theme.conditional(p, function() return not Config.A3DPredictionPing end, function()
+			createSlider(p, "Lead Time (s)", "A3DPredictionTime", 0, 1, 0.01, {
+				desc = "How far ahead to aim. Raise it if you keep falling behind moving targets; lower it if you overshoot.",
+			})
+			createSlider(p, "Horizontal Divisor", "A3DPredictionX", 0.01, 10, 0.01, {
+				desc = "Reduces how far ahead it aims sideways. Raise it if you overshoot targets moving left / right.",
+			})
+			createSlider(p, "Vertical Divisor", "A3DPredictionY", 0.01, 10, 0.01, {
+				desc = "Reduces how far ahead it aims vertically. Raise it if you overshoot jumping or falling targets.",
+			})
+		end)
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
 			createToggle(p, "Show Hit Area", "A3DPredShowArea")
 			createToggle(p, "Lead Arm", "A3DPredArm")
@@ -34797,10 +34864,12 @@ do
 		lock = off, lockText = NA,
 		desc = "ON: clicks as soon as the real cursor (or camera center) is over any visible part of the locked target. OFF: waits until the cursor is inside the Finish Radius of the aim point.",
 	})
-	createSlider(p, "Finish Radius (px)", "A3DShotFinishRadius", 1, 100, 1, {
-		lock = function() return off() or Config.A3DFlickAnyPart end, lockText = NA,
-		desc = "How close to the aim point the cursor has to be before the click, when First Body Part Reached is off.",
-	})
+	Theme.conditional(p, function() return not Config.A3DFlickAnyPart end, function()
+		createSlider(p, "Finish Radius (px)", "A3DShotFinishRadius", 1, 100, 1, {
+			lock = off, lockText = NA,
+			desc = "How close to the aim point the cursor has to be before the click, when First Body Part Reached is off.",
+		})
+	end)
 	createToggle(p, "Hit Confirm", "A3DShotConfirm", {
 		lock = off, lockText = NA,
 		desc = "Only clicks when the real cursor pixel is on the target's visible body now and will still be on it when the click lands, counting the target's and your own movement. It also waits for the last cursor move to arrive before checking. Prevents clicks on empty space.",
@@ -34810,9 +34879,15 @@ do
 		lock = off, lockText = NA,
 		desc = "How the flick moves. Exponential: fast but natural (recommended). Factor: steady. Constant: same speed at every distance. Instant: jumps straight onto the target.",
 	})
-	createSlider(p, "Speed", "A3DShotSpeed", 1, 100, 1, { lock = offExp, lockText = NA, desc = "How fast the flick is. Low = a gentle glide; high = a near-instant snap." })
-	createSlider(p, "Factor", "A3DShotFactor", 0.01, 1, 0.01, { lock = offFactor, lockText = NA })
-	createSlider(p, "Rate (px/s)", "A3DShotPixelsPerSecond", 100, 10000, 100, { lock = offConst, lockText = NA })
+	Theme.conditional(p, function() return Config.A3DShotSmoothMode == "Exponential" end, function()
+		createSlider(p, "Speed", "A3DShotSpeed", 1, 100, 1, { lock = offExp, lockText = NA, desc = "How fast the flick is. Low = a gentle glide; high = a near-instant snap." })
+	end)
+	Theme.conditional(p, function() return Config.A3DShotSmoothMode == "Factor" end, function()
+		createSlider(p, "Factor", "A3DShotFactor", 0.01, 1, 0.01, { lock = offFactor, lockText = NA })
+	end)
+	Theme.conditional(p, function() return Config.A3DShotSmoothMode == "Constant" end, function()
+		createSlider(p, "Rate (px/s)", "A3DShotPixelsPerSecond", 100, 10000, 100, { lock = offConst, lockText = NA })
+	end)
 	createToggle(p, "Per-Axis Smoothing", "A3DShotSmoothnessEnabled", {
 		lock = off, lockText = NA,
 		desc = "Gives the flick its own horizontal and vertical smoothing.",
@@ -34864,9 +34939,12 @@ do
 	createToggle(p, "Visible Check", "A3DTriggerVisibleCheck", { lock = a3dLocked })
 	createToggle(p, "Only With Weapon", "A3DTriggerNeedWeapon", { lock = a3dLocked, desc = Theme.help.A3DTriggerNeedWeapon })
 	createToggle(p, "Team Check", "A3DTriggerTeamCheck", { lock = a3dLocked })
-	createSection(p, "Timing")
+	createSection(p, "Hit Area")
 	createToggle(p, "Silhouette Only", "A3DTriggerSilhouette", { lock = a3dLocked })
-	createSlider(p, "Hitbox Mul", "A3DTriggerHitboxMul", 0.1, 3, 0.05, { lock = function() return Config.A3DTriggerSilhouette end, lockText = "[Silhouette]" })
+	Theme.conditional(p, function() return not Config.A3DTriggerSilhouette end, function()
+		createSlider(p, "Hitbox Mul", "A3DTriggerHitboxMul", 0.1, 3, 0.05, { lock = a3dLocked })
+	end)
+	createSection(p, "Timing")
 	createSlider(p, "Delay (ms)", "A3DTriggerDelay", 0, 1000, 1, { lock = a3dLocked })
 	createSlider(p, "Release (ms)", "A3DTriggerRelease", 1, 1000, 1, { lock = a3dLocked, desc = "Minimum interval between clicks while on a valid target." })
 end
