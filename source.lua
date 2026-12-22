@@ -35,8 +35,8 @@ do
 		local ok, c = pcall(Color3.fromHex, type(saved[key]) == "string" and saved[key] or fallback)
 		return ok and c or Color3.fromHex(fallback)
 	end
-	local body, well, line, accent = color("Body", "141517"), color("Well", "101113"), color("FrameLine", "26282D"), color("Accent", "7F9CC4")
-	local text, title, sub, border = color("Text", "E4E6EA"), color("TitleText", "E4E6EA"), color("Sub", "8D929B"), color("Border", "2E3036")
+	local body, well, line, accent = color("Body", "080808"), color("Well", "030303"), color("FrameLine", "161616"), color("Accent", "6A8DD8")
+	local text, title, sub, border = color("Text", "FAFAFA"), color("TitleText", "FAFAFA"), color("Sub", "A1A1A1"), color("Border", "282828")
 	local gui = Instance.new("ScreenGui")
 	gui.Name = tostring(math.random(100000000, 999999999))
 	gui.IgnoreGuiInset = true
@@ -66,7 +66,7 @@ do
 		st.LineJoinMode = Enum.LineJoinMode.Round
 		st.Color = accent
 		st.Thickness = i * 2
-		local a, b = 0.14 * (1 - (i - 1) / 8) ^ 2, i < 8 and 0.14 * (1 - i / 8) ^ 2 or 0
+		local a, b = 0.45 * (1 - (i - 1) / 8) ^ 2, i < 8 and 0.45 * (1 - i / 8) ^ 2 or 0
 		st.Transparency = math.clamp((1 - a) / (1 - b), 0, 1)
 		st.Parent = f
 	end
@@ -104,6 +104,7 @@ do
 		l.Font = Enum.Font.SourceSans
 		l.TextSize = spec[3]
 		l.TextColor3 = spec[4]
+		l.TextStrokeTransparency = 0.3
 		l.TextXAlignment = Enum.TextXAlignment.Left
 		l.ZIndex = 3
 		l.Parent = card
@@ -735,7 +736,7 @@ local Config = {
 	UIAnimMinimize = true,
 	UIAnimMenu = true,
 	UILayout = "Frames",
-	UITheme = "Graphite",
+	UITheme = "LogisticOne",
 	UINotices = true,
 	UIGlow = true,
 	UIAnimNotify = true,
@@ -2249,7 +2250,6 @@ local Theme = {
 	Corner = UDim.new(0, 0),
 	Round = UDim.new(0, 6),
 	Font = Enum.Font.SourceSans,
-	FontBold = Enum.Font.SourceSansSemibold,
 	FontDelta = 0,
 	MinHeight = 28,
 	chrome = {},
@@ -2274,7 +2274,7 @@ function Theme.label(l, size, color)
 	l.TextSize = (size or 15) + Theme.FontDelta
 	l.TextColor3 = color or Theme.Text
 	l.TextStrokeColor3 = Color3.new(0, 0, 0)
-	l.TextStrokeTransparency = 1
+	l.TextStrokeTransparency = 0.3
 end
 
 function Theme.border(inst, color, thickness)
@@ -2317,7 +2317,7 @@ function Theme.glow(target, layers, step, strength, z)
 	local radius = corner and corner.CornerRadius.Offset or 0
 	local function ring(i)
 		local k = 1 - (i - 1) / layers
-		return math.min(strength * 0.3 * k * k, 0.95)
+		return math.min(strength * k * k, 0.95)
 	end
 	for i = 1, layers do
 		local f = Instance.new("Frame")
@@ -2431,25 +2431,23 @@ function Theme.tab(btn)
 	btn.AutoButtonColor = false
 	btn.Selectable = false
 	Theme.label(btn, 15, Theme.TabOffText)
-	btn.BackgroundColor3 = Theme.Elem
-	btn.BackgroundTransparency = 1
+	btn.BackgroundColor3 = Theme.TabOff
+	Theme.border(btn, Theme.TabBorder)
 end
 
 function Theme.paintTab(btn, selected)
-	btn:SetAttribute("Selected", selected)
-	local hover = btn:GetAttribute("Hover") == true
-	btn.TextColor3 = (selected or hover) and Theme.Text or Theme.Sub
-	btn.BackgroundTransparency = 1
-	if btn:GetAttribute("Header") then return end
+	btn.BackgroundColor3 = selected and Theme.TabOn or Theme.TabOff
+	btn.TextColor3 = selected and Theme.TabOnText or Theme.TabOffText
+	local seam = btn:FindFirstChild("Seam")
+	if seam then seam.Visible = selected end
 	local mark = btn:FindFirstChild("Mark")
-	if mark then
-		mark.Visible = selected
-		btn.BackgroundColor3 = selected and Theme.ButtonHover or Theme.Elem
-		btn.BackgroundTransparency = (selected or hover) and 0 or 1
-	end
+	if mark then mark.Visible = selected end
 	local inner = btn:FindFirstChild("Inner")
 	if inner then
-		local ink = (selected or hover) and Theme.Text or Theme.Sub
+		btn:SetAttribute("Selected", selected)
+		local hover = btn:GetAttribute("Hover") == true
+		local ink = selected and Theme.Text or (hover and Theme.TabOffText or Theme.Sub)
+		btn.BackgroundColor3 = selected and Theme.TabOn or (hover and Theme.Elem or Theme.TabOff)
 		local label = inner:FindFirstChild("Label")
 		if label then label.TextColor3 = ink end
 		local icon = inner:FindFirstChild("Icon")
@@ -2465,16 +2463,18 @@ function Theme.paintTab(btn, selected)
 			cap.Visible = selected
 			if selected and not was and not Theme.snap and Theme.animOn("UIAnimCategory") then
 				cap.Size = UDim2.new(0, 0, 0, 2)
-				Theme.tween(cap, 0.3, { Size = UDim2.new(1, -20, 0, 2) })
+				Theme.tween(cap, 0.3, { Size = UDim2.new(1, -8, 0, 2) })
 			end
 		end
+		local stroke = btn:FindFirstChildOfClass("UIStroke")
+		if stroke then stroke.Color = selected and Theme.Border or (hover and Theme.Hover or Theme.TabBorder) end
 	end
 end
 
 function Theme.tabIcon(parent, name)
 	local icon = Instance.new("Frame")
 	icon.Name = "Icon"
-	icon.Size = UDim2.fromOffset(11, 11)
+	icon.Size = UDim2.fromOffset(12, 12)
 	icon.BackgroundTransparency = 1
 	icon.LayoutOrder = 1
 	icon.Parent = parent
@@ -2501,31 +2501,42 @@ function Theme.tabIcon(parent, name)
 		return f
 	end
 	if name == "Aim" then
-		ring(2, 2, 7, 7, true)
-		box(5, 0, 1, 2); box(5, 9, 1, 2); box(0, 5, 2, 1); box(9, 5, 2, 1)
-		box(5, 5, 1, 1)
+		ring(2, 2, 8, 8, true)
+		box(5, 5, 2, 2, true)
 	elseif name == "Visuals" then
-		box(0, 0, 3, 1); box(0, 0, 1, 3); box(8, 0, 3, 1); box(10, 0, 1, 3)
-		box(0, 10, 3, 1); box(0, 8, 1, 3); box(8, 10, 3, 1); box(10, 8, 1, 3)
-		box(4, 3, 3, 3, true); box(4, 6, 3, 3)
+		ring(1, 3, 10, 6, true)
+		box(4, 4, 4, 4, true)
 	elseif name == "Misc" then
-		box(0, 0, 4, 4); box(7, 0, 4, 4); box(0, 7, 4, 4); box(7, 7, 4, 4)
+		ring(1, 1, 3, 3); ring(8, 1, 3, 3); ring(1, 8, 3, 3); ring(8, 8, 3, 3)
 	else
-		box(0, 1, 11, 1); box(0, 5, 11, 1); box(0, 9, 11, 1)
-		box(7, 0, 2, 3); box(2, 4, 2, 3); box(5, 8, 2, 3)
+		box(0, 3, 7, 1); ring(8, 2, 3, 3, true)
+		box(5, 8, 7, 1); ring(1, 7, 3, 3, true)
 	end
 	return icon
 end
 
 function Theme.paintCheck(box, fill, on)
-	box.BackgroundColor3 = Theme.Window
+	box.BackgroundColor3 = Theme.Border
 	local was = fill:GetAttribute("CheckOn")
 	fill:SetAttribute("CheckOn", on)
 	if was == nil then
 		fill:SetAttribute("BaseSize", fill.Size)
 		fill:SetAttribute("BasePos", fill.Position)
 	end
-	fill.BackgroundColor3 = on and Theme.Accent or Theme.Elem
+	fill.BackgroundColor3 = on and Color3.new(1, 1, 1) or Theme.Elem
+	local gradient = fill:FindFirstChild("CheckGradient")
+	if on and not gradient then
+		gradient = Instance.new("UIGradient")
+		gradient.Name = "CheckGradient"
+		gradient.Rotation = 90
+		gradient.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Theme.SliderTop),
+			ColorSequenceKeypoint.new(0.5, Theme.Accent),
+			ColorSequenceKeypoint.new(1, Theme.SliderBottom),
+		})
+		gradient.Parent = fill
+	end
+	if gradient then gradient.Enabled = on end
 	if was ~= nil and was ~= on and not Theme.snap and Theme.animOn("UIAnimToggle") then
 		local size, pos = fill:GetAttribute("BaseSize"), fill:GetAttribute("BasePos")
 		if typeof(size) == "UDim2" and typeof(pos) == "UDim2" then
@@ -2576,7 +2587,6 @@ end
 
 Theme.paletteKeys = { "Window", "Title", "Panel", "Elem", "Accent", "Off", "Text", "Sub", "Body", "Border", "Section", "TabBorder", "TabOn", "TabOff", "TabOnText", "TabOffText", "Hover", "TitleText", "SliderTop", "SliderBottom", "Well", "FrameLine", "WellLine", "SectionShade", "KeyEmpty" }
 Theme.palettes = {
-	{ "Graphite", "3A3D441415171A1B1E2123277F9CC45A2A31E4E6EA8D929B1415172E30367F9CC42A2C311A1B1E1415178D929BE4E6EA566F94E4E6EAA9BFDD566F9410111326282D2A2C31566F943A3D44" },
 	{ "LogisticOne", "4040400505050A0A0A0707076A8DD85A242DFAFAFAA1A1A10808082828286A8DD81F1F1F0A0A0A050505A1A1A1FAFAFA2062CEFAFAFAA0BEF92062CE0303031616161F1F1F2062CE404040" },
 	{ "designbyte", "3B3B3B0000000A0A0A03030351F0A8591D31F0F0F096969605050525252751F0A819191A0A0A0A000000969696F0F0F0216A49F0F0F09EFFA1216A4900000011111219191A216A493B3B3B" },
 	{ "india", "3939390A0A0A050505080808FF9933601717EBEBEB999999080808212121FF99331B1B1B0505050A0A0A999999EBEBEB915921EBEBEBFFBD7A9159210606061616161B1B1B915921393939" },
@@ -2588,6 +2598,7 @@ Theme.palettes = {
 	{ "Deep Purple", "3D394705040609080D070609945AF2571A1BF8FAFCB0ABBA07060A241F2E945AF21C182409080D050406B0ABBAF8FAFC543388F8FAFCB994F754338803020414121A1C18245433883D3947" },
 	{ "Vermillion", "4245491314161B1D2016181AD2473056261FEDEEF06A6F7717181B2B2E32D2473025282B1B1D201314166A6F77EDEEF07C3024EDEEF0E287787C30240B0C0D1F212425282B7C3024424549" },
 	{ "Light Green", "3842520206170F172A070D1FAFF33E370D18F8FAFC94A3B8080E201E293BAFF33E1720320F172A02061794A3B8F8FAFC61882CF8FAFCCBF78261882C01040E10182917203261882C384252" },
+	{ "Graphite", "3A3D441415171A1B1E2123277F9CC45A2A31E4E6EA8D929B1415172E30367F9CC42A2C311A1B1E1415178D929BE4E6EA566F94E4E6EAA9BFDD566F9410111326282D2A2C31566F943A3D44" },
 	{ "ironman", "293D520104090D111706090F38BDF81906097DD3FC64748B070A101E293B38BDF817202E0D111701040964748B7DD3FC1F6A8C7DD3FC7ED4FA1F6A8C01020510162217202E1F6A8C293D52" },
 }
 
@@ -2651,7 +2662,7 @@ function Theme.askReplace()
 	for _, child in ipairs(Gui:GetChildren()) do
 		if child:IsA("ScreenGui") and child:GetAttribute(Theme.promptTag) ~= nil then child:Destroy() end
 	end
-	local c = Theme.palette("Graphite") or Theme
+	local c = Theme.palette("LogisticOne") or Theme
 	if type(readfile) == "function" then
 		pcall(function()
 			local data = game:GetService("HttpService"):JSONDecode(readfile("Logic/Interface.json"))
@@ -2688,13 +2699,13 @@ function Theme.askReplace()
 	frame.BorderSizePixel = 0
 	frame.Active = true
 	frame.Parent = prompt
-	Theme.border(frame, c.Border)
+	Theme.border(frame, c.Accent)
 	local title = Instance.new("TextLabel")
 	title.Position = UDim2.fromOffset(12, 8)
 	title.Size = UDim2.new(1, -24, 0, 20)
 	title.BackgroundTransparency = 1
 	title.Text = "Logic is already running"
-	Theme.label(title, 17, c.Text)
+	Theme.label(title, 17, c.Accent)
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Parent = frame
 	local body = Instance.new("TextLabel")
@@ -2860,8 +2871,8 @@ function Theme.prefsLoad()
 	if not Perf.Profiles[Config.CPUMode] then Config.CPUMode = "Auto" end
 	if not Theme.animSpeeds[Config.UIAnimSpeed] then Config.UIAnimSpeed = "Normal" end
 	if Config.UILayout ~= "List" then Config.UILayout = "Frames" end
-	if data.look ~= 2 and Config.UITheme == "LogisticOne" then Config.UITheme = "Graphite" end
-	if not Theme.palette(Config.UITheme) then Config.UITheme = "Graphite" end
+	if data.look == 2 and Config.UITheme == "Graphite" then Config.UITheme = "LogisticOne" end
+	if not Theme.palette(Config.UITheme) then Config.UITheme = "LogisticOne" end
 	Theme.prefsLast = raw
 end
 
@@ -2874,7 +2885,7 @@ function Theme.prefsSave()
 		if typeof(Theme[k]) == "Color3" then splash[k] = Theme[k]:ToHex() end
 	end
 	local ok, raw = pcall(function()
-		return game:GetService("HttpService"):JSONEncode({ values = values, splash = splash, look = 2 })
+		return game:GetService("HttpService"):JSONEncode({ values = values, splash = splash, look = 3 })
 	end)
 	if not ok or raw == Theme.prefsLast then return end
 	Theme.prefsLast = raw
@@ -3512,18 +3523,12 @@ function Theme.noticeCard(parent, width, title, tag, z)
 	card.Parent = parent
 	Theme.border(card, Theme.Border)
 	Theme.glow(card, 6, 2, 0.35, z - 1)
-	local rail = Instance.new("Frame")
-	rail.Name = "Rail"
-	rail.Size = UDim2.new(1, 0, 0, 2)
-	rail.BackgroundTransparency = 1
-	rail.ZIndex = z + 1
-	rail.Parent = card
 	local accent = Instance.new("Frame")
 	accent.Size = UDim2.new(1, 0, 0, 2)
 	accent.BackgroundColor3 = Theme.Accent
 	accent.BorderSizePixel = 0
 	accent.ZIndex = z + 1
-	accent.Parent = rail
+	accent.Parent = card
 	local body = Instance.new("Frame")
 	body.Position = UDim2.fromOffset(0, 2)
 	body.Size = UDim2.new(1, 0, 0, 0)
@@ -3573,7 +3578,8 @@ function Theme.noticeCard(parent, width, title, tag, z)
 	pillPad.Parent = pill
 	local line = Instance.new("Frame")
 	line.Size = UDim2.new(1, 0, 0, 1)
-	line.BackgroundColor3 = Theme.Border
+	line.BackgroundColor3 = Theme.Section
+	line.BackgroundTransparency = 0.5
 	line.BorderSizePixel = 0
 	line.LayoutOrder = 2
 	line.ZIndex = z + 2
@@ -3908,28 +3914,44 @@ do
     }, Screen)
     local window = mk("Frame", {
         Name = "Window", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(280, 300), BackgroundColor3 = Theme.Body, BorderSizePixel = 0,
+        Size = UDim2.fromOffset(280, 300), BackgroundColor3 = Theme.Window, BorderSizePixel = 0,
         Active = true, ZIndex = 51,
     }, overlay)
-    Theme.border(window, Theme.Border)
     Theme.glow(window, 8, 2, 0.45, 50)
     local accentBorder = mk("Frame", {
         Name = "AccentBorder", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
-        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 51,
+        BackgroundColor3 = Theme.Title, BorderSizePixel = 0, ZIndex = 51,
     }, window)
     local body = mk("Frame", {
         Name = "Body", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
-        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 51,
+        BackgroundColor3 = Theme.Body, BorderSizePixel = 0, ZIndex = 51,
     }, accentBorder)
     styled(mk("TextLabel", {
-        Name = "Title", Position = UDim2.fromOffset(14, 4), Size = UDim2.new(1, -28, 0, 26),
+        Name = "Title", Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 0, 24),
         BackgroundTransparency = 1, Text = "Logic - Loader", TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52,
-    }, body), 17, Theme.TitleText).Font = Theme.FontBold
+    }, body), 17, Theme.TitleText)
+    local frameBox = mk("Frame", {
+        Name = "FrameBox", Position = UDim2.fromOffset(1, 24), Size = UDim2.new(1, -2, 1, -25),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 52,
+    }, body)
+    Theme.border(frameBox, Theme.FrameLine)
+    local well = mk("Frame", {
+        Name = "Well", Position = UDim2.fromOffset(6, 29), Size = UDim2.new(1, -12, 1, -35),
+        BackgroundColor3 = Theme.Well, BorderSizePixel = 0, ZIndex = 52,
+    }, body)
+    Theme.border(well, Theme.WellLine)
     local box = mk("Frame", {
         Name = "Credentials", Position = UDim2.fromOffset(14, 37), Size = UDim2.new(1, -28, 1, -51),
         BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, ZIndex = 53,
     }, body)
     Theme.border(box, Theme.Border)
+    mk("Frame", {
+        Name = "Top", Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Theme.Section, BorderSizePixel = 0, ZIndex = 55,
+    }, box)
+    mk("Frame", {
+        Name = "TopShade", Position = UDim2.fromOffset(0, 1), Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = Theme.SectionShade, BorderSizePixel = 0, ZIndex = 55,
+    }, box)
     styled(mk("TextLabel", {
         Name = "Title", Position = UDim2.fromOffset(8, 4), Size = UDim2.new(1, -16, 0, 18),
         BackgroundTransparency = 1, Text = "Credentials", TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 55,
@@ -13749,7 +13771,7 @@ local Window = Instance.new("Frame")
 Window.Name = "Window"
 Window.Size = FULL_SIZE
 Window.Position = UDim2.fromOffset(40, 60)
-Window.BackgroundColor3 = Theme.Body
+Window.BackgroundColor3 = Theme.Window
 Window.BorderSizePixel = 0
 Theme.stage = Instance.new("Frame")
 Theme.stage.Name = "WindowStage"
@@ -13771,7 +13793,6 @@ Theme.stageInner.Size = UDim2.fromScale(1, 1)
 Theme.stageInner.Parent = Theme.stage
 Window.Parent = Theme.stageInner
 Theme.windowRef = Window
-Theme.border(Window, Theme.Border)
 Theme.windowGlow = Theme.glow(Window, 10, 2, 0.5, 0)
 local WindowScale = Instance.new("UIScale")
 WindowScale.Parent = Window
@@ -13784,14 +13805,14 @@ do
 	accent.Name = "AccentBorder"
 	accent.Position = UDim2.fromOffset(1, 1)
 	accent.Size = UDim2.new(1, -2, 1, -2)
-	accent.BackgroundTransparency = 1
+	accent.BackgroundColor3 = Theme.Title
 	accent.BorderSizePixel = 0
 	accent.Parent = Window
 	Body = Instance.new("Frame")
 	Body.Name = "Body"
 	Body.Position = UDim2.fromOffset(2, 2)
 	Body.Size = UDim2.new(1, -4, 1, -4)
-	Body.BackgroundTransparency = 1
+	Body.BackgroundColor3 = Theme.Body
 	Body.BorderSizePixel = 0
 	Body.Parent = accent
 end
@@ -13806,13 +13827,12 @@ TitleBar.Parent = Body
 do
 	local t = Instance.new("TextLabel")
 	t.Name = "Title"
-	t.Position = UDim2.fromOffset(12, 1)
-	t.Size = UDim2.new(1, -126, 1, 0)
+	t.Position = UDim2.fromOffset(8, 0)
+	t.Size = UDim2.new(1, -122, 1, 0)
 	t.BackgroundTransparency = 1
 	t.Text = "Logic - Script version"
 	t.TextTruncate = Enum.TextTruncate.AtEnd
-	Theme.label(t, 16, Theme.TitleText)
-	t.Font = Theme.FontBold
+	Theme.label(t, 17, Theme.TitleText)
 	t.TextXAlignment = Enum.TextXAlignment.Left
 	t.Parent = TitleBar
 end
@@ -13820,8 +13840,8 @@ end
 local function newPill(xOffset)
 	local pill = Instance.new("TextButton")
 	pill.AnchorPoint = Vector2.new(1, 0.5)
-	pill.Position = UDim2.new(1, xOffset, 0.5, 1)
-	pill.Size = UDim2.fromOffset(80, 16)
+	pill.Position = UDim2.new(1, xOffset, 0.5, 0)
+	pill.Size = UDim2.fromOffset(72, 16)
 	pill.BorderSizePixel = 0
 	pill.BackgroundColor3 = Theme.Elem
 	Theme.label(pill, 14)
@@ -13835,7 +13855,7 @@ local PillAim = newPill(-34)
 
 local MinBtn = Instance.new("TextButton")
 MinBtn.AnchorPoint = Vector2.new(1, 0.5)
-MinBtn.Position = UDim2.new(1, -8, 0.5, 1)
+MinBtn.Position = UDim2.new(1, -8, 0.5, 0)
 MinBtn.Size = UDim2.fromOffset(20, 16)
 MinBtn.BackgroundColor3 = Theme.Elem
 MinBtn.BorderSizePixel = 0
@@ -13847,20 +13867,30 @@ Theme.border(MinBtn, Theme.Border)
 MinBtn.Parent = TitleBar
 
 do
-	local rule = Instance.new("Frame")
-	rule.Name = "TabRule"
-	rule.Position = UDim2.fromOffset(0, 49)
-	rule.Size = UDim2.new(1, 0, 0, 1)
-	rule.BackgroundColor3 = Theme.FrameLine
-	rule.BorderSizePixel = 0
-	rule.Parent = Body
-	table.insert(Theme.chrome, rule)
+	local frameBox = Instance.new("Frame")
+	frameBox.Name = "FrameBox"
+	frameBox.Position = UDim2.fromOffset(1, 24)
+	frameBox.Size = UDim2.new(1, -2, 1, -25)
+	frameBox.BackgroundTransparency = 1
+	frameBox.BorderSizePixel = 0
+	frameBox.Parent = Body
+	Theme.border(frameBox, Theme.FrameLine)
+	local well = Instance.new("Frame")
+	well.Name = "Well"
+	well.Position = UDim2.fromOffset(6, 29)
+	well.Size = UDim2.new(1, -12, 1, -35)
+	well.BackgroundColor3 = Theme.Well
+	well.BorderSizePixel = 0
+	well.Parent = Body
+	Theme.border(well, Theme.WellLine)
+	table.insert(Theme.chrome, frameBox)
+	table.insert(Theme.chrome, well)
 end
 
 local CatBar = Instance.new("Frame")
 CatBar.Name = "Tabs"
-CatBar.Position = UDim2.fromOffset(6, 28)
-CatBar.Size = UDim2.new(1, -12, 0, 21)
+CatBar.Position = UDim2.fromOffset(6, 29)
+CatBar.Size = UDim2.new(1, -12, 0, 18)
 CatBar.BackgroundTransparency = 1
 CatBar.Parent = Body
 do
@@ -13873,30 +13903,38 @@ end
 
 local Content = Instance.new("Frame")
 Content.Name = "Content"
-Content.Position = UDim2.fromOffset(8, 54)
-Content.Size = UDim2.new(1, -16, 1, -62)
+Content.Position = UDim2.fromOffset(10, 52)
+Content.Size = UDim2.new(1, -20, 1, -61)
 Content.BackgroundTransparency = 1
 Content.Parent = Body
 do
-	local line = Instance.new("Frame")
-	line.Name = "Divider"
-	line.Position = UDim2.fromOffset(154, -4)
-	line.Size = UDim2.new(0, 1, 1, -22)
-	line.BackgroundColor3 = Theme.FrameLine
-	line.BorderSizePixel = 0
-	line.Active = false
-	line.Parent = Content
-	Theme.paneLine = line
+	for _, spec in ipairs({
+		{ UDim2.fromOffset(0, -1), UDim2.fromOffset(150, 1), Theme.Section },
+		{ UDim2.fromOffset(0, 0), UDim2.fromOffset(150, 1), Theme.SectionShade },
+		{ UDim2.fromOffset(158, -1), UDim2.new(1, -158, 0, 1), Theme.Section },
+		{ UDim2.fromOffset(158, 0), UDim2.new(1, -158, 0, 1), Theme.SectionShade },
+	}) do
+		local line = Instance.new("Frame")
+		line.Name = "PanelTop"
+		line.Position = spec[1]
+		line.Size = spec[2]
+		line.BackgroundColor3 = spec[3]
+		line.BorderSizePixel = 0
+		line.Active = false
+		line.ZIndex = 2
+		line.Parent = Content
+	end
 end
 
 local PagesHolder = Instance.new("Frame")
 PagesHolder.Name = "Pages"
 PagesHolder.Position = UDim2.fromOffset(158, 0)
 PagesHolder.Size = UDim2.new(1, -158, 1, -24)
-PagesHolder.BackgroundTransparency = 1
+PagesHolder.BackgroundColor3 = Theme.Panel
 PagesHolder.BorderSizePixel = 0
 PagesHolder.ClipsDescendants = true
 PagesHolder.Parent = Content
+Theme.border(PagesHolder, Theme.TabBorder)
 
 function Theme.navEnter(category)
 	if not WindowShown or not Theme.animOn(category and "UIAnimCategory" or "UIAnimTab") then return end
@@ -13921,7 +13959,7 @@ function Theme.navEnter(category)
 			veil.AnchorPoint = Vector2.new(0, 1)
 			veil.Position = UDim2.fromScale(0, 1)
 			veil.Size = UDim2.fromScale(1, 1)
-			veil.BackgroundColor3 = Theme.Body
+			veil.BackgroundColor3 = Theme.Panel
 			veil.BorderSizePixel = 0
 			veil.Active = false
 			veil.ZIndex = 30
@@ -14021,6 +14059,15 @@ do
 	panel.Parent = Window
 	Instance.new("UICorner", panel).CornerRadius = Theme.Corner
 	Theme.border(panel, Theme.Border)
+	for i, color in ipairs({ Theme.Section, Theme.SectionShade }) do
+		local line = Instance.new("Frame")
+		line.Position = UDim2.fromOffset(0, i - 1)
+		line.Size = UDim2.new(1, 0, 0, 1)
+		line.BackgroundColor3 = color
+		line.BorderSizePixel = 0
+		line.ZIndex = 42
+		line.Parent = panel
+	end
 	local title = Instance.new("TextLabel")
 	title.Position = UDim2.fromOffset(8, 3)
 	title.Size = UDim2.new(1, -138, 0, 16)
@@ -14108,7 +14155,7 @@ do
 	suggest.Visible = false
 	suggest.Parent = Content
 	Instance.new("UICorner", suggest).CornerRadius = Theme.Corner
-	Theme.border(suggest, Theme.Window)
+	Theme.border(suggest, Theme.Accent)
 	local spad = Instance.new("UIPadding")
 	spad.PaddingTop, spad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
 	spad.Parent = suggest
@@ -14161,7 +14208,6 @@ function Theme.termLayout()
 	Theme.statusBar.Position = UDim2.new(0, 0, 1, -(20 + extra))
 	Theme.termSuggest.Position = UDim2.new(0, 0, 1, -(24 + extra))
 	PagesHolder.Size = UDim2.new(1, -158, 1, -(24 + extra))
-	Theme.paneLine.Size = UDim2.new(0, 1, 1, -(22 + extra))
 	for _, cat in pairs(Categories) do
 		if cat.sidebar then cat.sidebar.Size = UDim2.new(0, 150, 1, -(24 + extra)) end
 	end
@@ -15338,7 +15384,7 @@ local function newCategory(name, width)
 	local sidebar = Instance.new("ScrollingFrame")
 	sidebar.Position = UDim2.fromOffset(0, 0)
 	sidebar.Size = UDim2.new(0, 150, 1, -24)
-	sidebar.BackgroundTransparency = 1
+	sidebar.BackgroundColor3 = Theme.Panel
 	sidebar.BorderSizePixel = 0
 	sidebar.ScrollBarThickness = 3
 	sidebar.ScrollBarImageColor3 = Theme.Accent
@@ -15349,6 +15395,7 @@ local function newCategory(name, width)
 	sidebar.ClipsDescendants = true
 	sidebar.Visible = false
 	sidebar.Parent = Content
+	Theme.border(sidebar, Theme.TabBorder)
 	local l = Instance.new("UIListLayout")
 	l.Padding = UDim.new(0, 3)
 	l.Parent = sidebar
@@ -15390,14 +15437,21 @@ local function newCategory(name, width)
 	tabLabel.Parent = inner
 	local cap = Instance.new("Frame")
 	cap.Name = "Cap"
-	cap.AnchorPoint = Vector2.new(0.5, 1)
-	cap.Position = UDim2.fromScale(0.5, 1)
-	cap.Size = UDim2.new(1, -20, 0, 2)
-	cap.BackgroundColor3 = Theme.Accent
+	cap.AnchorPoint = Vector2.new(0.5, 0)
+	cap.Position = UDim2.fromScale(0.5, 0)
+	cap.Size = UDim2.new(1, -8, 0, 2)
+	cap.BackgroundColor3 = Color3.new(1, 1, 1)
 	cap.BorderSizePixel = 0
 	cap.Visible = false
 	cap.ZIndex = 2
 	cap.Parent = btn
+	local capGradient = Instance.new("UIGradient")
+	capGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Theme.SliderBottom),
+		ColorSequenceKeypoint.new(0.5, Theme.SliderTop),
+		ColorSequenceKeypoint.new(1, Theme.SliderBottom),
+	})
+	capGradient.Parent = cap
 	local flag = Instance.new("Frame")
 	flag.Name = "Flag"
 	flag.AnchorPoint = Vector2.new(1, 0.5)
@@ -15416,6 +15470,15 @@ local function newCategory(name, width)
 		btn:SetAttribute("Hover", false)
 		Theme.paintTab(btn, btn:GetAttribute("Selected") == true)
 	end)
+	local seam = Instance.new("Frame")
+	seam.Name = "Seam"
+	seam.Position = UDim2.new(0, 4, 1, 0)
+	seam.Size = UDim2.new(1, -8, 0, 1)
+	seam.BackgroundColor3 = Theme.Well
+	seam.BorderSizePixel = 0
+	seam.Visible = false
+	seam.ZIndex = 2
+	seam.Parent = btn
 	btn.Parent = CatBar
 	btn.MouseButton1Click:Connect(function() selectCategory(name) end)
 	btn.MouseButton2Click:Connect(function() Theme.resetMenu(name) end)
@@ -15426,6 +15489,7 @@ end
 Theme.liveKeys = { A3DEnabled = true, Enabled = true, A3DTriggerBotEnabled = true, WFreecamEnabled = true, WFreecamTeleportOnClick = true }
 
 function Theme.sidebarTab(btn)
+	Instance.new("UICorner", btn).CornerRadius = Theme.Round
 	btn.TextXAlignment = Enum.TextXAlignment.Left
 	btn.TextTruncate = Enum.TextTruncate.AtEnd
 	local pad = Instance.new("UIPadding")
@@ -15436,11 +15500,19 @@ function Theme.sidebarTab(btn)
 	mark.Name = "Mark"
 	mark.Position = UDim2.new(0, -8, 0, 0)
 	mark.Size = UDim2.new(0, 2, 1, 0)
-	mark.BackgroundColor3 = Theme.Accent
+	mark.BackgroundColor3 = Color3.new(1, 1, 1)
 	mark.BorderSizePixel = 0
 	mark.Visible = false
 	mark.ZIndex = 2
 	mark.Parent = btn
+	local gradient = Instance.new("UIGradient")
+	gradient.Rotation = 90
+	gradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Theme.SliderTop),
+		ColorSequenceKeypoint.new(0.5, Theme.Accent),
+		ColorSequenceKeypoint.new(1, Theme.SliderBottom),
+	})
+	gradient.Parent = mark
 	local dot = Instance.new("TextLabel")
 	dot.Name = "Dot"
 	dot.AnchorPoint = Vector2.new(0, 0.5)
@@ -15451,11 +15523,10 @@ function Theme.sidebarTab(btn)
 	Theme.label(dot, 16, Theme.Accent)
 	dot.Visible = false
 	dot.Parent = btn
-	for name, on in pairs({ MouseEnter = true, MouseLeave = false }) do
-		btn[name]:Connect(function()
-			btn:SetAttribute("Hover", on)
-			Theme.paintTab(btn, btn:GetAttribute("Selected") == true)
-		end)
+	local stroke = btn:FindFirstChildOfClass("UIStroke")
+	if stroke then
+		btn.MouseEnter:Connect(function() stroke.Color = Theme.Hover end)
+		btn.MouseLeave:Connect(function() stroke.Color = Theme.TabBorder end)
 	end
 end
 
@@ -15594,6 +15665,10 @@ local function newSidebarGroups(catName, defs)
 				if b and not b:GetAttribute("SubOf") then topCount += 1 end
 			end
 			if g.info then g.info.Text = topCount .. "  " .. (g.expanded and "-" or "+") end
+			local top = g.header:FindFirstChild("Top")
+			if top then top.BackgroundColor3 = g.expanded and Theme.Section or Theme.TabBorder end
+			local shade = g.header:FindFirstChild("TopShade")
+			if shade then shade.Visible = g.expanded end
 			local hasSubs = {}
 			for _, pageName in ipairs(g.pages) do
 				local b = cat.tabButtons[pageName]
@@ -15710,8 +15785,6 @@ local function newSidebarGroups(catName, defs)
 		header.Name = "Group_" .. def.key
 		header.Size = UDim2.new(1, 0, 0, 20)
 		Theme.tab(header)
-		header:SetAttribute("Header", true)
-		header.Font = Theme.FontBold
 		header.TextXAlignment = Enum.TextXAlignment.Left
 		header.LayoutOrder = g.order
 		header.Parent = cat.sidebar
@@ -15719,6 +15792,16 @@ local function newSidebarGroups(catName, defs)
 		headerPad.PaddingLeft = UDim.new(0, 6)
 		headerPad.PaddingRight = UDim.new(0, 6)
 		headerPad.Parent = header
+		for n, color in ipairs({ Theme.Section, Theme.SectionShade }) do
+			local line = Instance.new("Frame")
+			line.Name = n == 1 and "Top" or "TopShade"
+			line.Position = UDim2.new(0, -6, 0, n - 1)
+			line.Size = UDim2.new(1, 12, 0, 1)
+			line.BackgroundColor3 = color
+			line.BorderSizePixel = 0
+			line.ZIndex = 2
+			line.Parent = header
+		end
 		local info = Instance.new("TextLabel")
 		info.Name = "Info"
 		info.AnchorPoint = Vector2.new(1, 0)
@@ -15729,11 +15812,10 @@ local function newSidebarGroups(catName, defs)
 		Theme.label(info, 14, Theme.Sub)
 		info.Parent = header
 		g.info = info
-		for name, on in pairs({ MouseEnter = true, MouseLeave = false }) do
-			header[name]:Connect(function()
-				header:SetAttribute("Hover", on)
-				Theme.paintTab(header, g.expanded)
-			end)
+		local headerStroke = header:FindFirstChildOfClass("UIStroke")
+		if headerStroke then
+			header.MouseEnter:Connect(function() headerStroke.Color = Theme.Hover end)
+			header.MouseLeave:Connect(function() headerStroke.Color = Theme.TabBorder end)
 		end
 		g.header = header
 		header.MouseButton2Click:Connect(function() Theme.resetMenu(catName, nil, g) end)
@@ -16320,7 +16402,7 @@ function Theme.descHost()
 	head.Parent = pop
 	local line = Instance.new("Frame")
 	line.Size = UDim2.new(1, 0, 0, 1)
-	line.BackgroundColor3 = Theme.Border
+	line.BackgroundColor3 = Theme.Section
 	line.BorderSizePixel = 0
 	line.LayoutOrder = 2
 	line.ZIndex = 601
@@ -16555,9 +16637,16 @@ local function createSection(page, text)
 		split.Name = "Split"
 		split.Position = UDim2.fromOffset(0, 4)
 		split.Size = UDim2.new(1, 0, 0, 1)
-		split.BackgroundColor3 = Theme.Border
+		split.BackgroundColor3 = Theme.Section
 		split.BorderSizePixel = 0
 		split.Parent = holder
+		local shade = Instance.new("Frame")
+		shade.Name = "Shade"
+		shade.Position = UDim2.fromOffset(0, 5)
+		shade.Size = UDim2.new(1, 0, 0, 1)
+		shade.BackgroundColor3 = Theme.SectionShade
+		shade.BorderSizePixel = 0
+		shade.Parent = holder
 	end
 	local l = Instance.new("TextLabel")
 	l.Name = "Title"
@@ -16567,7 +16656,6 @@ local function createSection(page, text)
 	l.BackgroundTransparency = 1
 	l.Text = text
 	Theme.label(l, 15, Theme.Text)
-	l.Font = Theme.FontBold
 	l.TextXAlignment = Enum.TextXAlignment.Left
 	l.TextWrapped = false
 	l.TextTruncate = Enum.TextTruncate.AtEnd
@@ -16950,8 +17038,7 @@ function Theme.openDD(field, arrow, options, current, onPick, keep)
 	popup.ZIndex = 120
 	popup.Parent = Theme.menuHost
 	Theme.uiRoots[popup] = true
-	Instance.new("UICorner", popup).CornerRadius = Theme.Corner
-	Theme.border(popup, Theme.Window)
+	Theme.border(popup, Theme.Accent)
 
 	local state = { popup = popup, field = field, arrow = arrow, t0 = clock(),
 		dur = Theme.animOn("UIAnimDropdown") and Theme.animTime(0.18) or 0 }
@@ -17341,7 +17428,7 @@ local function createSlider(page, text, key, min, max, step, opts)
 	local track = Instance.new("TextButton")
 	track.Position = UDim2.fromOffset(0, 19)
 	track.Size = UDim2.new(1, -54, 0, 14)
-	track.BackgroundTransparency = 1
+	track.BackgroundColor3 = Theme.Border
 	track.BorderSizePixel = 0
 	track.Text = ""
 	track.AutoButtonColor = false
@@ -17350,27 +17437,26 @@ local function createSlider(page, text, key, min, max, step, opts)
 	track.Parent = holder
 
 	local inner = Instance.new("Frame")
-	inner.Position = UDim2.new(0, 4, 0.5, -2)
-	inner.Size = UDim2.new(1, -8, 0, 4)
-	inner.BackgroundColor3 = Theme.Border
+	inner.Position = UDim2.fromOffset(1, 1)
+	inner.Size = UDim2.new(1, -2, 1, -2)
+	inner.BackgroundColor3 = Theme.Elem
 	inner.BorderSizePixel = 0
 	inner.Active = false
 	inner.Parent = track
 
 	local fill = Instance.new("Frame")
-	fill.BackgroundColor3 = Theme.Accent
+	fill.BackgroundColor3 = Color3.new(1, 1, 1)
 	fill.BorderSizePixel = 0
 	fill.Active = false
 	fill.Parent = inner
-	local knob = Instance.new("Frame")
-	knob.Name = "Knob"
-	knob.AnchorPoint = Vector2.new(0.5, 0.5)
-	knob.Position = UDim2.fromScale(1, 0.5)
-	knob.Size = UDim2.fromOffset(4, 10)
-	knob.BackgroundColor3 = Theme.Text
-	knob.BorderSizePixel = 0
-	knob.Active = false
-	knob.Parent = fill
+	local fillGradient = Instance.new("UIGradient")
+	fillGradient.Rotation = 90
+	fillGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Theme.SliderTop),
+		ColorSequenceKeypoint.new(0.5, Theme.Accent),
+		ColorSequenceKeypoint.new(1, Theme.SliderBottom),
+	})
+	fillGradient.Parent = fill
 	box.Parent = track
 
 	local field = Instance.new("TextBox")
@@ -17401,10 +17487,20 @@ local function createSlider(page, text, key, min, max, step, opts)
 			Theme.fitSize(holder, h + 20)
 		end
 	end)
+	local fieldAccent = Instance.new("Frame")
+	fieldAccent.Name = "Accent"
+	fieldAccent.AnchorPoint = Vector2.new(0, 1)
+	fieldAccent.Position = UDim2.new(0, 0, 1, 0)
+	fieldAccent.Size = UDim2.new(1, 0, 0, 1)
+	fieldAccent.BackgroundColor3 = Theme.Accent
+	fieldAccent.BorderSizePixel = 0
+	fieldAccent.Visible = false
+	fieldAccent.Parent = field
 	field.MouseEnter:Connect(function() if not field:IsFocused() then fieldStroke.Color = Theme.Hover end end)
 	field.MouseLeave:Connect(function() if not field:IsFocused() then fieldStroke.Color = Theme.Border end end)
 	field.Focused:Connect(function()
 		fieldStroke.Color = Theme.Accent
+		fieldAccent.Visible = true
 		field.CursorPosition = #field.Text + 1
 		field.SelectionStart = 1
 	end)
@@ -17443,7 +17539,6 @@ local function createSlider(page, text, key, min, max, step, opts)
 		label.Text = text .. (shown and ("   " .. lt) or "")
 		label.TextTransparency = shown and 0.5 or 0
 		fill.BackgroundTransparency = shown and 0.8 or 0
-		knob.BackgroundTransparency = shown and 0.7 or 0
 		inner.BackgroundTransparency = shown and 0.5 or 0
 		box.Text = shown and lt or ""
 		box.TextTransparency = shown and 0.25 or 0
@@ -17454,6 +17549,7 @@ local function createSlider(page, text, key, min, max, step, opts)
 
 	field.FocusLost:Connect(function()
 		fieldStroke.Color = Theme.Border
+		fieldAccent.Visible = false
 		local n = tonumber((field.Text:gsub(",", "."):gsub("%s", "")))
 		if n and not lockInfo(opts) then Config[key] = snapValue(n) end
 		refreshAll()
@@ -17461,10 +17557,10 @@ local function createSlider(page, text, key, min, max, step, opts)
 
 	local function setFromX(x)
 		if lockInfo(opts) then return end
-		local width = inner.AbsoluteSize.X
+		local width = track.AbsoluteSize.X
 		if width <= 0 then return end
 
-		local a = math.clamp((x - inner.AbsolutePosition.X) / width, 0, 1)
+		local a = math.clamp((x - track.AbsolutePosition.X) / width, 0, 1)
 		local nv = snapValue(min + span * a)
 		if nv ~= Config[key] then
 			Config[key] = nv
@@ -21114,15 +21210,37 @@ function Visuals2D.createPreview(parent)
 	panel.Name = "ESPPreview"
 	panel.Position = UDim2.new(1, 4, 0, 0)
 	panel.Size = UDim2.fromOffset(W + 12, HEAD + VH + 6)
-	panel.BackgroundColor3 = Theme.Body
+	panel.BackgroundColor3 = Theme.Window
 	panel.BorderSizePixel = 0
 	panel.Active = true
 	panel.ZIndex = 0
 	panel.Visible = false
 	panel.Parent = parent
-	Theme.border(panel, Theme.Border)
+	Instance.new("UICorner", panel).CornerRadius = Theme.Corner
 	Theme.glow(panel, 8, 2, 0.45, -1)
 	P.panel = panel
+	for _, spec in ipairs({
+		{ "AccentBorder", 1, Theme.Title },
+		{ "Body", 2, Theme.Body },
+	}) do
+		local f = Instance.new("Frame")
+		f.Name = spec[1]
+		f.Position = UDim2.fromOffset(spec[2], spec[2])
+		f.Size = UDim2.new(1, -spec[2] * 2, 1, -spec[2] * 2)
+		f.BackgroundColor3 = spec[3]
+		f.BorderSizePixel = 0
+		f.ZIndex = 0
+		f.Parent = panel
+	end
+	local frameBox = Instance.new("Frame")
+	frameBox.Name = "FrameBox"
+	frameBox.Position = UDim2.fromOffset(3, 26)
+	frameBox.Size = UDim2.new(1, -6, 1, -29)
+	frameBox.BackgroundTransparency = 1
+	frameBox.BorderSizePixel = 0
+	frameBox.ZIndex = 0
+	frameBox.Parent = panel
+	Theme.border(frameBox, Theme.FrameLine)
 	local well = Instance.new("Frame")
 	well.Name = "Well"
 	well.Position = UDim2.fromOffset(6, HEAD)
@@ -26233,26 +26351,25 @@ function WorldState.avatarPanel(page)
 	local panel = Instance.new("Frame")
 	panel.Name = "AvatarView"
 	panel.Size = UDim2.fromOffset(250, 360)
-	panel.BackgroundColor3 = Theme.Body
+	panel.BackgroundColor3 = Theme.Window
 	panel.BorderSizePixel = 0
 	panel.Active = true
 	panel.Visible = false
 	panel.Parent = Theme.menuHost
 	Theme.uiRoots[panel] = true
-	Theme.border(panel, Theme.Border)
 	Theme.glow(panel, 8, 2, 0.45, 0)
 	local scale = Instance.new("UIScale")
 	scale.Parent = panel
 	local accent = Instance.new("Frame")
 	accent.Position = UDim2.fromOffset(1, 1)
 	accent.Size = UDim2.new(1, -2, 1, -2)
-	accent.BackgroundTransparency = 1
+	accent.BackgroundColor3 = Theme.Title
 	accent.BorderSizePixel = 0
 	accent.Parent = panel
 	local body = Instance.new("Frame")
 	body.Position = UDim2.fromOffset(2, 2)
 	body.Size = UDim2.new(1, -4, 1, -4)
-	body.BackgroundTransparency = 1
+	body.BackgroundColor3 = Theme.Body
 	body.BorderSizePixel = 0
 	body.Parent = accent
 	local title = Instance.new("TextLabel")
@@ -26322,7 +26439,7 @@ function WorldState.avatarPanel(page)
 	rig.Parent = body
 	Theme.roundButton(rig)
 	Theme.label(rig, 14, Theme.Text)
-	for n, color in ipairs({ Theme.FrameLine }) do
+	for n, color in ipairs({ Theme.Section, Theme.SectionShade }) do
 		local line = Instance.new("Frame")
 		line.Position = UDim2.fromOffset(6, 25 + n)
 		line.Size = UDim2.new(1, -12, 0, 1)
@@ -34719,6 +34836,16 @@ function Visuals2D.createColorButton(page, text, key)
 		Instance.new("UICorner", picker).CornerRadius = Theme.Corner
 		Theme.border(picker, Theme.Window)
 		Theme.glow(picker, 8, 2, 0.45, 99)
+		for i, color in ipairs({ Theme.Section, Theme.SectionShade }) do
+			local line = Instance.new("Frame")
+			line.Name = i == 1 and "Top" or "TopShade"
+			line.Position = UDim2.fromOffset(0, i - 1)
+			line.Size = UDim2.new(1, 0, 0, 1)
+			line.BackgroundColor3 = color
+			line.BorderSizePixel = 0
+			line.ZIndex = 101
+			line.Parent = picker
+		end
 		local pickerTitle = Instance.new("TextLabel")
 		pickerTitle.Position = UDim2.fromOffset(10, 1)
 		pickerTitle.Size = UDim2.fromOffset(190, 16)
@@ -36983,18 +37110,19 @@ function Theme.settingsHeader(page, title, subtitle)
 	local holder = Instance.new("Frame")
 	holder.Size = UDim2.new(1, 0, 0, 0)
 	holder.AutomaticSize = Enum.AutomaticSize.Y
-	holder.BackgroundTransparency = 1
+	holder.BackgroundColor3 = Theme.Elem
 	holder.BorderSizePixel = 0
 	holder.LayoutOrder = nextOrder(page); holder.Parent = page.frame
+	Theme.border(holder, Theme.Border)
 	local pad = Instance.new("UIPadding")
-	pad.PaddingTop = UDim.new(0, 0); pad.PaddingBottom = UDim.new(0, 3)
-	pad.PaddingLeft = UDim.new(0, 2); pad.PaddingRight = UDim.new(0, 2); pad.Parent = holder
+	pad.PaddingTop = UDim.new(0, 8); pad.PaddingBottom = UDim.new(0, 8)
+	pad.PaddingLeft = UDim.new(0, 9); pad.PaddingRight = UDim.new(0, 9); pad.Parent = holder
 	local layout = Instance.new("UIListLayout")
 	layout.SortOrder = Enum.SortOrder.LayoutOrder; layout.Padding = UDim.new(0, 3); layout.Parent = holder
 	local heading = Instance.new("TextLabel")
 	heading.Size = UDim2.new(1, 0, 0, 22); heading.BackgroundTransparency = 1
 	heading.Text = title; heading.TextXAlignment = Enum.TextXAlignment.Left
-	Theme.label(heading, 18); heading.Font = Theme.FontBold; heading.LayoutOrder = 1; heading.Parent = holder
+	Theme.label(heading, 20); heading.LayoutOrder = 1; heading.Parent = holder
 	holder:SetAttribute("DescText", subtitle)
 	Theme.descRows[holder] = page
 end
@@ -37061,6 +37189,16 @@ function Theme.groupBox(page, column, title)
 	box.Parent = column.frame
 	Instance.new("UICorner", box).CornerRadius = Theme.Corner
 	Theme.border(box, Theme.Border)
+	for i, color in ipairs({ Theme.Section, Theme.SectionShade }) do
+		local line = Instance.new("Frame")
+		line.Name = i == 1 and "Top" or "TopShade"
+		line.Position = UDim2.fromOffset(0, i - 1)
+		line.Size = UDim2.new(1, 0, 0, 1)
+		line.BackgroundColor3 = color
+		line.BorderSizePixel = 0
+		line.ZIndex = 2
+		line.Parent = box
+	end
 	local head = Instance.new("TextLabel")
 	head.Name = "Title"
 	head.Position = UDim2.fromOffset(8, 3)
@@ -37071,7 +37209,6 @@ function Theme.groupBox(page, column, title)
 	head.TextWrapped = true
 	head.AutomaticSize = Enum.AutomaticSize.Y
 	Theme.label(head, 15, Theme.Text)
-	head.Font = Theme.FontBold
 	head.Parent = box
 	local split = Instance.new("Frame")
 	split.Name = "TitleLine"
@@ -37241,6 +37378,11 @@ function Theme.contextMenu(at, title, specs)
 	Instance.new("UICorner", box).CornerRadius = Theme.Corner
 	Theme.border(box, Theme.Window)
 	Theme.glow(box, 6, 2, 0.4, box.ZIndex - 1)
+	for n, color in ipairs({ Theme.Section, Theme.SectionShade }) do
+		local line = Instance.new("Frame")
+		line.Position = UDim2.fromOffset(0, n - 1); line.Size = UDim2.new(1, 0, 0, 1)
+		line.BackgroundColor3 = color; line.BorderSizePixel = 0; line.ZIndex = 153; line.Parent = box
+	end
 	local layout = Instance.new("UIListLayout")
 	layout.SortOrder = Enum.SortOrder.LayoutOrder; layout.Padding = UDim.new(0, 3); layout.Parent = box
 	local pad = Instance.new("UIPadding")
@@ -38152,6 +38294,11 @@ do
 			Instance.new("UICorner", box).CornerRadius = Theme.Corner
 			Theme.border(box, Theme.Window)
 			Theme.glow(box, 6, 2, 0.4, box.ZIndex - 1)
+			for n, color in ipairs({ Theme.Section, Theme.SectionShade }) do
+				local line = Instance.new("Frame")
+				line.Position = UDim2.fromOffset(0, n - 1); line.Size = UDim2.new(1, 0, 0, 1)
+				line.BackgroundColor3 = color; line.BorderSizePixel = 0; line.ZIndex = 153; line.Parent = box
+			end
 			local boxLayout = Instance.new("UIListLayout")
 			boxLayout.SortOrder = Enum.SortOrder.LayoutOrder; boxLayout.Padding = UDim.new(0, 3); boxLayout.Parent = box
 			local boxPad = Instance.new("UIPadding")
@@ -38215,6 +38362,11 @@ do
 			Instance.new("UICorner", box).CornerRadius = Theme.Corner
 			Theme.border(box, Theme.Window)
 			Theme.glow(box, 6, 2, 0.4, box.ZIndex - 1)
+			for n, color in ipairs({ Theme.Section, Theme.SectionShade }) do
+				local line = Instance.new("Frame")
+				line.Position = UDim2.fromOffset(0, n - 1); line.Size = UDim2.new(1, 0, 0, 1)
+				line.BackgroundColor3 = color; line.BorderSizePixel = 0; line.ZIndex = 163; line.Parent = box
+			end
 			local function text(pos, size, value, sizeText, color)
 				local t = Instance.new("TextLabel")
 				t.Position = pos; t.Size = size
@@ -38964,15 +39116,19 @@ Categories[SET].active = "General Interface"
 register(function()
 	if not Config.AimMaster then
 		PillAim.Text = "Aim DISABLED"
-		PillAim.TextColor3 = Theme.Sub
+		PillAim.BackgroundColor3 = Theme.Elem
+		PillAim.TextTransparency = 0.4
 	else
 		local aimOn = Config.Enabled
 		PillAim.Text = aimOn and "Aim ON" or "Aim OFF"
-		PillAim.TextColor3 = aimOn and Theme.Accent or Theme.DangerText
+		PillAim.BackgroundColor3 = aimOn and Theme.Accent or Theme.Off
+		PillAim.TextTransparency = 0
 	end
 	WindowScale.Scale = Config.UIScale
 	local winT = 1 - Config.WindowOpacity
 	Window.BackgroundTransparency = winT
+	Window.AccentBorder.BackgroundTransparency = winT
+	Body.BackgroundTransparency = winT
 end)
 
 PillAim.MouseButton1Click:Connect(function()
