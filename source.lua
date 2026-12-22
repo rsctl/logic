@@ -14794,7 +14794,7 @@ Theme.help = {
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
 	AvatarAnimations = "Uses the loaded avatar's movement pack (idle, walk, run, jump, fall, climb, swim). On your character it is set in your own Animate script, the way Roblox applies animation packs, so other players see it too. If the game does not allow animation packs, the loaded animations are played over your movement. Tool and emote animations are never replaced.",
 	PlayerAliasAnimations = "Players changed with Player Spoofer and fake players move with the animation pack of the avatar they wear. Off: they keep the game's animations. Separate from Load Animations of your own avatar.",
-	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Each part keeps its own shape and joints and follows your real joints every frame; while you hold a tool the loaded hand is placed on your real grip so the tool stays in its hand, and tools are never modified. Turn off to use the loaded user's own scales.",
+	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales, the way Roblox does. Every package (Man, Woman, Rthro...) keeps its own shape and its own joints, with no stretching. While you hold something the loaded arm bends to reach your real hand, so the tool stays in place. Turn it off to use the scales of the user you loaded.",
 	PlayerAliasKeepProportions = "On: the loaded avatar is rebuilt with the body scales of the player you replace, the way Roblox scales avatars, with no stretching. Off: it keeps the scales of the user you loaded.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
 	WWaypointSelected = "Choose the destination used by Teleport To Selected. Double-click a saved entry to travel there.",
@@ -21450,7 +21450,7 @@ function WorldState.avatarBuild(desc, rig)
 	task.spawn(function()
 		local ok, model = pcall(function() return Players:CreateHumanoidModelFromDescriptionAsync(desc, rigType) end)
 		if ok and typeof(model) == "Instance" then
-			if state.late then model:Destroy() else state.model = model end
+			if state.late then model:Destroy() else state.model = WorldState.avatarSkeleton(model) end
 		end
 		state.done = true
 	end)
@@ -21459,7 +21459,7 @@ function WorldState.avatarBuild(desc, rig)
 	if state.model then return state.model end
 	state.late = true
 	local ok, model = pcall(Players.CreateHumanoidModelFromDescription, Players, desc, rigType)
-	if ok and typeof(model) == "Instance" then return model end
+	if ok and typeof(model) == "Instance" then return WorldState.avatarSkeleton(model) end
 	return nil
 end
 
@@ -21629,7 +21629,7 @@ function WorldState.avatarLegacy(userId, label)
 	end
 	local hum = Instance.new("Humanoid")
 	hum.Parent = model
-	return model
+	return WorldState.avatarSkeleton(model)
 end
 
 function WorldState.avatarFetch(userId, label)
@@ -22186,67 +22186,136 @@ function WorldState.avatarWeldRig(copy, char)
 	return links
 end
 
+-- Every R15 look gets one plain Motor6D per joint, built from its own rig attachments. Roblox now spawns
+-- characters with AnimationConstraints instead, and old appearance models come with no joints or root at all.
+function WorldState.avatarSkeleton(model)
+	local lower = model:FindFirstChild("LowerTorso")
+	if not (lower and lower:IsA("BasePart") and model:FindFirstChild("UpperTorso")) then return model end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local root = model:FindFirstChild("HumanoidRootPart")
+	local hip = lower:FindFirstChild("RootRigAttachment")
+	if not root and hum and hip and hip:IsA("Attachment") then
+		root = Instance.new("Part")
+		root.Name = "HumanoidRootPart"
+		root.Size = Vector3.new(2, 2, 1)
+		root.Transparency = 1
+		root.CanCollide = false
+		local att = Instance.new("Attachment")
+		att.Name = "RootRigAttachment"
+		att.CFrame = CFrame.new(0, -1, 0)
+		att.Parent = root
+		root.CFrame = lower.CFrame * hip.CFrame * att.CFrame:Inverse()
+		root.Parent = model
+		local floor
+		for _, name in ipairs({ "LeftFoot", "RightFoot" }) do
+			local foot = model:FindFirstChild(name)
+			if foot and foot:IsA("BasePart") then
+				local y = root.CFrame:PointToObjectSpace(foot.Position).Y - foot.Size.Y * 0.5
+				floor = math.min(floor or y, y)
+			end
+		end
+		if floor then hum.HipHeight = math.max(-1 - floor, 0) end
+	end
+	local motors, limits = {}, {}
+	for _, j in ipairs(model:GetDescendants()) do
+		if not j:FindFirstAncestorWhichIsA("Accoutrement") then
+			if j:IsA("Motor6D") then
+				if j.Part1 then motors[j.Part1] = j end
+			elseif j:IsA("Constraint") or j:IsA("NoCollisionConstraint") then
+				limits[#limits + 1] = j
+			end
+		end
+	end
+	for _, spec in ipairs(WorldState.avatarChain) do
+		local base, part, joint = model:FindFirstChild(spec[1]), model:FindFirstChild(spec[2]), spec[3]
+		if base and part and base:IsA("BasePart") and part:IsA("BasePart") then
+			local motor = motors[part]
+			if not (motor and motor.Part0 == base) then
+				local c0, c1 = WorldState.avatarAnchor(base, joint), WorldState.avatarAnchor(part, joint)
+				if not (c0 and c1) then c0, c1 = base.CFrame:ToObjectSpace(part.CFrame), CFrame.new() end
+				if motor then motor:Destroy() end
+				motor = Instance.new("Motor6D")
+				motor.Name = joint
+				motor.Part0, motor.Part1 = base, part
+				motor.C0, motor.C1 = c0, c1
+				motor.Parent = part
+			end
+		end
+	end
+	if #limits > 0 then
+		-- points at the joints that were just replaced
+		for _, d in ipairs(hum and hum:GetDescendants() or {}) do
+			if d.ClassName == "HumanoidRigDescription" then limits[#limits + 1] = d end
+		end
+	end
+	for _, j in ipairs(limits) do j:Destroy() end
+	return model
+end
+
+-- The live joints of a character, whichever kind the game uses.
+function WorldState.avatarLiveJoints(char)
+	local out = {}
+	for _, j in ipairs(char:GetDescendants()) do
+		local class = j.ClassName
+		if class == "Motor6D" then
+			if j.Part1 and j.Part1.Parent == char then out[j.Part1.Name] = j end
+		elseif class == "AnimationConstraint" then
+			local a, b = j.Attachment0, j.Attachment1
+			if a and b and b.Parent and b.Parent.Parent == char then out[b.Parent.Name] = j end
+		end
+	end
+	return out
+end
+
 function WorldState.avatarChainRig(copy, char, hum, copyHum, copyRoot, root)
-	local vis, real = {}, {}
+	local vis = {}
 	for _, m in ipairs(copy:GetDescendants()) do
 		if m:IsA("Motor6D") and m.Part1 and WorldState.avatarWeldAt[m.Part1.Name] and not m:FindFirstAncestorWhichIsA("Accoutrement") then
 			vis[m.Part1.Name] = m
 		end
 	end
-	for _, m in ipairs(char:GetDescendants()) do
-		if m:IsA("Motor6D") and m.Part1 and m.Part1.Parent == char and WorldState.avatarWeldAt[m.Part1.Name] then real[m.Part1.Name] = m end
-	end
-	local posed = {}
-	for name in pairs(WorldState.avatarWeldAt) do
-		local v, r = vis[name], real[name]
-		if not (v and v.Part0) then return nil end
-		if not (r and r.Part0 and v.Part0.Name == r.Part0.Name) then
-			local p0, p1 = char:FindFirstChild(v.Part0.Name), char:FindFirstChild(name)
-			local a0 = p0 and p0:FindFirstChild(v.Name .. "RigAttachment")
-			local a1 = p1 and p1:FindFirstChild(v.Name .. "RigAttachment")
-			if not (a0 and a1 and a0:IsA("Attachment") and a1:IsA("Attachment") and p0:IsA("BasePart") and p1:IsA("BasePart")) then return nil end
-			posed[name] = { p0 = p0, p1 = p1, a0 = a0, a1 = a1 }
-		end
-	end
 	local keep = {}
-	for _, m in pairs(vis) do keep[m] = true end
+	for _, spec in ipairs(WorldState.avatarChain) do
+		local v, base, part = vis[spec[2]], char:FindFirstChild(spec[1]), char:FindFirstChild(spec[2])
+		if not (v and v.Part0 and v.Part0.Name == spec[1] and base and part and base:IsA("BasePart") and part:IsA("BasePart")) then return nil end
+		keep[v] = true
+	end
 	for _, j in ipairs(copy:GetDescendants()) do
 		if not j:FindFirstAncestorWhichIsA("Accoutrement") and not keep[j]
 			and (j:IsA("JointInstance") or j:IsA("Constraint") or j:IsA("WeldConstraint")) then j:Destroy() end
 	end
 	WorldState.avatarSkinPart(copyRoot)
 	copyRoot.Transparency = 1
-	local lift = (copyHum.HipHeight + copyRoot.Size.Y * 0.5) - (hum.HipHeight + root.Size.Y * 0.5)
+	local mine, theirs = copyHum.HipHeight + copyRoot.Size.Y * 0.5, hum.HipHeight + root.Size.Y * 0.5
+	local lift = mine - theirs
 	copyRoot.CFrame = root.CFrame * CFrame.new(0, lift, 0)
 	local rootWeld = Instance.new("Weld")
 	rootWeld.Name = "LogicSkinRoot"
 	rootWeld.Part0, rootWeld.Part1 = root, copyRoot
 	rootWeld.C0 = CFrame.new(0, lift, 0)
 	rootWeld.Parent = copyRoot
-	local chain, links = {}, {}
-	for name, joint in pairs(WorldState.avatarWeldAt) do
-		local part, target = copy:FindFirstChild(name), char:FindFirstChild(name)
-		if not (part and target) then return nil end
+	local live = WorldState.avatarLiveJoints(char)
+	local chain, links, byName = {}, {}, {}
+	for _, spec in ipairs(WorldState.avatarChain) do
+		local name = spec[2]
+		local part, target, v = copy:FindFirstChild(name), char:FindFirstChild(name), vis[name]
 		WorldState.avatarSkinPart(part)
-		local a = target:FindFirstChild(joint .. "RigAttachment")
-		local b = part:FindFirstChild(joint .. "RigAttachment")
-		local c0, c1 = CFrame.new(), CFrame.new()
-		if a and b and a:IsA("Attachment") and b:IsA("Attachment") then c0, c1 = a.CFrame, b.CFrame end
+		local joint = WorldState.avatarWeldAt[name]
+		local a, b = WorldState.avatarAnchor(target, joint), WorldState.avatarAnchor(part, joint)
+		local c0, c1 = a and b and a or CFrame.new(), a and b or CFrame.new()
 		local weld = Instance.new("Weld")
 		weld.Name = "LogicSkinWeld"
 		weld.Part0, weld.Part1 = target, part
 		weld.C0, weld.C1 = c0, c1
 		weld.Enabled = false
 		weld.Parent = part
-		local r, v = real[name], vis[name]
-		local entry
-		if posed[name] then
-			entry = posed[name]
-			entry.pose, entry.vis = true, v
-		else
-			pcall(function() v.Transform = r.Transform end)
-			entry = { real = r, vis = v, c0 = r.C0, c1 = r.C1 }
+		local base, real = char:FindFirstChild(spec[1]), live[name]
+		local a0, a1 = WorldState.avatarAnchor(base, spec[3]), WorldState.avatarAnchor(target, spec[3])
+		if not (a0 and a1) then
+			if real then a0, a1 = real.C0, real.C1 else a0, a1 = v.C0, v.C1 end
 		end
+		local entry = { name = name, base = spec[1], vis = v, c0 = v.C0, c1 = v.C1, p0 = base, p1 = target, a0 = a0, a1 = a1,
+			real = real, from = real and real.C0.Position or a0.Position, root = spec[1] == "HumanoidRootPart", pose = CFrame.new() }
 		if name == "RightHand" or name == "LeftHand" then
 			local side = name == "RightHand" and "Right" or "Left"
 			local ga = target:FindFirstChild(side .. "GripAttachment")
@@ -22262,29 +22331,172 @@ function WorldState.avatarChainRig(copy, char, hum, copyHum, copyRoot, root)
 			grip.Enabled = false
 			grip.Parent = part
 			entry.grip, entry.hand, entry.gripName = grip, target, side .. "Grip"
+			entry.snap = grip.C0 * grip.C1:Inverse()
+			entry.side, entry.reach = side, 0
 		end
-		chain[#chain + 1] = entry
+		chain[#chain + 1], byName[name] = entry, entry
 		links[#links + 1] = { part = part, target = target, weld = weld }
 	end
-	return { chain = chain, links = links, rootWeld = rootWeld }
+	return { chain = chain, links = links, rootWeld = rootWeld, byName = byName, lift = CFrame.new(0, lift, 0),
+		stride = theirs > 0.1 and math.clamp(mine / theirs, 0.4, 2.5) or 1 }
 end
 
+-- True when this joint still drives the part, so its Transform can be used as it is.
+function WorldState.avatarDrives(j)
+	local r = j.real
+	if not (r and r.Parent and r.Enabled) then return false end
+	if r.ClassName == "AnimationConstraint" and not (r.IsKinematic and r.Attachment0 and r.Attachment1) then return false end
+	return r.Part0 == j.p0 and r.Part1 == j.p1
+end
+
+-- Only a body that really came apart is followed part by part; a stun or ragdoll keeps its joints together.
 function WorldState.avatarChainLoose(rig)
 	local h = rig.hum
-	if not h.Parent or h.Health <= 0 or not rig.root.Parent then return true end
+	if not h.Parent or not rig.root.Parent then return true end
+	local dead = h.Health <= 0
 	for _, j in ipairs(rig.chain) do
-		if j.pose then
-			if not (j.p0.Parent and j.p1.Parent and j.a0.Parent and j.a1.Parent) then return true end
-		else
-			local r = j.real
-			if not r.Parent or not r.Enabled or not r.Part0 or not r.Part1 then return true end
+		if not (j.p0.Parent and j.p1.Parent) then return true end
+		if dead or not WorldState.avatarDrives(j) then
+			local gap = (j.p0.CFrame * j.a0).Position - (j.p1.CFrame * j.a1).Position
+			if gap.Magnitude > (j.root and 6 or 1.2) then return true end
 		end
 	end
 	return false
 end
 
+-- How far the live joint is from its rest pose, in the joint's own space.
+function WorldState.avatarJointPose(j, stride)
+	local t
+	if WorldState.avatarDrives(j) then
+		local r = j.real
+		local c0, c1 = r.C0, r.C1
+		t = r.Transform
+		if c0 ~= j.a0 then t = (j.a0:Inverse() * c0).Rotation * t end
+		if c1 ~= j.a1 then t = t * (c1:Inverse() * j.a1).Rotation end
+		if j.root then t = t + j.a0.Rotation:Inverse() * (c0.Position - j.from) end
+	else
+		t = (j.p0.CFrame * j.a0):Inverse() * (j.p1.CFrame * j.a1)
+		if not j.root then t = t.Rotation end
+	end
+	if j.root and stride ~= 1 then t = CFrame.new(t.Position * stride) * t.Rotation end
+	return t
+end
+
+-- What a hand is holding: a normal tool grip, or whatever else the game joined to it.
+function WorldState.avatarHeld(j, char, model, now)
+	local tool = j.hand:FindFirstChild(j.gripName)
+	if tool and tool:IsA("JointInstance") and tool.Part1 then return tool.Part1 end
+	if now < (j.lookAt or 0) then return j.other and j.other.Parent and j.other or nil end
+	j.lookAt, j.other = now + 0.2, nil
+	local ok, joints = pcall(j.hand.GetJoints, j.hand)
+	for _, w in ipairs(ok and joints or {}) do
+		if w:IsA("JointInstance") or w:IsA("WeldConstraint") then
+			local other = w.Part0 == j.hand and w.Part1 or w.Part0
+			if other and other ~= j.hand and other.Parent and not other:IsDescendantOf(model)
+				and not (other.Parent == char and (WorldState.avatarLimbs[other.Name] or other.Name == "HumanoidRootPart"))
+				and not other:FindFirstAncestorWhichIsA("Accoutrement") and w.Enabled ~= false then
+				j.other = other
+				return other
+			end
+		end
+	end
+	return nil
+end
+
+function WorldState.avatarTurn(from, to)
+	local axis = from:Cross(to)
+	local size = axis.Magnitude
+	if size < 1e-6 then return CFrame.new() end
+	return CFrame.fromAxisAngle(axis / size, math.atan2(size, from:Dot(to)))
+end
+
+-- Bends the loaded arm at its own shoulder and elbow so its hand arrives where the real hand is. Arms of
+-- different packages have different lengths; this keeps them joined and in shape instead of leaving a gap.
+function WorldState.avatarReach(by, pose, side, goal, weight, slack)
+	local sh, el, wr = by[side .. "UpperArm"], by[side .. "LowerArm"], by[side .. "Hand"]
+	local torso, upper, lower, hand = pose[sh.base], pose[sh.name], pose[el.name], pose[wr.name]
+	local s, e, w = (upper * sh.c1).Position, (upper * el.c0).Position, (lower * wr.c0).Position
+	local first, second = e - s, w - e
+	local l1, l2 = first.Magnitude, second.Magnitude
+	if l1 < 0.05 or l2 < 0.05 then return end
+	local want = hand:Lerp(goal, weight)
+	local span = (want * wr.c1).Position - s
+	local dist = span.Magnitude
+	if dist < 0.001 then return end
+	local dir = span / dist
+	local reach = math.clamp(dist, math.abs(l1 - l2) + 0.02, l1 + l2 - 0.005)
+	s = s + dir * math.clamp(dist - reach, -slack, slack)
+	local bend = first - dir * first:Dot(dir)
+	if bend.Magnitude < 0.02 then
+		bend = torso:VectorToWorldSpace(Vector3.new(0, -1, 0.6))
+		bend = bend - dir * bend:Dot(dir)
+		if bend.Magnitude < 0.02 then
+			bend = torso:VectorToWorldSpace(Vector3.new(1, 0, 0))
+			bend = bend - dir * bend:Dot(dir)
+		end
+	end
+	local along = (l1 * l1 + reach * reach - l2 * l2) / (2 * reach)
+	local elbow = s + dir * along + bend.Unit * math.sqrt(math.max(l1 * l1 - along * along, 0))
+	local turned = WorldState.avatarTurn(first, elbow - s) * upper.Rotation
+	upper = CFrame.new(s - turned:VectorToWorldSpace(sh.c1.Position)) * turned
+	turned = WorldState.avatarTurn(second, s + dir * reach - elbow) * lower.Rotation
+	lower = CFrame.new(elbow - turned:VectorToWorldSpace(el.c1.Position)) * turned
+	sh.pose = (torso * sh.c0):Inverse() * upper * sh.c1
+	el.pose = ((upper * el.c0):Inverse() * lower * el.c1).Rotation
+	wr.pose = ((lower * wr.c0):Inverse() * want * wr.c1).Rotation
+end
+
+function WorldState.avatarFollow(char, model, rig)
+	local now = clock()
+	if now >= (rig.scanAt or 0) then
+		rig.scanAt = now + 1
+		for _, j in ipairs(rig.chain) do
+			if not WorldState.avatarDrives(j) then
+				local live = WorldState.avatarLiveJoints(char)
+				for _, k in ipairs(rig.chain) do k.real = live[k.name] or k.real end
+				break
+			end
+		end
+	end
+	for _, j in ipairs(rig.chain) do j.pose = WorldState.avatarJointPose(j, rig.stride) end
+	local right, left = rig.byName.RightHand, rig.byName.LeftHand
+	local held, busy = {}, false
+	for _, j in ipairs({ right, left }) do
+		local item = WorldState.avatarHeld(j, char, model, now)
+		held[j] = item
+		if (item ~= nil) ~= j.held then
+			j.held = item ~= nil
+			j.vis.Enabled = not j.held
+			j.grip.Enabled = j.held
+		end
+	end
+	for _, j in ipairs({ right, left }) do
+		local other = held[j == right and left or right]
+		local near = other ~= nil and (j.hand.Position - other.Position).Magnitude < 3.5 + math.min(other.Size.Magnitude * 0.5, 2)
+		j.reach = held[j] and 1 or math.clamp(j.reach + (near and 0.12 or -0.12), 0, 1)
+		if j.reach > 0 then busy = true end
+	end
+	if busy then
+		local pose, real = { HumanoidRootPart = rig.lift }, { HumanoidRootPart = CFrame.new() }
+		for _, j in ipairs(rig.chain) do
+			pose[j.name] = pose[j.base] * j.c0 * j.pose * j.c1:Inverse()
+			if WorldState.avatarDrives(j) then
+				real[j.name] = real[j.base] * j.real.C0 * j.real.Transform * j.real.C1:Inverse()
+			else
+				real[j.name] = real[j.base] * j.p0.CFrame:ToObjectSpace(j.p1.CFrame)
+			end
+		end
+		for _, j in ipairs({ right, left }) do
+			if j.reach > 0 then
+				WorldState.avatarReach(rig.byName, pose, j.side, real[j.name] * j.snap, j.reach, held[j] and 0.6 or 0.25)
+			end
+		end
+	end
+	for _, j in ipairs(rig.chain) do j.vis.Transform = j.pose end
+end
+
 function WorldState.avatarSync()
-	for _, rec in pairs(WorldState.avatar.applied) do
+	for char, rec in pairs(WorldState.avatar.applied) do
 		local rig = rec.rig
 		if rig and rig.chain and rec.model and rec.model.Parent then
 			local loose = WorldState.avatarChainLoose(rig)
@@ -22292,74 +22504,13 @@ function WorldState.avatarSync()
 				rig.loose = loose
 				for _, j in ipairs(rig.chain) do
 					j.vis.Enabled = not loose
-					if j.grip then j.grip.Enabled, j.held = false, nil end
+					if j.grip then j.grip.Enabled, j.held = false, false end
 				end
 				for _, l in ipairs(rig.links) do l.weld.Enabled = loose end
 			end
-			if not loose then
-				for _, j in ipairs(rig.chain) do
-					if j.grip then
-						local tool = j.hand:FindFirstChild(j.gripName)
-						local held = tool ~= nil and tool:IsA("JointInstance") and tool.Part1 ~= nil
-						if held ~= j.held then
-							j.held = held
-							j.vis.Enabled = not held
-							j.grip.Enabled = held
-						end
-					end
-				end
-				for _, j in ipairs(rig.chain) do
-					if j.pose then
-						j.vis.Transform = ((j.p0.CFrame * j.a0.CFrame):Inverse() * (j.p1.CFrame * j.a1.CFrame)).Rotation
-					else
-						local r = j.real
-						local t = r.Transform
-						local c0, c1 = r.C0, r.C1
-						if c0 ~= j.c0 then t = (j.c0:Inverse() * c0).Rotation * t end
-						if c1 ~= j.c1 then t = t * (j.c1:Inverse() * c1).Rotation:Inverse() end
-						j.vis.Transform = t
-					end
-				end
-			end
+			if not loose then WorldState.avatarFollow(char, rec.model, rig) end
 		end
 	end
-end
-
-function WorldState.avatarRetarget(rec, rig, joint)
-	if rig.retargeted[joint] or not joint.Parent or (rec.model and joint:IsDescendantOf(rec.model)) then return end
-	if not (joint:IsA("JointInstance") or joint:IsA("WeldConstraint")) then return end
-	local ok, p0, p1 = pcall(function() return joint.Part0, joint.Part1 end)
-	if not (ok and p0 and p1) then return end
-	local twin = rig.twinOf
-	local side, realPart, other
-	if twin[p0] and not twin[p1] and p1.Name ~= "HumanoidRootPart" then
-		side, realPart, other = "Part0", p0, p1
-	elseif twin[p1] and not twin[p0] and p0.Name ~= "HumanoidRootPart" then
-		side, realPart, other = "Part1", p1, p0
-	else
-		return
-	end
-	if rig.skip[other] then return end
-	local visual = twin[realPart]
-	local entry = { side = side, real = realPart, visual = visual }
-	if joint:IsA("JointInstance") then
-		local key = side == "Part0" and "C0" or "C1"
-		local c = joint[key]
-		local fresh = c
-		for _, att in ipairs(realPart:GetChildren()) do
-			if att:IsA("Attachment") and (att.CFrame.Position - c.Position).Magnitude < 0.001 then
-				local twinAtt = visual:FindFirstChild(att.Name)
-				if twinAtt and twinAtt:IsA("Attachment") then fresh = twinAtt.CFrame * (att.CFrame:Inverse() * c) end
-				break
-			end
-		end
-		entry.key, entry.c, entry.fresh = key, c, fresh
-		joint[side] = visual
-		joint[key] = fresh
-	else
-		joint[side] = visual
-	end
-	rig.retargeted[joint] = entry
 end
 
 function WorldState.avatarUnretarget(rig)
@@ -22382,6 +22533,7 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 		if not (target and target:IsA("BasePart")) then return false end
 	end
 	local copy = WorldState.avatarKeep(source)
+	if copy then WorldState.avatarSkeleton(copy) end
 	local copyRoot = copy and copy:FindFirstChild("HumanoidRootPart")
 	local copyHum = copy and copy:FindFirstChildOfClass("Humanoid")
 	if not (copyRoot and copyRoot:IsA("BasePart") and copyHum and copy:FindFirstChild("UpperTorso")) then
@@ -22427,7 +22579,7 @@ function WorldState.avatarDressRig(char, hum, source, look, rec)
 		copyRoot.CFrame = root.CFrame
 	end
 	local rig = { root = root, copy = copyRoot, hum = hum, body = copyHum, links = links, welded = true, extras = {},
-		chain = built and built.chain, retargeted = {}, twinOf = {}, skip = {} }
+		chain = built and built.chain, byName = built and built.byName, lift = built and built.lift, stride = built and built.stride, retargeted = {}, twinOf = {}, skip = {} }
 	for _, link in ipairs(links) do rig.twinOf[link.target] = link.part end
 	rec.rig = rig
 	local twin = {}
@@ -24064,6 +24216,7 @@ function WorldState.avatarFromCharacter(char)
 	look.Name = LocalPlayer.Name
 	look:SetAttribute("User", LocalPlayer.Name)
 	look:SetAttribute("Source", "Character")
+	WorldState.avatarSkeleton(look)
 	if desc then pcall(WorldState.avatarTag, look, desc) end
 	return look, desc
 end
@@ -24864,6 +25017,7 @@ function WorldState.avatarRig(look, rig)
 	end
 	WorldState.avatarScrub(model)
 	if rig ~= "R6" and model:FindFirstChild("UpperTorso") then
+		pcall(WorldState.avatarSkeleton, model)
 		pcall(WorldState.avatarFitPreview, model, look)
 	end
 	pcall(WorldState.avatarSolve, model)
