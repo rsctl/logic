@@ -21,6 +21,170 @@ local Auth = {
 }
 local authRequest
 
+-- Loading picture: a logic gate fed by two inputs. It morphs through AND, OR, XOR and NAND, and the
+-- signal that comes out is the real result of what goes in. It always ends as a lit AND, the Logic logo.
+function Auth.gate(plot, accent, bright, dim, back, z)
+	local function rect(name, x, y, w, h, color, layer)
+		local f = Instance.new("Frame")
+		f.Name = name
+		f.AnchorPoint = Vector2.new(0, 0.5)
+		f.Position = UDim2.fromOffset(x, y)
+		f.Size = UDim2.fromOffset(w, h)
+		f.BackgroundColor3 = color
+		f.BorderSizePixel = 0
+		f.ZIndex = layer
+		f.Parent = plot
+		return f
+	end
+	local function node(x, y, size, layer)
+		local f = rect("Node", x, y, size, size, back, layer)
+		f.AnchorPoint = Vector2.new(0.5, 0.5)
+		Instance.new("UICorner", f).CornerRadius = UDim.new(1, 0)
+		local s = Instance.new("UIStroke")
+		s.Color = dim
+		s.Thickness = 2
+		s.Parent = f
+		return { f = f, s = s }
+	end
+	local function wire(x, y, w)
+		rect("Wire", x, y, w, 2, dim, z)
+		return { f = rect("Signal", x, y, 0, 2, accent, z + 1), w = w }
+	end
+	-- outlines, clockwise from the top left corner: 10 pieces to the nose, 10 back, 8 along the inputs
+	local function curve(ax, ay, bx, by, cx, cy, t)
+		local u = 1 - t
+		return u * u * ax + 2 * u * t * bx + t * t * cx, u * u * ay + 2 * u * t * by + t * t * cy
+	end
+	local flat, round = {}, {}
+	for i = 0, 28 do
+		local side = i <= 20 and (i <= 10 and i or 20 - i) / 10 or nil
+		local ax, ay, ox, oy
+		if side then
+			local along = side * (13 + 7 * math.pi)
+			if along <= 13 then
+				ax, ay = 29 + along, 12
+			else
+				local a = (along - 13) / 14
+				ax, ay = 42 + math.sin(a) * 14, 26 - math.cos(a) * 14
+			end
+			ox, oy = curve(26, 12, 46, 11, 56, 26, side)
+			if i > 10 then ay, oy = 52 - ay, 52 - oy end
+		else
+			local t = (i - 20) / 8
+			ax, ay = 29, 40 - 28 * t
+			ox, oy = curve(26, 40, 33, 26, 26, 12, t)
+		end
+		flat[i + 1], round[i + 1] = { ax, ay }, { ox, oy }
+	end
+	-- Path2D draws smooth lines; small rotated pieces are the fallback where it does not exist
+	local function outline(count, closed)
+		local ok, path = pcall(function()
+			local made = Instance.new("Path2D")
+			made.Name = "Gate"
+			made.Thickness = 2
+			made.Closed = closed
+			made.ZIndex = z + 2
+			made:SetControlPoints({ Path2DControlPoint.new(UDim2.fromScale(0, 0)), Path2DControlPoint.new(UDim2.fromScale(1, 1)) })
+			made.Parent = plot
+			return made
+		end)
+		if ok and path then
+			return {
+				draw = function(points)
+					local list = {}
+					for i, q in ipairs(points) do list[i] = Path2DControlPoint.new(UDim2.fromScale(q[1] / 84, q[2] / 52)) end
+					path:SetControlPoints(list)
+				end,
+				paint = function(color, hidden)
+					path.Color3 = color
+					path.Transparency = hidden
+				end,
+			}
+		end
+		local pieces = {}
+		for i = 1, closed and count or count - 1 do
+			pieces[i] = rect("Gate", 0, 0, 2, 2, dim, z + 2)
+			pieces[i].AnchorPoint = Vector2.new(0.5, 0.5)
+		end
+		return {
+			draw = function(points)
+				for i, f in ipairs(pieces) do
+					local q, n = points[i], points[i % #points + 1]
+					local dx, dy = n[1] - q[1], n[2] - q[2]
+					f.Position = UDim2.fromScale((q[1] + n[1]) / 168, (q[2] + n[2]) / 104)
+					f.Size = UDim2.fromOffset(math.ceil(math.sqrt(dx * dx + dy * dy)) + 1, 2)
+					f.Rotation = math.deg(math.atan2(dy, dx))
+				end
+			end,
+			paint = function(color, hidden)
+				for _, f in ipairs(pieces) do
+					f.BackgroundColor3 = color
+					f.BackgroundTransparency = hidden
+				end
+			end,
+		}
+	end
+	local body, extra = outline(28, true), outline(9, false)
+	local top, bottom, out = wire(14, 18, 14), wire(14, 34, 14), wire(57, 26, 13)
+	local inA, inB, outNode = node(11, 18, 5, z + 3), node(11, 34, 5, z + 3), node(73, 26, 5, z + 3)
+	local bubble = node(60, 26, 3, z + 3)
+	-- shape 0 is flat (AND), 1 is curved (OR). Each gate shows one input that gives 0 and one that gives 1.
+	local steps = {
+		{ 0, 0, 0, true, false }, { 0, 0, 0, true, true },
+		{ 1, 0, 0, false, false }, { 1, 0, 0, false, true },
+		{ 1, 1, 0, true, true }, { 1, 1, 0, true, false },
+		{ 0, 0, 1, true, true }, { 0, 0, 1, false, true },
+	}
+	local result = {
+		function(a, b) return a and b end, function(a, b) return a or b end,
+		function(a, b) return a ~= b end, function(a, b) return not (a and b) end,
+	}
+	local s = { shape = 0, double = 0, bubble = 0, a = 0, b = 0, g = 0, o = 0 }
+	local clockAt, drawn = 0, nil
+	return function(dt, finished)
+		dt = math.min(dt, 0.1)
+		clockAt += dt
+		local index = finished and 2 or math.floor(clockAt / 0.62) % #steps + 1
+		local step = steps[index]
+		local function chase(key, goal, speed)
+			local v = s[key] + (goal - s[key]) * math.min(1, dt * speed)
+			s[key] = math.abs(goal - v) < 0.004 and goal or v
+		end
+		chase("shape", step[1], 13)
+		chase("double", step[2], 13)
+		chase("bubble", step[3], 13)
+		chase("a", step[4] and 1 or 0, 15)
+		chase("b", step[5] and 1 or 0, 15)
+		-- the gate answers to what has arrived, and the output to what the gate says
+		local on = result[math.floor((index - 1) / 2) + 1](s.a > 0.85, s.b > 0.85)
+		chase("g", on and 1 or 0, 16)
+		chase("o", s.g > 0.7 and 1 or 0, 16)
+		if drawn ~= s.shape then
+			drawn = s.shape
+			local shape, second = {}, {}
+			for i = 1, 29 do
+				local x = flat[i][1] + (round[i][1] - flat[i][1]) * s.shape
+				local y = flat[i][2] + (round[i][2] - flat[i][2]) * s.shape
+				if i < 29 then shape[i] = { x, y } end
+				if i > 20 then second[i - 20] = { x - 4, y } end
+			end
+			body.draw(shape)
+			extra.draw(second)
+		end
+		local lit = dim:Lerp(accent, 0.35 + 0.65 * s.g)
+		body.paint(lit, 0)
+		extra.paint(lit, 1 - s.double)
+		bubble.f.BackgroundTransparency = 1 - s.bubble
+		bubble.s.Transparency = 1 - s.bubble
+		bubble.s.Color = lit
+		for _, w in ipairs({ { top, s.a }, { bottom, s.b }, { out, s.o } }) do w[1].f.Size = UDim2.fromOffset(w[1].w * w[2], 2) end
+		for _, n in ipairs({ { inA, s.a }, { inB, s.b }, { outNode, s.o } }) do
+			n[1].s.Color = dim:Lerp(accent, n[2])
+			n[1].f.BackgroundColor3 = back:Lerp(bright, n[2])
+		end
+	end
+end
+
 local Gui = Game.CoreGui
 local clock = os.clock
 local sqrt = math.sqrt
@@ -46,7 +210,7 @@ do
 	local card = Instance.new("Frame")
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.fromScale(0.5, 0.5)
-	card.Size = UDim2.fromOffset(264, 76)
+	card.Size = UDim2.fromOffset(296, 76)
 	card.BackgroundColor3 = body
 	card.BorderSizePixel = 0
 	card.ZIndex = 2
@@ -72,7 +236,7 @@ do
 	end
 	local plot = Instance.new("Frame")
 	plot.Position = UDim2.fromOffset(12, 12)
-	plot.Size = UDim2.fromOffset(52, 52)
+	plot.Size = UDim2.fromOffset(84, 52)
 	plot.BackgroundColor3 = well
 	plot.BorderSizePixel = 0
 	plot.ZIndex = 3
@@ -81,24 +245,11 @@ do
 	local plotEdge = Instance.new("UIStroke")
 	plotEdge.Color = line
 	plotEdge.Parent = plot
-	local dots = {}
-	for i = 1, 40 do
-		local dot = Instance.new("Frame")
-		dot.AnchorPoint = Vector2.new(0.5, 0.5)
-		dot.Position = UDim2.fromScale(0.5, 0.5)
-		dot.Size = UDim2.fromOffset(i == 1 and 5 or 3, i == 1 and 5 or 3)
-		dot.BackgroundColor3 = i == 1 and text or accent
-		dot.BackgroundTransparency = i == 1 and 0 or math.min(0.94, 0.08 + ((i - 1) / 40) ^ 0.8 * 0.88)
-		dot.BorderSizePixel = 0
-		dot.ZIndex = 4
-		dot.Parent = plot
-		Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
-		dots[i] = dot
-	end
+	local gate = Auth.gate(plot, accent, text, border, well, 4)
 	for _, spec in ipairs({ { "Logic", 13, 15, title }, { "Starting...", 31, 13, sub } }) do
 		local l = Instance.new("TextLabel")
-		l.Position = UDim2.fromOffset(76, spec[2])
-		l.Size = UDim2.new(1, -90, 0, 16)
+		l.Position = UDim2.fromOffset(108, spec[2])
+		l.Size = UDim2.new(1, -122, 0, 16)
 		l.BackgroundTransparency = 1
 		l.Text = spec[1]
 		l.Font = Enum.Font.SourceSans
@@ -110,8 +261,8 @@ do
 		l.Parent = card
 	end
 	local track = Instance.new("Frame")
-	track.Position = UDim2.fromOffset(76, 55)
-	track.Size = UDim2.new(1, -90, 0, 3)
+	track.Position = UDim2.fromOffset(108, 55)
+	track.Size = UDim2.new(1, -122, 0, 3)
 	track.BackgroundColor3 = border
 	track.BorderSizePixel = 0
 	track.ClipsDescendants = true
@@ -125,13 +276,8 @@ do
 	sweep.ZIndex = 4
 	sweep.Parent = track
 	Instance.new("UICorner", sweep).CornerRadius = UDim.new(1, 0)
-	local phase = 0
 	local conn = RunService.Heartbeat:Connect(function(dt)
-		phase += math.min(dt, 0.1) * 2.4
-		for i, dot in ipairs(dots) do
-			local t = phase - (i - 1) * 0.1
-			dot.Position = UDim2.new(0.5, math.sin(3 * t + 0.35) * 18, 0.5, math.sin(2 * t) * 18)
-		end
+		gate(dt)
 		sweep.Position = UDim2.fromScale((os.clock() * 0.8) % 1.3 - 0.3, 0)
 	end)
 	pcall(function() gui.Parent = Gui end)
@@ -3178,7 +3324,7 @@ function Theme.bootLoading(overlay, fromCard)
 	card.Name = "Card"
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.fromScale(0.5, 0.5)
-	card.Size = UDim2.fromOffset(264, 76)
+	card.Size = UDim2.fromOffset(296, 76)
 	card.BackgroundColor3 = Theme.Body
 	card.BorderSizePixel = 0
 	card.Active = true
@@ -3190,39 +3336,17 @@ function Theme.bootLoading(overlay, fromCard)
 	Theme.glow(card, 8, 2, 0.45, 50)
 	local plot = Instance.new("Frame")
 	plot.Position = UDim2.fromOffset(12, 12)
-	plot.Size = UDim2.fromOffset(52, 52)
+	plot.Size = UDim2.fromOffset(84, 52)
 	plot.BackgroundColor3 = Theme.Well
 	plot.BorderSizePixel = 0
 	plot.ZIndex = 52
 	plot.Parent = card
 	Instance.new("UICorner", plot).CornerRadius = Theme.Round
 	Theme.border(plot, Theme.FrameLine)
-	for _, axis in ipairs({ { UDim2.new(0, 6, 0.5, 0), UDim2.new(1, -12, 0, 1) }, { UDim2.new(0.5, 0, 0, 6), UDim2.new(0, 1, 1, -12) } }) do
-		local line = Instance.new("Frame")
-		line.Position, line.Size = axis[1], axis[2]
-		line.BackgroundColor3 = Theme.FrameLine
-		line.BorderSizePixel = 0
-		line.ZIndex = 53
-		line.Parent = plot
-	end
-	local dots = {}
-	for i = 1, 56 do
-		local dot = Instance.new("Frame")
-		local size = i == 1 and 5 or 3
-		dot.AnchorPoint = Vector2.new(0.5, 0.5)
-		dot.Position = UDim2.fromScale(0.5, 0.5)
-		dot.Size = UDim2.fromOffset(size, size)
-		dot.BackgroundColor3 = i == 1 and Theme.Text or Theme.Accent
-		dot.BackgroundTransparency = i == 1 and 0 or math.min(0.94, 0.08 + ((i - 1) / 56) ^ 0.8 * 0.88)
-		dot.BorderSizePixel = 0
-		dot.ZIndex = 54
-		dot.Parent = plot
-		Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
-		dots[i] = dot
-	end
+	local gate = Auth.gate(plot, Theme.Accent, Theme.Text, Theme.Border, Theme.Well, 53)
 	local mark = Instance.new("TextLabel")
-	mark.Position = UDim2.fromOffset(76, 13)
-	mark.Size = UDim2.new(1, -134, 0, 16)
+	mark.Position = UDim2.fromOffset(108, 13)
+	mark.Size = UDim2.new(1, -166, 0, 16)
 	mark.BackgroundTransparency = 1
 	mark.Text = "Logic"
 	mark.TextXAlignment = Enum.TextXAlignment.Left
@@ -3240,8 +3364,8 @@ function Theme.bootLoading(overlay, fromCard)
 	percent.ZIndex = 53
 	percent.Parent = card
 	local status = Instance.new("TextLabel")
-	status.Position = UDim2.fromOffset(76, 31)
-	status.Size = UDim2.new(1, -90, 0, 16)
+	status.Position = UDim2.fromOffset(108, 31)
+	status.Size = UDim2.new(1, -122, 0, 16)
 	status.BackgroundTransparency = 1
 	status.Text = "Signing in..."
 	status.TextXAlignment = Enum.TextXAlignment.Left
@@ -3250,8 +3374,8 @@ function Theme.bootLoading(overlay, fromCard)
 	status.ZIndex = 53
 	status.Parent = card
 	local track = Instance.new("Frame")
-	track.Position = UDim2.fromOffset(76, 55)
-	track.Size = UDim2.new(1, -90, 0, 3)
+	track.Position = UDim2.fromOffset(108, 55)
+	track.Size = UDim2.new(1, -122, 0, 3)
 	track.BackgroundColor3 = Theme.Border
 	track.BorderSizePixel = 0
 	track.ClipsDescendants = true
@@ -3274,7 +3398,7 @@ function Theme.bootLoading(overlay, fromCard)
 		ColorSequenceKeypoint.new(1, Theme.Accent),
 	})
 	shine.Parent = fill
-	local L = { card = card, fill = fill, status = status, percent = percent, target = 0.06, shown = 0, dots = dots, phase = 0 }
+	local L = { card = card, fill = fill, status = status, percent = percent, target = 0.06, shown = 0 }
 	B.loading = L
 	L.conn = RunService.Heartbeat:Connect(function(dt)
 		if not card.Parent then
@@ -3294,15 +3418,7 @@ function Theme.bootLoading(overlay, fromCard)
 			percent.Text = pct .. "%"
 		end
 		shine.Offset = Vector2.new((os.clock() * 0.9) % 2 - 1, 0)
-		L.phase += math.min(dt, 0.1) * 2.4
-		local p = math.clamp(L.shown, 0, 1)
-		local e = p * p * (3 - 2 * p)
-		local fa, fb = 3 - 2 * e, 2 - e
-		local delta = 0.35 + (math.pi / 2 - 0.35) * e
-		for i, dot in ipairs(dots) do
-			local t = L.phase - (i - 1) * 0.1
-			dot.Position = UDim2.new(0.5, math.sin(fa * t + delta) * 18, 0.5, math.sin(fb * t) * 18)
-		end
+		gate(dt, L.target >= 1)
 	end)
 	Theme.bootSwap(overlay, fromCard, card, "UIAnimLoading", function() B.pending = false end)
 end
