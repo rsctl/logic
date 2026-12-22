@@ -781,18 +781,14 @@ local Config = {
 	WFreecamTPMode = "Toggle",
 	FPSBoost = false,
 	FPSQuality = true,
-	FPSCap = true,
 	FPSShadows = true,
 	FPSMaterials = true,
 	FPSTextures = true,
-	FPSHeads = false,
-	FPSClothing = false,
-	FPSAccessories = false,
+	FPSHeads = true,
 	FPSEffects = true,
 	FPSPost = true,
 	FPSWater = true,
-	FPSLights = false,
-	FPSScreens = false,
+	FPSFog = true,
 	WXRay = false,
 	WXRayMethod = "See-Through",
 	WXRaySeeThrough = 50,
@@ -2985,7 +2981,7 @@ do
 end
 
 Theme.globalKeys = {
-	CPUMode = true, FPSBoost = true, FPSQuality = true, FPSCap = true, FPSShadows = true, FPSMaterials = true, FPSTextures = true, FPSHeads = true, FPSClothing = true, FPSAccessories = true, FPSEffects = true, FPSPost = true, FPSWater = true, FPSLights = true, FPSScreens = true,
+	CPUMode = true, FPSBoost = true, FPSQuality = true, FPSShadows = true, FPSMaterials = true, FPSTextures = true, FPSHeads = true, FPSEffects = true, FPSPost = true, FPSWater = true, FPSFog = true,
 	UILayout = true, UITheme = true, UINotices = true, UIGlow = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
 	UIAnimWindow = true, UIAnimMinimize = true, UIAnimMenu = true, UIAnimNotify = true,
 }
@@ -15110,19 +15106,15 @@ Theme.help = {
 	AirSpinMinAngle = "Apply the spin limit only above this angle. Set 0 to limit every airborne turn.",
 	MenuKey = "Choose a shortcut to show or hide Logic. The default is Right Control.",
 	FPSBoost = "Removes what costs the most to draw, in small steps. Choose what goes below. Turn it off, or any option, to bring it back. Saved on this device.",
-	FPSQuality = "Asks Roblox for its lowest graphics level and simpler meshes.",
-	FPSCap = "Lifts the FPS limit, if your executor allows it.",
+	FPSQuality = "Asks Roblox for its lowest graphics level.",
 	FPSShadows = "Turns off the shadows of the sun and of every light.",
-	FPSMaterials = "Gives every part the same smooth, matte material. Parts that match are drawn together, so this helps most on big maps.",
-	FPSTextures = "Removes decals, textures and mesh skins from the map. Characters keep theirs.",
-	FPSHeads = "Removes faces and head textures from every character except yours.",
-	FPSClothing = "Removes shirts, pants and T-shirts from every character except yours.",
-	FPSAccessories = "Hides hats, hair and 3D clothing of every character except yours. 3D clothing is one of the most expensive things to draw in full servers.",
-	FPSEffects = "Turns off particles, trails, beams, smoke, fire and sparkles.",
-	FPSPost = "Turns off bloom, blur, sun rays, depth of field, color filters and clouds from the game.",
-	FPSWater = "Stops water waves and reflections.",
-	FPSLights = "Turns off every lamp. Dark places will look darker.",
-	FPSScreens = "Hides signs and screens placed in the world.",
+	FPSMaterials = "Gives every part the same smooth, matte material without shine.",
+	FPSTextures = "Hides decals and textures of the map.",
+	FPSHeads = "Hides the faces of every character except yours.",
+	FPSEffects = "Turns off particles, trails, beams, smoke, fire, sparkles and force fields.",
+	FPSPost = "Turns off bloom, blur, sun rays, depth of field and color filters from the game.",
+	FPSWater = "Clear water without waves or reflections.",
+	FPSFog = "Removes the fog, unless you use a custom one in Environment > Effects.",
 	CPUMode = "Auto adjusts visual refresh to your frame rate. Lower fixed rates reduce CPU work. This preference stays on this device.",
 }
 
@@ -20493,8 +20485,10 @@ function WorldState.applyWorldLighting()
 		if Lighting.FogStart ~= fogStart then Lighting.FogStart = fogStart end
 	else
 		if Lighting.FogColor ~= WorldState.lightingOriginal.FogColor then Lighting.FogColor = WorldState.lightingOriginal.FogColor end
-		if Lighting.FogStart ~= WorldState.lightingOriginal.FogStart then Lighting.FogStart = WorldState.lightingOriginal.FogStart end
-		if Lighting.FogEnd ~= WorldState.lightingOriginal.FogEnd then Lighting.FogEnd = WorldState.lightingOriginal.FogEnd end
+		local clear = Theme.boost and Theme.boost.clear
+		local fogStart, fogEnd = clear and 9e9 or WorldState.lightingOriginal.FogStart, clear and 9e9 or WorldState.lightingOriginal.FogEnd
+		if math.abs(Lighting.FogStart - fogStart) > 1e4 or (not clear and Lighting.FogStart ~= fogStart) then Lighting.FogStart = fogStart end
+		if math.abs(Lighting.FogEnd - fogEnd) > 1e4 or (not clear and Lighting.FogEnd ~= fogEnd) then Lighting.FogEnd = fogEnd end
 	end
 	local exposure = Config.WCustomExposure and Config.WExposureCompensation or WorldState.lightingOriginal.ExposureCompensation
 	local brightness = Config.WCustomBrightness and Config.WBrightness or WorldState.lightingOriginal.Brightness
@@ -20534,23 +20528,17 @@ function WorldState.boostKind(inst)
 	if class == "Terrain" then
 		kind = false
 	elseif inst:IsA("BasePart") then
-		kind = inst:IsA("MeshPart") and "mesh" or "part"
+		kind = "part"
 	elseif inst:IsA("Decal") then
 		kind = "decal"
-	elseif class == "SurfaceAppearance" then
-		kind = "skin"
-	elseif class == "SpecialMesh" then
-		kind = "special"
 	elseif class == "ParticleEmitter" or class == "Trail" or class == "Beam" or class == "Smoke" or class == "Fire" or class == "Sparkles" then
 		kind = "effect"
-	elseif inst:IsA("PostEffect") or class == "Clouds" then
+	elseif class == "ForceField" then
+		kind = "field"
+	elseif inst:IsA("PostEffect") then
 		kind = "post"
 	elseif inst:IsA("Light") then
 		kind = "light"
-	elseif class == "Shirt" or class == "Pants" or class == "ShirtGraphic" then
-		kind = "cloth"
-	elseif class == "SurfaceGui" then
-		kind = "screen"
 	end
 	WorldState.boostKinds[class] = kind
 	return kind
@@ -20590,20 +20578,10 @@ function WorldState.boostTune(b, inst, who)
 	if not kind then return end
 	local set = WorldState.boostSet
 	local mine = who ~= nil and (who == LocalPlayer.Character or who.Name == "LogicAvatar")
-	if kind == "part" or kind == "mesh" then
+	if kind == "part" then
 		if inst.Transparency < 1 and b.opts.FPSMaterials.on then
 			if not b.keep[inst.Material] then set(b, "FPSMaterials", inst, "Material", Enum.Material.SmoothPlastic) end
 			if inst.Reflectance > 0 then set(b, "FPSMaterials", inst, "Reflectance", 0) end
-		end
-		if who and not mine and b.opts.FPSAccessories.on and inst:FindFirstAncestorWhichIsA("Accoutrement") then
-			set(b, "FPSAccessories", inst, "LocalTransparencyModifier", 1)
-		end
-		if kind == "mesh" and inst.TextureID ~= "" then
-			if not who then
-				set(b, "FPSTextures", inst, "TextureID", "")
-			elseif not mine and inst.Name == "Head" then
-				set(b, "FPSHeads", inst, "TextureID", "")
-			end
 		end
 	elseif kind == "decal" then
 		if not who then
@@ -20611,30 +20589,16 @@ function WorldState.boostTune(b, inst, who)
 		elseif not mine and inst.Parent and inst.Parent.Name == "Head" and inst.Transparency < 1 then
 			set(b, "FPSHeads", inst, "Transparency", 1)
 		end
-	elseif kind == "skin" then
-		if not who then
-			set(b, "FPSTextures", inst, "Parent", nil)
-		elseif not mine and inst.Parent and inst.Parent.Name == "Head" then
-			set(b, "FPSHeads", inst, "Parent", nil)
-		end
-	elseif kind == "special" then
-		if not who and inst.TextureId ~= "" then set(b, "FPSTextures", inst, "TextureId", "") end
 	elseif kind == "effect" then
 		if inst.Enabled then set(b, "FPSEffects", inst, "Enabled", false) end
+	elseif kind == "field" then
+		if inst.Visible then set(b, "FPSEffects", inst, "Visible", false) end
 	elseif kind == "post" then
 		if inst.Enabled and inst ~= WorldState.glowEffect and inst ~= WorldState.colorEffect and inst ~= WorldState.blurEffect then
 			set(b, "FPSPost", inst, "Enabled", false)
 		end
 	elseif kind == "light" then
 		if inst.Shadows then set(b, "FPSShadows", inst, "Shadows", false) end
-		if inst.Enabled then set(b, "FPSLights", inst, "Enabled", false) end
-	elseif kind == "cloth" then
-		if who and not mine then
-			local prop = inst.ClassName == "Shirt" and "ShirtTemplate" or inst.ClassName == "Pants" and "PantsTemplate" or "Graphic"
-			set(b, "FPSClothing", inst, prop, "")
-		end
-	elseif kind == "screen" then
-		if not who and inst.Enabled then set(b, "FPSScreens", inst, "Enabled", false) end
 	end
 end
 
@@ -20643,7 +20607,7 @@ function WorldState.boostWater(b, on)
 	if not terrain then return end
 	if on then
 		b.water = {}
-		for prop, value in pairs({ WaterWaveSize = 0, WaterWaveSpeed = 0, WaterReflectance = 0 }) do
+		for prop, value in pairs({ WaterWaveSize = 0, WaterWaveSpeed = 0, WaterReflectance = 0, WaterTransparency = 1 }) do
 			b.water[prop] = terrain[prop]
 			terrain[prop] = value
 		end
@@ -20669,29 +20633,20 @@ WorldState.boostSwitches = {
 		if on then
 			b.quality = rendering.QualityLevel
 			rendering.QualityLevel = Enum.QualityLevel.Level01
-			pcall(function()
-				b.detail = rendering.MeshPartDetailLevel
-				rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
-			end)
 		else
 			if b.quality then rendering.QualityLevel = b.quality end
-			if b.detail then pcall(function() rendering.MeshPartDetailLevel = b.detail end) end
-			b.quality, b.detail = nil, nil
+			b.quality = nil
 		end
 	end,
-	FPSCap = function(b, on)
-		if type(setfpscap) ~= "function" then return end
-		if on then
-			b.cap = type(getfpscap) == "function" and getfpscap() or nil
-			setfpscap(1000)
-		elseif type(b.cap) == "number" then
-			setfpscap(b.cap)
-			b.cap = nil
-		end
+	FPSFog = function(b, on)
+		b.clear = on
+		if Config.WCustomFog then return end
+		local original = WorldState.lightingOriginal
+		Lighting.FogStart = on and 9e9 or original.FogStart
+		Lighting.FogEnd = on and 9e9 or original.FogEnd
 	end,
 }
-WorldState.boostKeys = { "FPSQuality", "FPSCap", "FPSShadows", "FPSMaterials", "FPSTextures", "FPSHeads", "FPSClothing",
-	"FPSAccessories", "FPSEffects", "FPSPost", "FPSWater", "FPSLights", "FPSScreens" }
+WorldState.boostKeys = { "FPSQuality", "FPSShadows", "FPSMaterials", "FPSTextures", "FPSHeads", "FPSEffects", "FPSPost", "FPSWater", "FPSFog" }
 
 function WorldState.boostOwner(inst)
 	local node = inst
@@ -20809,6 +20764,7 @@ function WorldState.boostStep()
 	local b = WorldState.boostSync(Config.FPSBoost == true)
 	if not b then return end
 	if b.sun and Lighting.GlobalShadows then Lighting.GlobalShadows = false end
+	if b.clear and not Config.WCustomFog and Lighting.FogEnd < 1e9 then Lighting.FogStart, Lighting.FogEnd = 9e9, 9e9 end
 	local busy = WorldState.boostWork(b, Perf.slice(1))
 	if not busy and Config.FPSBoost then WorldState.boostClean(b) end
 	if b.busy and not busy then
@@ -37004,22 +36960,16 @@ do
 	WorldState.boostLabel = Theme.note(boost, "Off. The game looks as usual.", Theme.Sub)
 	Theme.conditional(p, function() return Config.FPSBoost end, function()
 		local box
-		box = Theme.groupBox(p, p, "Remove From The Map")
+		box = Theme.groupBox(p, p, "What To Remove")
 		createToggle(box, "Shadows", "FPSShadows", { onChange = Theme.prefsSave, desc = Theme.help.FPSShadows })
 		createToggle(box, "Materials", "FPSMaterials", { onChange = Theme.prefsSave, desc = Theme.help.FPSMaterials })
 		createToggle(box, "Textures", "FPSTextures", { onChange = Theme.prefsSave, desc = Theme.help.FPSTextures })
+		createToggle(box, "Head Textures", "FPSHeads", { onChange = Theme.prefsSave, desc = Theme.help.FPSHeads })
 		createToggle(box, "Particles", "FPSEffects", { onChange = Theme.prefsSave, desc = Theme.help.FPSEffects })
 		createToggle(box, "Screen Effects", "FPSPost", { onChange = Theme.prefsSave, desc = Theme.help.FPSPost })
-		createToggle(box, "Water Waves", "FPSWater", { onChange = Theme.prefsSave, desc = Theme.help.FPSWater })
-		createToggle(box, "Lights", "FPSLights", { onChange = Theme.prefsSave, desc = Theme.help.FPSLights })
-		createToggle(box, "Signs And Screens", "FPSScreens", { onChange = Theme.prefsSave, desc = Theme.help.FPSScreens })
-		box = Theme.groupBox(p, p, "Remove From Other Players")
-		createToggle(box, "Head Textures", "FPSHeads", { onChange = Theme.prefsSave, desc = Theme.help.FPSHeads })
-		createToggle(box, "Clothing", "FPSClothing", { onChange = Theme.prefsSave, desc = Theme.help.FPSClothing })
-		createToggle(box, "Accessories", "FPSAccessories", { onChange = Theme.prefsSave, desc = Theme.help.FPSAccessories })
-		box = Theme.groupBox(p, p, "Rendering")
+		createToggle(box, "Water", "FPSWater", { onChange = Theme.prefsSave, desc = Theme.help.FPSWater })
+		createToggle(box, "Fog", "FPSFog", { onChange = Theme.prefsSave, desc = Theme.help.FPSFog })
 		createToggle(box, "Low Graphics Quality", "FPSQuality", { onChange = Theme.prefsSave, desc = Theme.help.FPSQuality })
-		createToggle(box, "Unlock FPS Cap", "FPSCap", { onChange = Theme.prefsSave, desc = Theme.help.FPSCap })
 	end)
 end
 
