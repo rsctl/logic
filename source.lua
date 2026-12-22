@@ -639,8 +639,8 @@ local Config = {
 	VESPBoxType = "2D",
 	VESPBoxSizing = "Bounding",
 	VESPBoxColor = Color3.fromRGB(255, 255, 255),
-	VESPOutline = true,
-	VESPOutlineThickness = 1.5,
+	VESPOutline = false,
+	VESPOutlineThickness = 1,
 	VESPGlow = true,
 	VESPName = false,
 	VESPNameType = "Name",
@@ -14715,7 +14715,7 @@ Theme.help = {
 	VESPOutlineThickness = "Widen the box lines to make distant players easier to see.",
 	VESPOutline = "Add a contrasting edge so boxes stay visible against bright backgrounds.",
 	VESPOutlineColor = "Choose the edge color. Contrast it with the box lines.",
-	VESPGlow = "Add a soft halo to make boxes stand out in busy scenes.",
+	VESPGlow = "Add a soft light around and inside the lines of each box, so it stands out in busy scenes.",
 	VESPGlowSize = "Set how far the halo extends beyond each box.",
 	VESPGlowPower = "Brighten the halo or lower it when nearby boxes start to blend together.",
 	VESPFillBox = "Shade the inside of each box to make target positions easier to scan.",
@@ -17548,9 +17548,61 @@ end
 function Visuals2D.hideBoxSets(rec, key)
 	Visuals2D.hideSet(rec[key])
 	Visuals2D.hideSet(rec[key .. "Back"])
-	Visuals2D.hideSet(rec[key .. "Glow"])
-	Visuals2D.hideSet(rec[key .. "GlowMid"])
-	Visuals2D.hideSet(rec[key .. "GlowCore"])
+	for i = 1, 5 do Visuals2D.hideSet(rec[key .. "Glow" .. i]) end
+end
+
+-- A glow is a stack of rings that adds up to a smooth fade: strongest at the line, nothing at the edge.
+function Visuals2D.glowLevel(i, count, peak)
+	local function level(k)
+		return k > count and 0 or peak * (1 - (k - 1) / count) ^ 1.8
+	end
+	return 1 - (1 - level(i)) / (1 - level(i + 1))
+end
+
+function Visuals2D.glowRings(parent, count, zIndex, round, inward)
+	local rings = { inward = inward }
+	for i = 1, count do
+		local f = Instance.new("Frame")
+		f.Name = inward and "GlowIn" or "GlowOut"
+		f.AnchorPoint = Vector2.new(0.5, 0.5)
+		f.Position = UDim2.fromScale(0.5, 0.5)
+		f.Size = UDim2.fromScale(1, 1)
+		f.BackgroundTransparency = 1
+		f.BorderSizePixel = 0
+		f.Active = false
+		f.ZIndex = zIndex
+		if round then Instance.new("UICorner", f).CornerRadius = UDim.new(1, 0) end
+		local s = Instance.new("UIStroke")
+		s.LineJoinMode = inward and Enum.LineJoinMode.Miter or Enum.LineJoinMode.Round
+		s.Transparency = 1
+		s.Parent = f
+		f.Parent = parent
+		rings[i] = { frame = f, stroke = s }
+	end
+	return rings
+end
+
+-- reach is how far the light goes, room is the smallest side of the box (inner rings need space)
+function Visuals2D.paintGlow(rings, color, peak, reach, room)
+	if rings.color ~= color then
+		rings.color = color
+		for _, r in ipairs(rings) do r.stroke.Color = color end
+	end
+	if rings.reach ~= reach or rings.room ~= room then
+		rings.reach, rings.room = reach, room
+		for i, r in ipairs(rings) do
+			local wide = reach * i / #rings
+			r.stroke.Thickness = wide
+			if rings.inward then
+				r.frame.Visible = wide * 2 < room
+				r.frame.Size = UDim2.new(1, -2 * wide, 1, -2 * wide)
+			end
+		end
+	end
+	if rings.peak ~= peak then
+		rings.peak = peak
+		for i, r in ipairs(rings) do r.stroke.Transparency = 1 - Visuals2D.glowLevel(i, #rings, peak) end
+	end
 end
 
 function Visuals2D.distText(distance)
@@ -17561,12 +17613,12 @@ end
 function Visuals2D.renderBoxLines(rec, key, count, ax1, ay1, ax2, ay2, aok, thickness, color, alpha, w, h)
 	local main = rec[key]
 	local back = Config.VESPOutline and Visuals2D.getSet(rec, key .. "Back", count, 3) or rec[key .. "Back"]
-	local glow = Config.VESPGlow and Visuals2D.getSet(rec, key .. "Glow", count, 2) or rec[key .. "Glow"]
-	local glowMid = Config.VESPGlow and Visuals2D.getSet(rec, key .. "GlowMid", count, 2) or rec[key .. "GlowMid"]
-	local glowCore = Config.VESPGlow and Visuals2D.getSet(rec, key .. "GlowCore", count, 2) or rec[key .. "GlowCore"]
+	local glow = Config.VESPGlow == true
+	local layers = {}
+	for i = 1, 5 do layers[i] = glow and Visuals2D.getSet(rec, key .. "Glow" .. i, count, 2) or rec[key .. "Glow" .. i] end
 	local black = Config.VESPOutlineColor or Color3.new(0, 0, 0)
-	local glowSize = (Config.VESPGlowSize or 9) * 2
-	local glowAlpha = (Config.VESPGlowPower or 75) / 100 * alpha
+	local glowSize = (Config.VESPGlowSize or 9) * 4
+	local glowAlpha = (Config.VESPGlowPower or 75) / 100 * 0.55 * alpha
 	for i = 1, count do
 		if aok[i] then
 			local x1, y1, x2, y2 = ax1[i], ay1[i], ax2[i], ay2[i]
@@ -17578,25 +17630,17 @@ function Visuals2D.renderBoxLines(rec, key, count, ax1, ay1, ax2, ay2, aok, thic
 					back[i].Visible = false
 				end
 			end
-			if glow then
-				if Config.VESPGlow then
-					Visuals2D.drawLine(glow[i], x1, y1, x2, y2, thickness + glowSize, color, glowAlpha * 0.3, w, h)
-					Visuals2D.drawLine(glowMid[i], x1, y1, x2, y2, thickness + glowSize * 0.6, color, glowAlpha * 0.45, w, h)
-					Visuals2D.drawLine(glowCore[i], x1, y1, x2, y2, thickness + glowSize * 0.3, color, glowAlpha * 0.65, w, h)
+			for k, set in pairs(layers) do
+				if glow then
+					Visuals2D.drawLine(set[i], x1, y1, x2, y2, thickness + glowSize * k / 5, color, Visuals2D.glowLevel(k, 5, glowAlpha), w, h)
 				else
-					glow[i].Visible = false
-					glowMid[i].Visible = false
-					glowCore[i].Visible = false
+					set[i].Visible = false
 				end
 			end
 		else
 			main[i].Visible = false
 			if back then back[i].Visible = false end
-			if glow then
-				glow[i].Visible = false
-				glowMid[i].Visible = false
-				glowCore[i].Visible = false
-			end
+			for _, set in pairs(layers) do set[i].Visible = false end
 		end
 	end
 end
@@ -17986,19 +18030,8 @@ function Visuals2D.newVisualRecord(player, parent)
 	boxGlow.Visible = false
 	boxGlow.ZIndex = 2
 	boxGlow.Parent = root
-	local glowStroke = Instance.new("UIStroke")
-	glowStroke.Thickness = 6
-	glowStroke.Transparency = 0.78
-	glowStroke.Color = Color3.new(1, 1, 1)
-	glowStroke.Parent = boxGlow
-	local glowCore = boxGlow:Clone()
-	glowCore.Name = "Core"
-	glowCore.Visible = true
-	glowCore.Size = UDim2.fromScale(1, 1)
-	glowCore.Parent = boxGlow
-	local glowMid = glowCore:Clone()
-	glowMid.Name = "Mid"
-	glowMid.Parent = boxGlow
+	local glowOut = Visuals2D.glowRings(boxGlow, 9, 2)
+	local glowIn = Visuals2D.glowRings(boxGlow, 8, 2, false, true)
 
 	local nameBack = Instance.new("Frame")
 	nameBack.Name = "NameBackground2D"
@@ -18101,6 +18134,7 @@ function Visuals2D.newVisualRecord(player, parent)
 	headStroke.Color = Color3.new(1, 1, 1)
 	headStroke.Transparency = 0.25
 	headStroke.Parent = headDot
+	local headGlow = Visuals2D.glowRings(headDot, 6, 5, true)
 
 	local picture = Instance.new("ImageLabel")
 	picture.Name = "Profile2D"
@@ -18137,7 +18171,7 @@ function Visuals2D.newVisualRecord(player, parent)
 		boxOutline = boxOutline, boxInner = boxInner, cornerLines = cornerLines,
 		name = name, nameBack = nameBack, nameGradient = nameGradient,
 		info = info, infoBack = infoBack, infoGradient = infoGradient,
-		boxGlow = boxGlow, glowStroke = glowStroke, glowCore = glowCore:FindFirstChildOfClass("UIStroke"), glowMid = glowMid:FindFirstChildOfClass("UIStroke"), box3DLines = box3DLines,
+		boxGlow = boxGlow, glowOut = glowOut, glowIn = glowIn, headGlow = headGlow, box3DLines = box3DLines,
 		healthBack = healthBack, healthFill = healthFill, healthText = healthText,
 		headDot = headDot, headStroke = headStroke, picture = picture, tracer = tracer, snapline = snapline,
 		skeleton = skeleton, arrow = arrow, character = nil, humanoid = nil, rootPart = nil,
@@ -18707,12 +18741,15 @@ function Visuals2D.drawEntity(player, camera, S)
 		if glow then
 			rec.boxGlow.Position = UDim2.fromOffset(minX - thickness, minY - thickness)
 			rec.boxGlow.Size = UDim2.fromOffset(boxWidth + thickness * 2, boxHeight + thickness * 2)
-			local size, power = Config.VESPGlowSize or 9, (Config.VESPGlowPower or 75) / 100 * lineAlpha
-			rec.glowStroke.Color, rec.glowMid.Color, rec.glowCore.Color = lineColor, lineColor, lineColor
-			rec.glowStroke.Thickness, rec.glowMid.Thickness, rec.glowCore.Thickness = size, size * 0.6, size * 0.3
-			rec.glowStroke.Transparency = 1 - power * 0.3
-			rec.glowMid.Transparency = 1 - power * 0.45
-			rec.glowCore.Transparency = 1 - power * 0.65
+			local room = math.min(boxWidth, boxHeight)
+			local reach = math.floor(math.clamp(boxHeight * 0.45, 4, (Config.VESPGlowSize or 9) * 2) + 0.5)
+			local peak = (Config.VESPGlowPower or 75) / 100 * 0.55 * lineAlpha
+			Visuals2D.paintGlow(rec.glowOut, lineColor, peak, reach, 0)
+			-- in a small box the light of all four sides meets and fills it evenly
+			local wash = math.floor(peak * 0.9 * math.clamp(1.25 - room / (reach * 3.2), 0, 1) * 50 + 0.5) / 50
+			rec.boxGlow.BackgroundColor3 = lineColor
+			rec.boxGlow.BackgroundTransparency = 1 - wash
+			Visuals2D.paintGlow(rec.glowIn, lineColor, math.clamp(1 - (1 - peak) / (1 - wash), 0, 1), reach, math.floor(room))
 		end
 	end
 
@@ -18946,9 +18983,10 @@ function Visuals2D.drawEntity(player, camera, S)
 			rec.headDot.Size = UDim2.fromOffset(d, d)
 			rec.headDot.BackgroundColor3 = dotColor
 			rec.headDot.BackgroundTransparency = filled and (1 - dotAlpha) or 1
-			rec.headStroke.Color = (dotGlow or not filled) and dotColor or Color3.new(0, 0, 0)
-			rec.headStroke.Thickness = dotGlow and 5 or (filled and 1 or 1.5)
-			rec.headStroke.Transparency = dotGlow and (1 - 0.9 * dotAlpha) or (filled and 0.75 or (1 - dotAlpha))
+			rec.headStroke.Color = not filled and dotColor or Color3.new(0, 0, 0)
+			rec.headStroke.Thickness = filled and 1 or 1.5
+			rec.headStroke.Transparency = filled and (dotGlow and 1 or 0.75) or (1 - dotAlpha)
+			Visuals2D.paintGlow(rec.headGlow, dotColor, dotGlow and 0.5 * dotAlpha or 0, math.floor(math.clamp(d * 1.2, 5, 12) + 0.5), 0)
 		end
 	end
 	rec.headDot.Visible = dotShown
