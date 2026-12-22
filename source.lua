@@ -17392,6 +17392,7 @@ local function createSlider(page, text, key, min, max, step, opts)
 	box.BackgroundTransparency = 1
 	box.BorderSizePixel = 0
 	Theme.label(box, 14)
+	box.Text = ""
 	box.ClearTextOnFocus = false
 	box.TextEditable = false
 	box.ZIndex = 2
@@ -35191,6 +35192,7 @@ do
 			if mode == "Hold" then Config.VESPEnabled = false end
 		end,
 	})
+	Theme.conditional(p, function() return Config.VESPEnabled or Config.VESPMode == "Hold" end, function()
 	createToggle(p, "Show Self", "VESPSelf", { desc = "Draws the ESP on your own character too. Handy for checking how your settings look while you tweak them." })
 	createToggle(p, "Live Preview", "VESPPreview", {
 		desc = "Shows a live sample of your ESP on a dummy next to this window, so you can see every change instantly without needing a target nearby.",
@@ -35220,6 +35222,7 @@ do
 		Theme.conditional(p, function() return Config.VESPWallMode == "Tint" end, function()
 			Visuals2D.createColorButton(p, "Behind-Wall Color", "VESPWallColor")
 		end)
+	end)
 	end)
 	Visuals2D.createPreview(Window)
 end
@@ -35505,13 +35508,14 @@ do
 			if mode == "Hold" then Config.WXRay = false end
 		end,
 	})
-	Theme.conditional(p, function() return Config.WXRay or Config.WXRayMode ~= "Always" end, function()
+	Theme.conditional(p, function() return Config.WXRay or Config.WXRayMode == "Hold" end, function()
 		createSlider(p, "Radius (studs)", "WXRayRadius", 10, 400, 5)
 		createCycle(p, "Detail", "WXRayDetail", { "Low", "Medium", "High", "Max" })
 		createToggle(p, "Only Hidden Objects", "WXRayOccludedOnly")
 		createCycle(p, "Layers", "WXRayLayers", { "Multi", "Single" })
 		createSlider(p, "Update Rate (ms)", "WXRayRate", 50, 1000, 10)
 	end)
+	Theme.conditional(p, function() return Config.WXRay or Config.WXRayMode == "Hold" end, function()
 	local stat = Instance.new("TextLabel")
 	stat.Size = UDim2.new(1, 0, 0, 16)
 	stat.AutomaticSize = Enum.AutomaticSize.Y
@@ -35553,6 +35557,7 @@ do
 		Visuals2D.createColorButton(p, "Item Color", "WXRayItemColor")
 		createSlider(p, "Item Opacity (%)", "WXRayItemOpacity", 5, 100, 1)
 		createToggle(p, "Names And Distance", "WXRayLabels")
+	end)
 	end)
 end
 
@@ -35609,8 +35614,11 @@ do
 			end
 		end,
 	})
+	Theme.conditional(p, function() return Config.WFreecamEnabled or Config.WFreecamMode == "Hold" end, function()
 	Theme.explain(p, "WASD to move, E / Q to go up / down, hold Shift to boost.")
+	end)
 
+	Theme.conditional(p, function() return Config.WFreecamEnabled or Config.WFreecamMode == "Hold" end, function()
 	createSection(p, "Flight")
 	createSlider(p, "Fly Speed", "WFreecamSpeed", 0.1, 10, 0.1)
 	createSlider(p, "Shift Boost (x)", "WFreecamBoost", 1, 10, 0.5, { desc = "How much faster you fly while holding Shift, to cross big maps quickly." })
@@ -35619,7 +35627,7 @@ do
 	createSection(p, "Mouse Look")
 	createSlider(p, "Mouse Sensitivity", "WFreecamSensitivity", 0.1, 3, 0.05)
 	createToggle(p, "Invert Y", "WFreecamInvertY")
-
+	end)
 end
 
 do
@@ -35863,6 +35871,7 @@ do
 		desc = "A safety switch for 3D Aim: while it's off, selecting and tracking are fully disabled so nothing can start by accident.",
 	})
 
+	Theme.conditional(p, function() return Config.A3DMaster end, function()
 	createSection(p, "Activation")
 	Theme.lockNote(p, Theme.only3D, Theme.only3DNote)
 	Theme.keyToggle(p, "Aim Assist", "A3DEnabled", "A3DTrackKey", "A3DMode", { "Toggle", "Hold", "Always" }, {
@@ -36035,7 +36044,7 @@ do
 			Visuals2D.createColorButton(p, "Target Color", "A3DTargetMarkerColor")
 		end)
 	end)
-
+	end)
 end
 
 do
@@ -36583,16 +36592,15 @@ do
 	createToggle(p, "Enabled", "A3DFlickEnabled", {
 		desc = Theme.help.A3DFlickEnabled,
 	})
+	Theme.conditional(p, flickProfileAvailable, function()
 	createSection(p, "Flick Finish")
-	Theme.lockNote(p, off, "Flick Finish only works with Initial Flick. Turn it on to use it.")
 	createSlider(p, "Finish Radius (px)", "A3DFlickFinishRadius", 1, 100, 1, {
-		lock = off, lockText = "Initial Flick", showLocked = true,
+		lock = off, lockText = NA,
 		desc = Theme.help.A3DFlickFinishRadius,
 	})
 	createSection(p, "Flick Smoothing")
-	Theme.lockNote(p, off, "Flick Smoothing only works with Initial Flick. Turn it on to use it.")
 	createCycle(p, "Flick Type", "A3DFlickSmoothMode", { "Exponential", "Factor", "Constant", "Instant" }, {
-		lock = off, lockText = "Initial Flick", showLocked = true,
+		lock = off, lockText = NA,
 		desc = "How the snap moves. Exponential: fast but natural (recommended). Factor: steady. Constant: same speed at every distance. Instant: jumps straight onto the target.",
 	})
 	Theme.conditional(p, function() return Config.A3DFlickSmoothMode == "Exponential" end, function()
@@ -36611,8 +36619,8 @@ do
 	Theme.smoothSliders(p, "A3DFlickSmoothnessEnabled", "A3DFlickSmoothnessX", "A3DFlickSmoothnessY", "A3DFlickSmoothnessXY", { lock = off, lockText = NA })
 	createSlider(p, "Overall Strength", "A3DFlickStrength", 0, 1, 0.01, { lock = off, lockText = NA, desc = "How strongly the snap pulls toward the target. Lower = a lighter, more natural flick." })
 	createSection(p, "Flick Shake")
-	Theme.lockNote(p, off, "Flick Shake only works with Initial Flick. Turn it on to use it.")
-	createSlider(p, "Amount (px)", "A3DFlickJitter", 0, 20, 0.5, { lock = off, lockText = "Initial Flick", showLocked = true, desc = "Adds a tiny random variation to the snap so it feels more human (Mouse Move only)." })
+	createSlider(p, "Amount (px)", "A3DFlickJitter", 0, 20, 0.5, { lock = off, lockText = NA, desc = "Adds a tiny random variation to the snap so it feels more human (Mouse Move only)." })
+	end)
 	end
 	local p = newPage(A3D, "3D Smoothing Adjustment")
 	createSection(p, "Flick Adjustment")
@@ -36766,11 +36774,12 @@ do
 			createSlider(p, "Mouse X Speed (px/s)", "A3DSpinMouseSpeed", 500, 10000, 50, { lock = off, lockText = NA })
 		end)
 	end)
+	Theme.conditional(p, function() return Config.A3DSpinEnabled end, function()
 	createSection(p, "Spin")
-	Theme.lockNote(p, off, "Spin only works with 360 Spin. Turn it on in Activation to use it.")
-	createSlider(p, "Spin Time (s)", "A3DSpinDuration", 0.1, 2, 0.01, { lock = off, lockText = "360 Spin", showLocked = true })
+	createSlider(p, "Spin Time (s)", "A3DSpinDuration", 0.1, 2, 0.01, { lock = off, lockText = NA })
 	createSlider(p, "Cooldown (s)", "A3DSpinCooldown", 0.1, 5, 0.05, { lock = off, lockText = NA })
 	createToggle(p, "Only While Aiming", "A3DSpinOnlyAiming", { lock = off, lockText = NA })
+	end)
 end
 
 do
@@ -36784,6 +36793,7 @@ do
 		end,
 		desc = "Works together with the Aim Assist activation mode. Each press of its key does one quick move onto the target and clicks, using its own Flick Shot settings, while your normal tracking keeps its own settings.",
 	})
+	Theme.conditional(p, used, function()
 	createCycle(p, "Activation", "A3DShotActivation", { "Press Key", "Always" }, {
 		lock = a3dLocked,
 		onChange = function()
@@ -36808,15 +36818,16 @@ do
 		lock = function() return not Config.A3DShotEnabled end, lockText = NA,
 		desc = Theme.help.A3DShotWeaponCheck,
 	})
+	end)
 
 	local function off() return not used() end
 	local function offExp() return off() or Config.A3DShotSmoothMode ~= "Exponential" end
 	local function offFactor() return off() or Config.A3DShotSmoothMode ~= "Factor" end
 	local function offConst() return off() or Config.A3DShotSmoothMode ~= "Constant" end
+	Theme.conditional(p, used, function()
 	createSection(p, "Click")
-	Theme.lockNote(p, off, "Click only works with Flick Shot. Turn it on in Activation to use it.")
 	createToggle(p, "Click ON First Body Part Reached", "A3DFlickAnyPart", {
-		lock = off, lockText = "Flick Shot", showLocked = true,
+		lock = off, lockText = NA,
 		desc = "ON: clicks as soon as the real cursor (or camera center) is over any visible part of the locked target. OFF: waits until the cursor is inside the Finish Radius of the aim point.",
 	})
 	Theme.conditional(p, function() return not Config.A3DFlickAnyPart end, function()
@@ -36830,9 +36841,8 @@ do
 		desc = "Only clicks when the real cursor pixel is on the target's visible body now and will still be on it when the click lands, counting the target's and your own movement. It also waits for the last cursor move to arrive before checking. Prevents clicks on empty space.",
 	})
 	createSection(p, "Flick Smoothing")
-	Theme.lockNote(p, off, "Flick Smoothing only works with Flick Shot. Turn it on in Activation to use it.")
 	createCycle(p, "Flick Type", "A3DShotSmoothMode", { "Exponential", "Factor", "Constant", "Instant" }, {
-		lock = off, lockText = "Flick Shot", showLocked = true,
+		lock = off, lockText = NA,
 		desc = "How the flick moves. Exponential: fast but natural (recommended). Factor: steady. Constant: same speed at every distance. Instant: jumps straight onto the target.",
 	})
 	Theme.conditional(p, function() return Config.A3DShotSmoothMode == "Exponential" end, function()
@@ -36851,8 +36861,8 @@ do
 	Theme.smoothSliders(p, "A3DShotSmoothnessEnabled", "A3DShotSmoothnessX", "A3DShotSmoothnessY", "A3DShotSmoothnessXY", { lock = off, lockText = NA })
 	createSlider(p, "Overall Strength", "A3DShotStrength", 0, 1, 0.01, { lock = off, lockText = NA, desc = "How strongly the flick pulls toward the target." })
 	createSection(p, "Flick Shake")
-	Theme.lockNote(p, off, "Flick Shake only works with Flick Shot. Turn it on in Activation to use it.")
-	createSlider(p, "Amount (px)", "A3DShotJitter", 0, 20, 0.5, { lock = off, lockText = "Flick Shot", showLocked = true, desc = "Adds a tiny random variation to the flick (Mouse Move only)." })
+	createSlider(p, "Amount (px)", "A3DShotJitter", 0, 20, 0.5, { lock = off, lockText = NA, desc = "Adds a tiny random variation to the flick (Mouse Move only)." })
+	end)
 end
 
 do
@@ -36867,6 +36877,7 @@ do
 		end,
 		desc = "Uses Solara mouse1click when the cursor overlaps the valid 3D target.",
 	})
+	Theme.conditional(p, function() return Config.A3DTriggerBotEnabled or Config.A3DTriggerMode == "Hold" end, function()
 	createSection(p, "Weapon")
 	createToggle(p, "Auto Equip Gun", "A3DTriggerAutoEquip", {
 		lock = a3dLocked,
@@ -36904,6 +36915,7 @@ do
 	createSection(p, "Timing")
 	createSlider(p, "Delay (ms)", "A3DTriggerDelay", 0, 1000, 1, { lock = a3dLocked })
 	createSlider(p, "Release (ms)", "A3DTriggerRelease", 1, 1000, 1, { lock = a3dLocked, desc = "Minimum interval between clicks while on a valid target." })
+	end)
 end
 
 do
@@ -36912,9 +36924,11 @@ do
 	createToggle(p, "Enabled", "MoveEnabled", {
 		desc = "Makes your movement feel like playing on a faster keyboard with lower latency: every direction change reaches your character instantly, with no wind-up, so strafes, turns and dodges come out quicker and sharper.",
 	})
+	Theme.conditional(p, function() return Config.MoveEnabled end, function()
 	createToggle(p, "Respect Shift Lock", "RespectShiftLock", {
 		desc = "Keeps Shift Lock working normally while Movement Assist is on.",
 	})
+	end)
 end
 
 do
@@ -37488,8 +37502,10 @@ do
 		if not enabled then table.clear(alias.pending) end
 		alias.sync()
 	end })
+	Theme.conditional(p, function() return Config.PlayerAliasEnabled end, function()
 	createToggle(p, "Keep Proportions", "PlayerAliasKeepProportions", { onChange = WorldState.avatarRefreshOptions })
 	createToggle(p, "Load Animations", "PlayerAliasAnimations", { onChange = WorldState.avatarRefreshOptions })
+	end)
 	WorldState.avatar.lastLarpFit = Config.PlayerAliasKeepProportions ~= false
 	WorldState.avatar.lastLarpAnim = Config.PlayerAliasAnimations ~= false
 
