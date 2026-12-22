@@ -551,8 +551,8 @@ local Config = {
 	VESPCornerLength = 22,
 	VESPOutlineColor = Color3.fromRGB(0, 0, 0),
 	VESPOutlineColorAlpha = 100,
-	VESPGlowSize = 6,
-	VESPGlowIntensity = 22,
+	VESPGlowSize = 9,
+	VESPGlowPower = 75,
 	VESPFillGradient = false,
 	VESPNameCase = "Normal",
 	VESPTextSize = 13,
@@ -633,7 +633,10 @@ local Config = {
 	WFreecamMode = "Toggle",
 	WFreecamTPKey = Enum.KeyCode.Unknown,
 	WFreecamTPMode = "Toggle",
+	FPSBoost = false,
 	WXRay = false,
+	WXRayMethod = "See-Through",
+	WXRaySeeThrough = 50,
 	WXRayKey = Enum.KeyCode.Unknown,
 	WXRayMode = "Always",
 	WXRayDetail = "Medium",
@@ -770,7 +773,6 @@ local A3DTrackActive = false
 local A3DTrackHeld = false
 local KeyHeld = false
 local LastCount = nil
-local LastStatus = 0
 local Camera = workspace.CurrentCamera
 local A3DCameraMethodWarned = false
 local A3DDependencyWarned = false
@@ -2824,7 +2826,7 @@ do
 end
 
 Theme.globalKeys = {
-	CPUMode = true, UILayout = true, UITheme = true, UINotices = true, UIGlow = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
+	CPUMode = true, FPSBoost = true, UILayout = true, UITheme = true, UINotices = true, UIGlow = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
 	UIAnimWindow = true, UIAnimMinimize = true, UIAnimMenu = true, UIAnimNotify = true,
 }
 Theme.unsavedKeys = {
@@ -6233,7 +6235,8 @@ end
 local function get3DTransparency(part)
 	local masked = A3DGroup.masked
 	local base = masked and masked[part] or part.Transparency
-	return 1 - (1 - base) * (1 - part.LocalTransparencyModifier)
+	local own = Theme.seen and Theme.seen[part]
+	return 1 - (1 - base) * (1 - (own or part.LocalTransparencyModifier))
 end
 
 local function add3DTarget(obj, firstSeen)
@@ -12361,6 +12364,7 @@ function H2D.lim.ghostClone(p, vp)
 	c.Material = Enum.Material.SmoothPlastic
 	c.Color = Color3.new(1, 1, 1)
 	c.Transparency = 0
+	c.LocalTransparencyModifier = 0
 	c.Parent = vp
 	return c
 end
@@ -13929,7 +13933,7 @@ end
 local PagesHolder = Instance.new("Frame")
 PagesHolder.Name = "Pages"
 PagesHolder.Position = UDim2.fromOffset(158, 0)
-PagesHolder.Size = UDim2.new(1, -158, 1, -24)
+PagesHolder.Size = UDim2.new(1, -158, 1, 0)
 PagesHolder.BackgroundColor3 = Theme.Panel
 PagesHolder.BorderSizePixel = 0
 PagesHolder.ClipsDescendants = true
@@ -13997,176 +14001,6 @@ function Theme.navEnter(category)
 	end
 end
 
-Theme.statusBar = Instance.new("Frame")
-Theme.statusBar.Name = "Status"
-Theme.statusBar.Position = UDim2.new(0, 0, 1, -20)
-Theme.statusBar.Size = UDim2.new(1, 0, 0, 20)
-Theme.statusBar.BackgroundColor3 = Theme.Well
-Theme.statusBar.BorderSizePixel = 0
-Theme.statusBar.ClipsDescendants = true
-Theme.statusBar.Parent = Content
-Instance.new("UICorner", Theme.statusBar).CornerRadius = Theme.Corner
-Theme.termStroke = Theme.border(Theme.statusBar, Theme.Border)
-do
-	local mono = Enum.Font.Code
-	local prompt = Instance.new("TextLabel")
-	prompt.Name = "Prompt"
-	prompt.Position = UDim2.fromOffset(6, 0)
-	prompt.Size = UDim2.new(0, 14, 1, 0)
-	prompt.BackgroundTransparency = 1
-	prompt.Text = ">"
-	Theme.label(prompt, 13, Theme.Accent)
-	prompt.Font = mono
-	prompt.Parent = Theme.statusBar
-	local box = Instance.new("TextBox")
-	box.Name = "Command"
-	box.Position = UDim2.fromOffset(20, 0)
-	box.Size = UDim2.new(1, -110, 1, 0)
-	box.BackgroundTransparency = 1
-	box.ClearTextOnFocus = false
-	box.Text = ""
-	box.PlaceholderText = "Type a command  (help)"
-	Theme.label(box, 13, Theme.Text)
-	box.Font = mono
-	box.PlaceholderColor3 = Theme.Sub
-	box.TextXAlignment = Enum.TextXAlignment.Left
-	box.TextTruncate = Enum.TextTruncate.AtEnd
-	box.Parent = Theme.statusBar
-	Theme.termBox = box
-	local keys = Instance.new("TextLabel")
-	keys.Name = "Keys"
-	keys.AnchorPoint = Vector2.new(1, 0)
-	keys.Position = UDim2.new(1, -6, 0, 0)
-	keys.Size = UDim2.new(0, 86, 1, 0)
-	keys.BackgroundTransparency = 1
-	keys.Text = "Click / Tab"
-	Theme.label(keys, 11, Theme.Sub)
-	keys.Font = mono
-	keys.TextXAlignment = Enum.TextXAlignment.Right
-	keys.Visible = false
-	keys.Parent = Theme.statusBar
-	Theme.termKeysHint = keys
-
-	local panel = Instance.new("Frame")
-	panel.Name = "TermPanel"
-	panel.Position = UDim2.new(0, 0, 1, 6)
-	panel.Size = UDim2.new(1, 0, 0, 120)
-	panel.Active = true
-	panel.BackgroundColor3 = Theme.Body
-	panel.BorderSizePixel = 0
-	panel.ZIndex = 40
-	panel.Visible = false
-	panel.Parent = Window
-	Instance.new("UICorner", panel).CornerRadius = Theme.Corner
-	Theme.border(panel, Theme.Border)
-	for i, color in ipairs({ Theme.Section, Theme.SectionShade }) do
-		local line = Instance.new("Frame")
-		line.Position = UDim2.fromOffset(0, i - 1)
-		line.Size = UDim2.new(1, 0, 0, 1)
-		line.BackgroundColor3 = color
-		line.BorderSizePixel = 0
-		line.ZIndex = 42
-		line.Parent = panel
-	end
-	local title = Instance.new("TextLabel")
-	title.Position = UDim2.fromOffset(8, 3)
-	title.Size = UDim2.new(1, -138, 0, 16)
-	title.BackgroundTransparency = 1
-	title.Text = "Output"
-	Theme.termTitle = title
-	Theme.label(title, 13, Theme.Sub)
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.ZIndex = 41
-	title.Parent = panel
-	local function headButton(text, x, w)
-		local b = Instance.new("TextButton")
-		b.AnchorPoint = Vector2.new(1, 0)
-		b.Position = UDim2.new(1, x, 0, 3)
-		b.Size = UDim2.fromOffset(w, 15)
-		b.Text = text
-		b.ZIndex = 41
-		b.BorderSizePixel = 0
-		b.AutoButtonColor = false
-		b.Selectable = false
-		b.BackgroundColor3 = Theme.Elem
-		b.Parent = panel
-		Instance.new("UICorner", b).CornerRadius = Theme.Round
-		local edge = Theme.border(b, Theme.Border)
-		b.MouseEnter:Connect(function() edge.Color = Theme.Hover end)
-		b.MouseLeave:Connect(function() edge.Color = Theme.Border end)
-		Theme.label(b, 12, Theme.Text)
-		return b
-	end
-	local close = headButton("X", -5, 18)
-	local clear = headButton("Clear", -27, 40)
-	Theme.termSwitch = headButton("Help", -71, 52)
-	Theme.termSwitch.Activated:Connect(function()
-		if Theme.termHelpActive then
-			Theme.termView(false)
-			Theme.termShow(true)
-		else
-			Theme.termHelp()
-		end
-	end)
-	local split = Instance.new("Frame")
-	split.Position = UDim2.fromOffset(6, 21)
-	split.Size = UDim2.new(1, -12, 0, 1)
-	split.BackgroundColor3 = Theme.FrameLine
-	split.BorderSizePixel = 0
-	split.ZIndex = 41
-	split.Parent = panel
-	local log = Instance.new("ScrollingFrame")
-	log.Name = "TermLog"
-	log.Position = UDim2.fromOffset(0, 23)
-	log.Size = UDim2.new(1, 0, 1, -24)
-	log.BackgroundTransparency = 1
-	log.BorderSizePixel = 0
-	log.ScrollBarThickness = 3
-	log.ScrollBarImageColor3 = Theme.Accent
-	log.CanvasSize = UDim2.new()
-	log.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	log.ZIndex = 41
-	log.Parent = panel
-	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 8), UDim.new(0, 8)
-	pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 2), UDim.new(0, 4)
-	pad.Parent = log
-	local list = Instance.new("UIListLayout")
-	list.SortOrder = Enum.SortOrder.LayoutOrder
-	list.Parent = log
-	local guide = log:Clone()
-	guide.Name = "TermHelp"
-	guide.Visible = false
-	guide:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, 2)
-	guide.Parent = panel
-	Theme.termGuide = guide
-	close.MouseButton1Click:Connect(function() Theme.termShow(false) end)
-	clear.MouseButton1Click:Connect(function() Theme.termClear() end)
-
-	local suggest = Instance.new("Frame")
-	suggest.Name = "TermSuggest"
-	suggest.AnchorPoint = Vector2.new(0, 1)
-	suggest.Position = UDim2.new(0, 0, 1, -24)
-	suggest.Size = UDim2.new(1, 0, 0, 0)
-	suggest.AutomaticSize = Enum.AutomaticSize.Y
-	suggest.BackgroundColor3 = Theme.Body
-	suggest.BorderSizePixel = 0
-	suggest.ZIndex = 45
-	suggest.Visible = false
-	suggest.Parent = Content
-	Instance.new("UICorner", suggest).CornerRadius = Theme.Corner
-	Theme.border(suggest, Theme.Accent)
-	local spad = Instance.new("UIPadding")
-	spad.PaddingTop, spad.PaddingBottom = UDim.new(0, 3), UDim.new(0, 3)
-	spad.Parent = suggest
-	local slist = Instance.new("UIListLayout")
-	slist.SortOrder = Enum.SortOrder.LayoutOrder
-	slist.Parent = suggest
-
-	Theme.termLog, Theme.termPanel, Theme.termList, Theme.termLines, Theme.termHistory, Theme.termIndex = log, panel, list, 0, {}, 0
-	Theme.termSuggest, Theme.termPick, Theme.termMatches = suggest, 1, {}
-end
-
 local GlobalRefreshers = {}
 local Categories = {}
 local ActiveCategory = nil
@@ -14176,1146 +14010,7 @@ local function refreshAll()
 end
 
 
-function Theme.layoutLater(state, fn)
-	return function()
-		if state.queued then return end
-		state.queued = true
-		task.defer(function()
-			state.queued = false
-			fn()
-		end)
-	end
-end
 
-function Theme.termLayout()
-	local panel = Theme.termPanel
-	local show = Theme.termOpen and Content.Visible and not Minimized
-	panel.Visible = show == true
-	local extra = 0
-	if show then
-		local scale = math.max(WindowScale.Scale, 0.01)
-		local bottom = Window.AbsolutePosition.Y + Window.AbsoluteSize.Y
-		local room = math.floor((Screen.AbsolutePosition.Y + Screen.AbsoluteSize.Y - bottom) / scale) - 12
-		local desired = Theme.termHelpActive and 238
-			or math.clamp(math.ceil(Theme.termList.AbsoluteContentSize.Y / scale) + 34, 68, 196)
-		local height = math.min(desired, math.max(112, room))
-		extra = math.clamp(height - room, 0, height + 12)
-		panel.Position = UDim2.new(0, 0, 1, 6 - extra)
-		panel.Size = UDim2.new(1, 0, 0, height)
-	end
-	if Theme.termExtra == extra then return end
-	Theme.termExtra = extra
-	Theme.statusBar.Position = UDim2.new(0, 0, 1, -(20 + extra))
-	Theme.termSuggest.Position = UDim2.new(0, 0, 1, -(24 + extra))
-	PagesHolder.Size = UDim2.new(1, -158, 1, -(24 + extra))
-	for _, cat in pairs(Categories) do
-		if cat.sidebar then cat.sidebar.Size = UDim2.new(0, 150, 1, -(24 + extra)) end
-	end
-end
-
-function Theme.termShow(on)
-	Theme.termOpen = on and (Theme.termHelpActive or Theme.termLines > 0) or false
-	Theme.termLayout()
-end
-
-function Theme.termView(help, title)
-	Theme.termHelpActive = help
-	Theme.termLog.Visible = not help
-	Theme.termGuide.Visible = help
-	Theme.termTitle.Text = title or "Output"
-	Theme.termSwitch.Text = help and "Output" or "Help"
-end
-
-function Theme.termScroll()
-	if not Theme.termOpen or Theme.termHelpActive then return end
-	Theme.termLayout()
-	Theme.termLog.CanvasPosition = Vector2.new(0, 1e6)
-end
-
-Theme.termRelayout = Theme.layoutLater({}, function() Theme.termLayout() end)
-for _, node in ipairs({ Window, Screen }) do
-	bind(node:GetPropertyChangedSignal("AbsoluteSize"), Theme.termRelayout)
-end
-bind(Window:GetPropertyChangedSignal("AbsolutePosition"), Theme.termRelayout)
-bind(Content:GetPropertyChangedSignal("Visible"), Theme.termRelayout)
-bind(Theme.termList:GetPropertyChangedSignal("AbsoluteContentSize"), Theme.layoutLater({}, function() Theme.termScroll() end))
-
-function Theme.termClear()
-	for _, k in ipairs(Theme.termLog:GetChildren()) do
-		if k:IsA("TextLabel") then k:Destroy() end
-	end
-	Theme.termLines = 0
-	Theme.termView(false)
-	Theme.termShow(false)
-end
-
-function Theme.termPrint(text, color)
-	local log = Theme.termLog
-	if not log then return end
-	if Theme.termHelpActive then Theme.termView(false) end
-	for line in (tostring(text) .. "\n"):gmatch("(.-)\n") do
-		Theme.termLines = Theme.termLines + 1
-		local l = Instance.new("TextLabel")
-		l.Name = "Line"
-		l.LayoutOrder = Theme.termLines
-		l.Size = UDim2.new(1, -4, 0, 0)
-		l.AutomaticSize = Enum.AutomaticSize.Y
-		l.BackgroundTransparency = 1
-		l.Text = line
-		Theme.label(l, 12, color or Theme.Text)
-		l.Font = Enum.Font.Code
-		l.TextStrokeTransparency = 1
-		l.TextXAlignment = Enum.TextXAlignment.Left
-		l.TextWrapped = true
-		l.ZIndex = 42
-		l.Parent = log
-	end
-	local lines = {}
-	for _, k in ipairs(log:GetChildren()) do
-		if k:IsA("TextLabel") then lines[#lines + 1] = k end
-	end
-	if #lines > 200 then
-		table.sort(lines, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
-		for i = 1, #lines - 200 do lines[i]:Destroy() end
-	end
-	Theme.termOpen = true
-	Theme.termScroll()
-end
-
-Theme.termMeta = {}
-Theme.termButtons = {}
-
-function Theme.termNote(page, key, label, extra)
-	if not key then return end
-	local m = Theme.termMeta[key] or {}
-	if not m.label then
-		m.label = label
-		m.page = page and page.name
-		m.cat = page and page.cat
-	end
-	if extra then
-		for k, v in pairs(extra) do m[k] = v end
-	end
-	Theme.termMeta[key] = m
-end
-
-function Theme.termWhere(m)
-	if not m then return "" end
-	local cat, page = m.cat or "", m.page or ""
-	local group = Categories[cat] and Categories[cat].findGroup and Categories[cat].findGroup(page)
-	if group then page = group.title .. " / " .. string.sub(page, #group.key + 2) end
-	return cat ~= "" and (cat .. " / " .. page) or page
-end
-
-function Theme.termKey(name)
-	if not Theme.termKeys then
-		local map = {}
-		for k in pairs(Defaults) do map[string.lower(k)] = k end
-		Theme.termKeys = map
-	end
-	return Theme.termKeys[string.lower(name or "")]
-end
-
-function Theme.termValue(v)
-	local t = typeof(v)
-	if t == "Color3" then
-		return string.format("%d, %d, %d", math.floor(v.R * 255 + 0.5), math.floor(v.G * 255 + 0.5), math.floor(v.B * 255 + 0.5))
-	elseif t == "EnumItem" then
-		return v.Name
-	elseif t == "boolean" then
-		return v and "on" or "off"
-	elseif t == "number" then
-		return (math.floor(v) == v) and tostring(v) or string.format("%.3f", v)
-	end
-	return tostring(v)
-end
-
-function Theme.termParse(key, raw)
-	local cur = Defaults[key]
-	local t = typeof(cur)
-	local m = Theme.termMeta[key]
-	if m and m.options and t == "string" then
-		local wanted = {}
-		local parts = m.multi and string.split(raw, ",") or { raw }
-		for _, part in ipairs(parts) do
-			local item = part:match("^%s*(.-)%s*$")
-			local found
-			for _, opt in ipairs(m.options) do
-				if string.lower(opt) == string.lower(item) then found = opt end
-			end
-			if not found then return nil, "unknown option \"" .. item .. "\". Options: " .. table.concat(m.options, ", ") end
-			wanted[#wanted + 1] = found
-		end
-		return table.concat(wanted, ",")
-	end
-	if t == "boolean" then
-		local l = string.lower(raw)
-		if l == "true" or l == "on" or l == "1" or l == "yes" then return true end
-		if l == "false" or l == "off" or l == "0" or l == "no" then return false end
-		return nil, "expected on or off"
-	elseif t == "number" then
-		local n = tonumber(raw)
-		if not n then return nil, "expected a number" end
-		if m and m.min and m.max then
-			if n < m.min or n > m.max then return nil, string.format("out of range: %s to %s", Theme.termValue(m.min), Theme.termValue(m.max)) end
-			if m.step and m.step > 0 then n = m.min + math.floor((n - m.min) / m.step + 0.5) * m.step end
-		end
-		return n
-	elseif t == "Color3" then
-		local r, g, b = raw:match("^(%d+)[,%s]+(%d+)[,%s]+(%d+)$")
-		if r then return Color3.fromRGB(math.clamp(tonumber(r), 0, 255), math.clamp(tonumber(g), 0, 255), math.clamp(tonumber(b), 0, 255)) end
-		local hex = raw:match("^#?(%x%x%x%x%x%x)$")
-		if hex then return Color3.fromRGB(tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16)) end
-		return nil, "expected r, g, b or #hex"
-	elseif t == "string" then
-		return raw
-	elseif t == "EnumItem" then
-		for _, item in ipairs(cur.EnumType:GetEnumItems()) do
-			if string.lower(item.Name) == string.lower(raw) then return item end
-		end
-		if m and m.mouse then
-			local want = string.lower(raw):gsub("%s", "")
-			for input, name in pairs(m.mouse) do
-				if string.lower(input.Name) == want or (string.lower(name):gsub("%s", "")) == want then return input end
-			end
-		end
-		return nil, "unknown " .. tostring(cur.EnumType) .. " name"
-	end
-	return nil, "this setting can't be changed from the command line"
-end
-
-function Theme.termApply(key, value)
-	local m = Theme.termMeta[key]
-	if key == "UITheme" and Theme.setTheme then
-		Config[key] = value
-		pcall(Theme.setTheme, value, true)
-	else
-		Config[key] = value
-	end
-	if m and m.onChange then pcall(m.onChange, value) end
-	if Theme.prefsSave and Theme.globalKeys and table.find(Theme.globalKeys, key) then pcall(Theme.prefsSave) end
-	refreshAll()
-end
-
-Theme.termCommands = {
-	{ "help [command]", "List commands, or details of one", "General" },
-	{ "clear", "Clear the output", "General" },
-	{ "fpsboost [on|off]", "All FPS optimizations in one: run again to undo", "General" },
-	{ "find <text>", "Search settings by name or label", "Settings" },
-	{ "get <setting>", "Show a setting, its default and where it is", "Settings" },
-	{ "set <setting> <value>", "Change a setting (suggests valid values)", "Settings" },
-	{ "toggle <setting>", "Flip an on/off setting", "Settings" },
-	{ "reset <setting>", "Restore a setting's default", "Settings" },
-	{ "settings [page]", "Every option of the Settings tab", "Settings" },
-	{ "press <button>", "Press any button of the menu", "Settings" },
-	{ "theme [name]", "List or apply a theme", "Settings" },
-	{ "status", "Aim, targets and movement state", "Aim" },
-	{ "target", "Current 3D target, lead and weapon learning", "Aim" },
-	{ "targetmarker [aim|center]", "Follow Aim At or use the part center", "Aim" },
-	{ "targets [count]", "Every target identified in the workspace", "Aim" },
-	{ "release", "Let go of the current 3D target", "Aim" },
-	{ "weapon [reset]", "View or reset the Adaptive Lead model shared by all tools", "Aim" },
-	{ "wallcheck [on|off|ray|center|multi]", "Wall check state and method", "Wall Check" },
-	{ "wallthreshold <0-1>", "Transparency from which a wall is seen through", "Wall Check" },
-	{ "los", "Line of sight test on the current target", "Wall Check" },
-	{ "under", "What is under your cursor", "Debug" },
-	{ "cache [rescan]", "3D scan cache size, or rebuild it", "Debug" },
-	{ "fps", "Frame rate and frame time", "Debug" },
-	{ "ping", "Round trip, network ping and jitter", "Debug" },
-	{ "game", "Place, server and player count", "Server" },
-	{ "players", "Everyone in the server with distance and health", "Server" },
-	{ "me", "Your position, speed and health", "Server" },
-	{ "say <player> <message>", "Show a chat message from a player, only for you", "Server" },
-	{ "copy <jobid|pos|placeid>", "Copy to the clipboard", "Server" },
-	{ "rejoin", "Rejoin this same server", "Server" },
-}
-Theme.termGroups = { "General", "Settings", "Aim", "Wall Check", "Debug", "Server" }
-
-function Theme.termPrefix(command)
-	local name = command[1]:match("^(%S+)")
-	return name .. (command[1]:find(" ", 1, true) and " " or "")
-end
-
-function Theme.termHelp(topic)
-	local guide = Theme.termGuide
-	local query = topic and string.lower(topic)
-	local matches = {}
-	for _, c in ipairs(Theme.termCommands) do
-		if not query or c[1]:match("^(%S+)") == query then matches[#matches + 1] = c end
-	end
-	if #matches == 0 then
-		Theme.termPrint("Unknown command " .. tostring(topic) .. ". Type help to see all commands.", Theme.DangerText)
-		return
-	end
-	for _, child in ipairs(guide:GetChildren()) do
-		if child:IsA("GuiObject") then child:Destroy() end
-	end
-	local order = 0
-	local function label(parent, text, color, code, x, width)
-		local l = Instance.new("TextLabel")
-		l.BackgroundTransparency = 1
-		l.Position = UDim2.new(x, 4, 0, 3)
-		l.Size = UDim2.new(width, -8, 0, 16)
-		l.AutomaticSize = Enum.AutomaticSize.Y
-		l.TextXAlignment = Enum.TextXAlignment.Left
-		l.TextWrapped = true
-		l.Text = text
-		l.ZIndex = 43
-		Theme.label(l, 13, color)
-		l.TextStrokeTransparency = 1
-		if code then l.Font = Enum.Font.Code end
-		l.Parent = parent
-	end
-	local function row(command, text)
-		order += 1
-		local item = Instance.new(command and "TextButton" or "Frame")
-		item.Size = UDim2.new(1, -4, 0, 22)
-		item.AutomaticSize = Enum.AutomaticSize.Y
-		item.BackgroundColor3 = command and Theme.Hover or Theme.Panel
-		item.BackgroundTransparency = command and 1 or 0
-		item.BorderSizePixel = 0
-		item.LayoutOrder = order
-		item.ZIndex = 42
-		local padding = Instance.new("UIPadding")
-		padding.PaddingBottom = UDim.new(0, 3)
-		padding.Parent = item
-		if command then
-			item.Text = ""
-			item.AutoButtonColor = false
-			item.Selectable = false
-			label(item, command[1], Theme.Accent, true, 0, 0.43)
-			label(item, command[2], Theme.Text, false, 0.43, 0.57)
-			item.MouseEnter:Connect(function() item.BackgroundTransparency = 0.35 end)
-			item.MouseLeave:Connect(function() item.BackgroundTransparency = 1 end)
-			item.Activated:Connect(function()
-				Theme.termComplete({ line = command.line or Theme.termPrefix(command) })
-			end)
-		else
-			label(item, text, Theme.Text, false, 0, 1)
-		end
-		item.Parent = guide
-	end
-	row(nil, "Click to fill  ·  Tab to complete  ·  Enter to run")
-	if not query then row(nil, "<required>   [optional]   ·   Try help set") end
-	for _, group in ipairs(Theme.termGroups) do
-		local heading = false
-		for _, c in ipairs(matches) do
-			if c[3] == group then
-				if not heading then row(nil, string.upper(group)) heading = true end
-				row(c)
-			end
-		end
-	end
-	if query == "targetmarker" then
-		row(nil, "EXAMPLES")
-		row({ "targetmarker aim", "Follow the same point as Aim At, including Random Point.", line = "targetmarker aim" })
-		row({ "targetmarker center", "Return to the part center for this session.", line = "targetmarker center" })
-	elseif query == "set" then
-		row(nil, "EXAMPLE")
-		row({ "set UITheme", "Choose a theme from the suggestions.", line = "set UITheme " })
-	end
-	Theme.termView(true, query and ("Help  /  " .. query) or ("Help  ·  " .. #matches .. " commands"))
-	guide.CanvasPosition = Vector2.new(0, 0)
-	Theme.termShow(true)
-end
-
-function Theme.termKeyEntries(cur, base, filter, more)
-	local lower = string.lower(cur)
-	local hits = {}
-	for k in pairs(Defaults) do
-		if not filter or filter(k) then
-			local m = Theme.termMeta[k]
-			local rank
-			if string.sub(string.lower(k), 1, #lower) == lower then
-				rank = 1
-			elseif m and m.label and string.sub(string.lower(m.label), 1, #lower) == lower then
-				rank = 2
-			elseif #lower >= 3 and string.find(string.lower(k), lower, 1, true) then
-				rank = 3
-			end
-			if rank then hits[#hits + 1] = { k, rank } end
-		end
-	end
-	table.sort(hits, function(a, b)
-		if a[2] ~= b[2] then return a[2] < b[2] end
-		return a[1] < b[1]
-	end)
-	local out = {}
-	for _, h in ipairs(hits) do
-		local k = h[1]
-		local m = Theme.termMeta[k]
-		local desc = "= " .. Theme.termValue(Config[k])
-		if m and m.label then desc = desc .. "   " .. m.label .. "  ·  " .. Theme.termWhere(m) end
-		out[#out + 1] = { text = k, desc = desc, line = base .. k .. (more and " " or "") }
-	end
-	return out
-end
-
-function Theme.termListEntries(list, cur, base)
-	local lower = string.lower(cur)
-	local out = {}
-	for _, item in ipairs(list) do
-		local value, desc = item, ""
-		if type(item) == "table" then value, desc = item[1], item[2] or "" end
-		if string.sub(string.lower(value), 1, #lower) == lower then
-			out[#out + 1] = { text = value, desc = desc, line = base .. value }
-		end
-	end
-	return out
-end
-
-function Theme.termValueEntries(key, cur, base)
-	local d = Defaults[key]
-	local t = typeof(d)
-	local m = Theme.termMeta[key] or {}
-	local now = "now " .. Theme.termValue(Config[key]) .. ", default " .. Theme.termValue(d)
-	if m.options and t == "string" then
-		local list = {}
-		local head, last = "", cur
-		if m.multi then
-			head, last = cur:match("^(.*,%s*)(.-)$")
-			if not head then head, last = "", cur end
-		end
-		for _, opt in ipairs(m.options) do
-			local on = Config[key] == opt or (m.multi and table.find(string.split(Config[key] or "", ","), opt) ~= nil)
-			list[#list + 1] = { opt, on and "current" or "" }
-		end
-		local out = Theme.termListEntries(list, last, base .. head)
-		if m.multi and #out > 0 then out[1].desc = (out[1].desc ~= "" and out[1].desc .. "  ·  " or "") .. "pick several with commas" end
-		return out
-	elseif t == "boolean" then
-		return Theme.termListEntries({ { "on", Config[key] == true and "current" or "" }, { "off", Config[key] == false and "current" or "" } }, cur, base)
-	elseif t == "EnumItem" then
-		local list = {}
-		if m.mouse then
-			for input, name in pairs(m.mouse) do list[#list + 1] = { input.Name, name } end
-		end
-		for _, item in ipairs(d.EnumType:GetEnumItems()) do
-			list[#list + 1] = { item.Name, Config[key] == item and "current" or "" }
-		end
-		return Theme.termListEntries(list, cur, base)
-	elseif t == "number" then
-		local range = (m.min and m.max) and string.format("from %s to %s%s", Theme.termValue(m.min), Theme.termValue(m.max), m.step and (", step " .. Theme.termValue(m.step)) or "") or "any number"
-		return { { text = "<number>", desc = range .. "  ·  " .. now } }
-	elseif t == "Color3" then
-		return { { text = "<r, g, b | #hex>", desc = now } }
-	elseif t == "string" then
-		return { { text = "<text>", desc = now } }
-	end
-	return { { text = "-", desc = "can't be set from the command line" } }
-end
-
-function Theme.termButtonEntries(cur, base)
-	local out, seen = {}, {}
-	local lower = string.lower(cur)
-	for _, b in ipairs(Theme.termButtons) do
-		local name = b.label
-		if not seen[name] and string.sub(string.lower(name), 1, #lower) == lower then
-			seen[name] = true
-			out[#out + 1] = { text = name, desc = Theme.termWhere(b), line = base .. name }
-		end
-	end
-	table.sort(out, function(a, b) return a.text < b.text end)
-	return out
-end
-
-Theme.termProviders = {
-	targetmarker = function(index, cur, base)
-		if index == 1 then
-			return Theme.termListEntries({
-				{ "aim", "Follow Aim At (" .. Config.A3DAimPoint .. ")" },
-				{ "center", "Use PartCenter (default)" },
-			}, cur, base)
-		end
-	end,
-	fpsboost = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local on = Theme.boost and Theme.boost.on
-		return Theme.termListEntries({
-			{ "on", on and "current" or "simplify the map and unlock the frame rate" },
-			{ "off", not on and "current" or "put the original graphics back" },
-		}, cur, base)
-	end,
-	help = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local list = {}
-		for _, c in ipairs(Theme.termCommands) do list[#list + 1] = { c[1]:match("^(%S+)"), c[3] .. "  ·  " .. c[2] } end
-		return Theme.termListEntries(list, cur, base)
-	end,
-	get = function(index, cur, base) if index == 1 then return Theme.termKeyEntries(cur, base) end end,
-	reset = function(index, cur, base) if index == 1 then return Theme.termKeyEntries(cur, base) end end,
-	toggle = function(index, cur, base)
-		if index == 1 then return Theme.termKeyEntries(cur, base, function(k) return typeof(Defaults[k]) == "boolean" end) end
-	end,
-	find = function(index, cur, base, text)
-		local q = string.lower(text:match("^%s*%S+%s+(.-)%s*$") or "")
-		if #q < 1 then return nil end
-		local out = {}
-		for k in pairs(Defaults) do
-			local m = Theme.termMeta[k]
-			if string.find(string.lower(k), q, 1, true) or (m and m.label and string.find(string.lower(m.label), q, 1, true)) then
-				out[#out + 1] = { text = k, desc = "= " .. Theme.termValue(Config[k]) .. (m and m.label and ("   " .. m.label .. "  ·  " .. Theme.termWhere(m)) or ""), line = "get " .. k }
-			end
-		end
-		table.sort(out, function(a, b) return a.text < b.text end)
-		return out
-	end,
-	set = function(index, cur, base, text)
-		if index == 1 then return Theme.termKeyEntries(cur, base, nil, true) end
-		local keyText, rest = text:match("^%s*%S+%s+(%S+)%s+(.*)$")
-		local key = Theme.termKey(keyText)
-		if not key then return { { text = "?", desc = "unknown setting " .. tostring(keyText) } } end
-		local head = text:sub(1, #text - #rest)
-		return Theme.termValueEntries(key, rest, head)
-	end,
-	theme = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local list = {}
-		for _, name in ipairs(Theme.paletteNames()) do list[#list + 1] = { name, Config.UITheme == name and "current" or "" } end
-		return Theme.termListEntries(list, cur, base)
-	end,
-	copy = function(index, cur, base)
-		if index == 1 then return Theme.termListEntries({ { "jobid", "server id" }, { "pos", "your position" }, { "placeid", "place id" } }, cur, base) end
-	end,
-	weapon = function(index, cur, base)
-		if index == 1 then return Theme.termListEntries({ { "reset", "forget what was learned for this tool" } }, cur, base) end
-	end,
-	wallcheck = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local method = A3DGroup.wallMethod or "ray"
-		return Theme.termListEntries({
-			{ "on", Config.A3DWallCheck and "current" or "turn wall check on" },
-			{ "off", not Config.A3DWallCheck and "current" or "turn wall check off" },
-			{ "ray", (method == "ray" and "current  ·  " or "") .. "one ray to the aim point" },
-			{ "center", (method == "center" and "current  ·  " or "") .. "one ray to the part center" },
-			{ "multi", (method == "multi" and "current  ·  " or "") .. "visible if any of 7 points of the part is" },
-		}, cur, base)
-	end,
-	cache = function(index, cur, base)
-		if index == 1 then return Theme.termListEntries({ { "rescan", "clear the cache and scan the workspace again" } }, cur, base) end
-	end,
-	settings = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local list, seen = {}, {}
-		for _, m in pairs(Theme.termMeta) do
-			if m.cat == "Settings" and m.page and not seen[m.page] then
-				seen[m.page] = true
-				local word = string.lower(m.page:match("(%S+)$") or m.page)
-				list[#list + 1] = { word, m.page }
-			end
-		end
-		table.sort(list, function(a, b) return a[1] < b[1] end)
-		return Theme.termListEntries(list, cur, base)
-	end,
-	say = function(index, cur, base)
-		if index ~= 1 then return nil end
-		local list = {}
-		for _, plr in ipairs(Players:GetPlayers()) do list[#list + 1] = { plr.Name, plr.DisplayName } end
-		table.sort(list, function(a, b) return a[1]:lower() < b[1]:lower() end)
-		local out = Theme.termListEntries(list, cur, base)
-		for _, e in ipairs(out) do e.line = e.line .. " " end
-		return out
-	end,
-	press = function(index, cur, base, text)
-		local rest = text:match("^%s*%S+%s+(.*)$") or ""
-		return Theme.termButtonEntries(rest, text:sub(1, #text - #rest))
-	end,
-}
-
-function Theme.termEntries(text)
-	if text == "" or not text:match("%S") then return {} end
-	local first = text:match("^%s*(%S*)") or ""
-	if not text:match("^%s*%S+%s") then
-		local out = {}
-		local lower = string.lower(first)
-		for _, c in ipairs(Theme.termCommands) do
-			local name = c[1]:match("^(%S+)")
-			if name:sub(1, #lower) == lower then
-				out[#out + 1] = { text = c[1], desc = c[3] .. "  ·  " .. c[2], line = Theme.termPrefix(c) }
-			end
-		end
-		return out
-	end
-	local cmd = string.lower(first)
-	local tokens = {}
-	for w in text:gmatch("%S+") do tokens[#tokens + 1] = w end
-	table.remove(tokens, 1)
-	local index, cur
-	if text:match("%s$") then
-		index, cur = #tokens + 1, ""
-	else
-		index, cur = #tokens, tokens[#tokens] or ""
-	end
-	local base = text:sub(1, #text - #cur)
-	local provider = Theme.termProviders[cmd]
-	local list = provider and provider(index, cur, base, text)
-	if list and #list > 0 then return list end
-	for _, c in ipairs(Theme.termCommands) do
-		if c[1]:match("^(%S+)") == cmd then return { { text = c[1], desc = c[2] } } end
-	end
-	return {}
-end
-
-function Theme.termBlur()
-	if Theme.termPress or UserInputService:GetFocusedTextBox() == Theme.termBox then return end
-	Theme.termSuggest.Visible = false
-	Theme.termKeysHint.Visible = false
-end
-
-function Theme.termSuggestShow(text)
-	local frame = Theme.termSuggest
-	if not frame then return end
-	for _, k in ipairs(frame:GetChildren()) do
-		if k:IsA("GuiObject") then k:Destroy() end
-	end
-	local entries = Theme.termEntries(text)
-	if #entries == 1 and entries[1].line == text then entries = {} end
-	Theme.termMatches = entries
-	local n = #entries
-	Theme.termPick = math.clamp(Theme.termPick or 1, 1, math.max(n, 1))
-	frame.Visible = n > 0 and UserInputService:GetFocusedTextBox() == Theme.termBox
-	local pickable = n > 0 and entries[Theme.termPick].line ~= nil
-	if Theme.termKeysHint then Theme.termKeysHint.Visible = frame.Visible and pickable end
-	local space = (Theme.statusBar.AbsolutePosition.Y - Screen.AbsolutePosition.Y) / math.max(WindowScale.Scale, 0.01)
-	local limit = math.clamp(math.floor((space - 30) / 21), 1, 9)
-	local first = math.clamp(Theme.termPick - math.floor(limit / 2), 1, math.max(1, n - limit + 1))
-	for i = first, math.min(n, first + limit - 1) do
-		local c = entries[i]
-		local picked = i == Theme.termPick and c.line ~= nil
-		local row = Instance.new("TextButton")
-		row.Size = UDim2.new(1, 0, 0, 21)
-		row.BackgroundColor3 = Theme.PickRow or Theme.Hover
-		row.BackgroundTransparency = picked and 0.35 or 1
-		row.BorderSizePixel = 0
-		row.AutoButtonColor = false
-		row.Text = ""
-		row.LayoutOrder = i
-		row.ZIndex = 46
-		row.Parent = frame
-		local cmd = Instance.new("TextLabel")
-		cmd.Position = UDim2.fromOffset(8, 0)
-		cmd.Size = UDim2.new(0.43, -12, 1, 0)
-		cmd.BackgroundTransparency = 1
-		cmd.Text = c.text
-		Theme.label(cmd, 12, picked and Theme.Text or (c.line and Theme.Accent or Theme.Sub))
-		cmd.Font = Enum.Font.Code
-		cmd.TextStrokeTransparency = 1
-		cmd.TextXAlignment = Enum.TextXAlignment.Left
-		cmd.TextTruncate = Enum.TextTruncate.AtEnd
-		cmd.ZIndex = 47
-		cmd.Parent = row
-		local desc = Instance.new("TextLabel")
-		desc.Position = UDim2.new(0.43, 0, 0, 0)
-		desc.Size = UDim2.new(0.57, -8, 1, 0)
-		desc.BackgroundTransparency = 1
-		desc.Text = c.desc or ""
-		Theme.label(desc, 12, Theme.Sub)
-		desc.TextStrokeTransparency = 1
-		desc.TextXAlignment = Enum.TextXAlignment.Left
-		desc.TextTruncate = Enum.TextTruncate.AtEnd
-		desc.ZIndex = 47
-		desc.Parent = row
-		if c.line then
-			row.MouseEnter:Connect(function() row.BackgroundTransparency = picked and 0.35 or 0.7 end)
-			row.MouseLeave:Connect(function() row.BackgroundTransparency = picked and 0.35 or 1 end)
-			row.InputBegan:Connect(function(input)
-				local kind = input.UserInputType
-				if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
-					Theme.termPress = input
-				end
-			end)
-			row.Activated:Connect(function()
-				Theme.termPress = nil
-				Theme.termComplete(c)
-			end)
-		end
-	end
-	if n > limit then
-		local more = Instance.new("TextLabel")
-		more.Size = UDim2.new(1, 0, 0, 15)
-		more.BackgroundTransparency = 1
-		more.Text = string.format("  %d of %d  ·  Up/Down to browse, click or Tab to fill", Theme.termPick, n)
-		Theme.label(more, 11, Theme.Sub)
-		more.Font = Enum.Font.Code
-		more.TextStrokeTransparency = 1
-		more.TextXAlignment = Enum.TextXAlignment.Left
-		more.LayoutOrder = n + 1
-		more.ZIndex = 47
-		more.Parent = frame
-	end
-end
-
-function Theme.termComplete(c)
-	local box = Theme.termBox
-	c = c or (Theme.termMatches or {})[Theme.termPick or 1]
-	if not (box and c and c.line) then return end
-	Theme.termPress = nil
-	Theme.termPick = 1
-	box.Text = c.line
-	box.SelectionStart = -1
-	box.CursorPosition = #box.Text + 1
-	task.defer(function()
-		if not (box.Parent and WindowShown and Content.Visible) or box.Text ~= c.line then return end
-		if not box:IsFocused() then box:CaptureFocus() end
-		box.SelectionStart = -1
-		box.CursorPosition = #box.Text + 1
-	end)
-end
-
-function Theme.termTab()
-	if Theme.termTabPending then return end
-	local match = Theme.termMatches[Theme.termPick]
-	if not (match and match.line) then return end
-	Theme.termTabPending = true
-	task.defer(function()
-		Theme.termTabPending = nil
-		if Theme.termBox:IsFocused() then Theme.termComplete(match) end
-	end)
-end
-
-function Theme.termUnits()
-	local cam = Camera
-	local units, order = {}, {}
-	local source
-	local function add(part, model)
-		if not (part and part.Parent) then return end
-		local key = model or part
-		local u = units[key]
-		if not u then
-			u = { model = model, part = part, parts = 0 }
-			units[key] = u
-			order[#order + 1] = u
-		end
-		u.parts = u.parts + 1
-	end
-	if A3DGroup.activeSignature and (A3DGroup.count or 0) > 0 then
-		source = string.format("Select With Cursor group (%d parts)", A3DGroup.count)
-		for i = 1, A3DGroup.count do
-			local part = A3DGroup.list[i]
-			if part and part.Parent then
-				local ok, model = pcall(A3DGroup.unitModel, part)
-				add(part, ok and model or nil)
-			end
-		end
-	else
-		source = "Players (Memory)"
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr ~= LocalPlayer and plr.Character then
-				local char = plr.Character
-				local part = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head") or char.PrimaryPart
-				add(part, char)
-			end
-		end
-	end
-	local origin = cam and cam.CFrame.Position or Vector3.zero
-	for _, u in ipairs(order) do
-		u.dist = (u.part.Position - origin).Magnitude
-		local hum = u.model and u.model:FindFirstChildOfClass("Humanoid")
-		u.hum = hum
-		if cam then
-			local v, on = cam:WorldToViewportPoint(u.part.Position)
-			u.onScreen = on
-			if on then
-				local ok, visible = pcall(A3DGroup.rawLineOfSight, u.part, u.part.Position, v.X, v.Y)
-				u.visible = ok and visible
-			end
-		end
-	end
-	table.sort(order, function(a, b) return a.dist < b.dist end)
-	return order, source
-end
-
-function Theme.termLos(part, point)
-	local cam = Camera
-	if not (cam and part and part.Parent) then return nil, "no part" end
-	local v = cam:WorldToViewportPoint(point)
-	local ray = cam:ViewportPointToRay(v.X, v.Y)
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	local ignore = { cam }
-	if LocalPlayer.Character then ignore[#ignore + 1] = LocalPlayer.Character end
-	params.FilterDescendantsInstances = ignore
-	local result = workspace:Raycast(ray.Origin, point - ray.Origin, params)
-	return result and result.Instance or nil
-end
-
-function Theme.termRun(line)
-	local P, E, S = Theme.termPrint, Theme.DangerText, Theme.Sub
-	local args = {}
-	for w in line:gmatch("%S+") do args[#args + 1] = w end
-	local cmd = string.lower(args[1] or "")
-	local rest = line:match("^%s*%S+%s+(.-)%s*$") or ""
-	P("> " .. line, Theme.Accent)
-	if cmd == "help" or cmd == "?" then
-		return Theme.termHelp(args[2])
-	elseif cmd == "targetmarker" then
-		local mode = string.lower(rest)
-		if mode ~= "" and mode ~= "center" and mode ~= "aim" then
-			return P("Use targetmarker aim or targetmarker center.", E)
-		end
-		if mode ~= "" then A3DGroup.markerFollowsAim = mode == "aim" end
-		P("Target Marker  ·  " .. (A3DGroup.markerFollowsAim and ("Aim At (" .. Config.A3DAimPoint .. ")") or "PartCenter"))
-		if not (Config.A3DMarkers and Config.A3DTargetMarker) then P("Target Marker is hidden. Enable it in Markers to see the diamond.", S) end
-	elseif cmd == "clear" or cmd == "cls" then
-		Theme.termClear()
-	elseif cmd == "fpsboost" or cmd == "boostfps" or cmd == "antilag" then
-		local what = string.lower(args[2] or "")
-		if what ~= "" and what ~= "on" and what ~= "off" then return P("Usage: fpsboost [on|off]", E) end
-		local was = Theme.boost and Theme.boost.on or false
-		local on = what == "on" or (what == "" and not was)
-		if on == was then return P("FPS Boost is already " .. (on and "on" or "off"), S) end
-		Theme.world.fpsBoost(on, function(count)
-			P(on and string.format("FPS Boost ready: %d objects simplified", count) or "Original graphics restored", Theme.Accent)
-		end)
-		P(on and "FPS Boost on. Simplifying the map in small steps..." or "FPS Boost off. Restoring the map in small steps...", Theme.Accent)
-	elseif cmd == "find" then
-		local q = string.lower(rest)
-		if q == "" then return P("Usage: find <text>", E) end
-		local hits = {}
-		for k in pairs(Defaults) do
-			local m = Theme.termMeta[k]
-			if string.find(string.lower(k), q, 1, true) or (m and m.label and string.find(string.lower(m.label), q, 1, true)) then hits[#hits + 1] = k end
-		end
-		table.sort(hits)
-		for i = 1, math.min(#hits, 30) do
-			local m = Theme.termMeta[hits[i]]
-			P(string.format("%-28s = %-12s %s", hits[i], Theme.termValue(Config[hits[i]]), m and (m.label .. "  ·  " .. Theme.termWhere(m)) or ""))
-		end
-		if #hits == 0 then P("No setting matches \"" .. rest .. "\"", E) elseif #hits > 30 then P((#hits - 30) .. " more, refine the search", S) end
-	elseif cmd == "get" or cmd == "toggle" or cmd == "reset" or cmd == "set" then
-		local key = Theme.termKey(args[2])
-		if not key then return P("Unknown setting. Type " .. cmd .. " and a letter to see the list, or use find <text>.", E) end
-		local m = Theme.termMeta[key]
-		if cmd == "get" then
-			P(key .. " = " .. Theme.termValue(Config[key]) .. "   (default " .. Theme.termValue(Defaults[key]) .. ")")
-			if m then
-				P(m.label .. "  ·  " .. Theme.termWhere(m), S)
-				if m.options then P("Options: " .. table.concat(m.options, ", ") .. (m.multi and "  (several, comma separated)" or ""), S) end
-				if m.min and m.max then P(string.format("Range %s to %s%s", Theme.termValue(m.min), Theme.termValue(m.max), m.step and (", step " .. Theme.termValue(m.step)) or ""), S) end
-			end
-			local help = Theme.help and Theme.help[key]
-			if help then P(help, S) end
-			return
-		end
-		local value, err
-		if cmd == "toggle" then
-			if typeof(Config[key]) ~= "boolean" then return P(key .. " is not an on/off setting", E) end
-			value = not Config[key]
-		elseif cmd == "reset" then
-			value = Defaults[key]
-			if type(value) == "table" then value = table.clone(value) end
-		else
-			local raw = line:match("^%s*%S+%s+%S+%s+(.-)%s*$") or ""
-			if raw == "" then return P("Usage: set " .. key .. " <value>", E) end
-			value, err = Theme.termParse(key, raw)
-			if value == nil then return P(err, E) end
-		end
-		local old = Config[key]
-		Theme.termApply(key, value)
-		P(key .. ": " .. Theme.termValue(old) .. " -> " .. Theme.termValue(value), Theme.Accent)
-	elseif cmd == "settings" then
-		local pages, byPage = {}, {}
-		for key, m in pairs(Theme.termMeta) do
-			if m.cat == "Settings" and Defaults[key] ~= nil then
-				local page = m.page or "?"
-				if not byPage[page] then byPage[page] = {}; pages[#pages + 1] = page end
-				table.insert(byPage[page], key)
-			end
-		end
-		table.sort(pages)
-		local want = string.lower(rest)
-		local shown = 0
-		for _, page in ipairs(pages) do
-			if want == "" or string.find(string.lower(page), want, 1, true) then
-				shown = shown + 1
-				P(Theme.termWhere({ cat = "Settings", page = page }), S)
-				table.sort(byPage[page])
-				for _, key in ipairs(byPage[page]) do
-					P(string.format("  %-24s = %-14s %s", key, Theme.termValue(Config[key]), Theme.termMeta[key].label or ""))
-				end
-				for _, b in ipairs(Theme.termButtons) do
-					if b.cat == "Settings" and b.page == page then P("  press " .. b.label, Theme.Text) end
-				end
-			end
-		end
-		if shown == 0 then P("No Settings page matches \"" .. rest .. "\"", E) else P("Change one with set <setting> <value>", S) end
-	elseif cmd == "press" then
-		if rest == "" then return P("Usage: press <button>. Type press and a letter to see the buttons.", E) end
-		for _, b in ipairs(Theme.termButtons) do
-			if string.lower(b.label) == string.lower(rest) then
-				local ok, err = pcall(b.fn)
-				if not ok then return P("Error: " .. tostring(err), E) end
-				return P("Pressed " .. b.label .. "  ·  " .. Theme.termWhere(b), Theme.Accent)
-			end
-		end
-		P("No button called \"" .. rest .. "\"", E)
-	elseif cmd == "say" then
-		local who, msg = line:match("^%s*%S+%s+(%S+)%s+(.-)%s*$")
-		if not (who and msg and msg ~= "") then return P("Usage: say <player> <message>", E) end
-		local target
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if string.lower(plr.Name) == string.lower(who) or string.lower(plr.DisplayName) == string.lower(who) then target = plr end
-		end
-		if not target then return P("No player called " .. who, E) end
-		local shown = Theme.world.playerAlias.playerSay(target, msg)
-		P((shown or target.DisplayName) .. ": " .. msg .. "   (only you see it)", Theme.Accent)
-	elseif cmd == "status" then
-		P(Theme.termStatus or "Open the menu once to read the status", Theme.Text)
-	elseif cmd == "target" then
-		local part = Target3D and Target3D.part
-		if not part or not part.Parent then return P("No 3D target", S) end
-		local model = part:FindFirstAncestorOfClass("Model")
-		local hum = model and model:FindFirstChildOfClass("Humanoid")
-		local cam = workspace.CurrentCamera
-		P(string.format("%s  (%s)  %.0f studs  health %s", model and model.Name or "?", part.Name,
-			cam and (part.Position - cam.CFrame.Position).Magnitude or 0, hum and string.format("%.0f/%.0f", hum.Health, hum.MaxHealth) or "-"))
-		P(part:GetFullName(), S)
-		local d = A3DGroup.ppInfo
-		if d and d.time and clock() - d.time < 1 then
-			P(string.format("Lead %d ms  |  speed %.1f st/s  |  confidence %d%%  |  round trip %d ms", math.floor((d.lead or 0) * 1000 + 0.5),
-				d.speed or 0, math.floor((d.confidence or 0) * 100 + 0.5), math.floor((d.rtt or 0) * 1000 + 0.5)))
-		else
-			P("Prediction is idle", S)
-		end
-	elseif cmd == "targets" then
-		local limit = math.clamp(tonumber(args[2] or "") or 25, 1, 150)
-		local units, source = Theme.termUnits()
-		local visible, onScreen = 0, 0
-		for _, u in ipairs(units) do
-			if u.onScreen then onScreen = onScreen + 1 end
-			if u.visible then visible = visible + 1 end
-		end
-		P(string.format("%s: %d targets  |  %d on screen  |  %d in line of sight  |  wall check %s (%s)", source, #units, onScreen, visible,
-			Config.A3DWallCheck and "on" or "off", A3DGroup.wallMethod or "ray"), S)
-		for i = 1, math.min(#units, limit) do
-			local u = units[i]
-			local name = u.model and u.model.Name or u.part.Name
-			local hp = u.hum and string.format("%.0f hp", u.hum.Health) or "-"
-			P(string.format("%3d  %-22s %-16s %6.0f st  %-7s %s", i, name:sub(1, 22), u.part.Name:sub(1, 16), u.dist, hp,
-				not u.onScreen and "off screen" or (u.visible and "visible" or "behind wall")), u.visible and Theme.Text or S)
-		end
-		if #units > limit then P((#units - limit) .. " more. Use targets <count> to see more.", S) end
-	elseif cmd == "cache" then
-		if string.lower(args[2] or "") == "rescan" then
-			clear3DCache()
-			if Config.A3DTargetSource == "Memory" then return P("Player cache cleared. Memory uses the player list.", Theme.Accent) end
-			if Config.A3DMaster then start3DSeed() end
-			return P("3D cache cleared" .. (Config.A3DMaster and ", scanning the workspace again" or ". Turn on 3D Aim to scan again"), Theme.Accent)
-		end
-		P(string.format("3D cache: %d parts  |  scanned %s  |  group %s (%d parts)", T3DCount, HasSeeded3D and "yes" or "no",
-			A3DGroup.activeSignature and "active" or "none", A3DGroup.count or 0))
-	elseif cmd == "release" then
-		if not (Target3D and Target3D.part) then return P("No 3D target to release", S) end
-		releaseTarget3D()
-		refreshAll()
-		P("Released the 3D target", Theme.Accent)
-	elseif cmd == "wallcheck" then
-		local what = string.lower(args[2] or "")
-		if what == "on" or what == "off" then
-			Theme.termApply("A3DWallCheck", what == "on")
-		elseif what == "ray" or what == "center" or what == "multi" then
-			A3DGroup.wallMethod = what
-		elseif what ~= "" then
-			return P("Usage: wallcheck [on|off|ray|center|multi]", E)
-		end
-		P(string.format("Wall check %s  |  method %s  |  edge margin %s  |  see-through from %.2f transparency", Config.A3DWallCheck and "on" or "off",
-			A3DGroup.wallMethod or "ray", Config.A3DWallCheckLimitEnabled and (Config.A3DWallCheckLimit .. " px") or "off", A3DHitbox.invisibleWallThreshold), what ~= "" and Theme.Accent or Theme.Text)
-		if what == "" then P("ray: aim point  ·  center: part center  ·  multi: any of 7 points of the part", S) end
-	elseif cmd == "wallthreshold" then
-		local n = tonumber(args[2] or "")
-		if not n then return P("Wall see-through threshold: " .. A3DHitbox.invisibleWallThreshold .. "  (usage: wallthreshold <0-1>)") end
-		A3DHitbox.invisibleWallThreshold = math.clamp(n, 0, 1)
-		P("Parts at or above " .. A3DHitbox.invisibleWallThreshold .. " transparency no longer block the wall check", Theme.Accent)
-	elseif cmd == "los" then
-		local part = Target3D and Target3D.part
-		if not (part and part.Parent) then return P("No 3D target. Select one first.", S) end
-		local cam = Camera
-		local v, on = cam:WorldToViewportPoint(part.Position)
-		if not on then return P("The target is off screen", S) end
-		local ok, visible = pcall(A3DGroup.rawLineOfSight, part, part.Position, v.X, v.Y)
-		P(string.format("%s: %s  (method %s)", part.Name, ok and (visible and "visible" or "blocked") or "error", A3DGroup.wallMethod or "ray"), visible and Theme.Accent or E)
-		local hit = Theme.termLos(part, part.Position)
-		if hit and not hit:IsDescendantOf(part.Parent) then
-			P(string.format("First hit: %s  (%s, transparency %.2f)", hit:GetFullName(), hit.ClassName, hit:IsA("BasePart") and hit.Transparency or 0), S)
-		end
-	elseif cmd == "under" then
-		local cam = Camera
-		local m = UserInputService:GetMouseLocation()
-		local ray = cam:ViewportPointToRay(m.X, m.Y)
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = { cam, LocalPlayer.Character }
-		local result = workspace:Raycast(ray.Origin, ray.Direction * 5000, params)
-		if not result then return P("Nothing under the cursor", S) end
-		local hit = result.Instance
-		local model = hit:FindFirstAncestorOfClass("Model")
-		local hum = model and model:FindFirstChildOfClass("Humanoid")
-		P(hit:GetFullName())
-		P(string.format("%s  |  %.0f studs  |  size %.1f, %.1f, %.1f  |  transparency %.2f  |  %s", hit.ClassName, (result.Position - ray.Origin).Magnitude,
-			hit.Size.X, hit.Size.Y, hit.Size.Z, hit.Transparency, result.Material.Name), S)
-		P(string.format("In 3D cache: %s  |  in target group: %s%s", T3DRec[hit] and "yes" or "no",
-			(A3DGroup.activeSignature and table.find(A3DGroup.list, hit)) and "yes" or "no", hum and string.format("  |  humanoid %.0f hp", hum.Health) or ""), S)
-	elseif cmd == "weapon" then
-		local W = A3DGroup.weapon()
-		if string.lower(args[2] or "") == "reset" then
-			A3DGroup.weaponReset()
-			return P("Reset Adaptive Lead for all tools.", Theme.Accent)
-		end
-		for index, line in ipairs(A3DGroup.weaponReport(W)) do P(line, index == 1 and Theme.Text or S) end
-		local d = A3DGroup.ppInfo
-		if d.weapon == W and d.time and clock() - d.time < 0.25 then
-			P(string.format("Delay %.0f ms  |  travel %.0f ms  |  jitter %.0f ms  |  sample age %.0f ms",
-				d.delay * 1000, d.travel * 1000, d.jitter * 1000, d.stale * 1000), S)
-			if not d.reachable then P("No reliable intercept inside the prediction window", S) end
-			if d.limited then P("Predicted offset capped", S) end
-		end
-	elseif cmd == "ping" then
-		local rtt = A3DGroup.rtt(clock())
-		P(string.format("Round trip %d ms  |  network ping %d ms  |  jitter %d ms", math.floor(rtt * 1000 + 0.5),
-			math.floor((A3DGroup.pingValue or 0) * 1000 + 0.5), math.floor((A3DGroup.pingJitter or 0) * 1000 + 0.5)))
-	elseif cmd == "fps" then
-		local dt = Flick3DState.frameDt or 1 / 60
-		P(string.format("%.0f fps  |  %.1f ms per frame  |  physics %.0f fps", 1 / math.max(dt, 1e-3), dt * 1000, workspace:GetRealPhysicsFPS()))
-	elseif cmd == "game" then
-		P(string.format("Place %d  (version %d)  |  %d/%d players  |  server up %d min", game.PlaceId, game.PlaceVersion,
-			#Players:GetPlayers(), Players.MaxPlayers, math.floor(workspace.DistributedGameTime / 60)))
-		P("Job " .. (game.JobId ~= "" and game.JobId or "(studio)"), S)
-		task.spawn(function()
-			local ok, info = pcall(function() return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId) end)
-			if ok and info and info.Name then P("Name: " .. info.Name .. (info.Creator and info.Creator.Name and ("  by " .. info.Creator.Name) or "")) end
-		end)
-	elseif cmd == "players" then
-		local mine = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-		local rows = {}
-		for _, plr in ipairs(Players:GetPlayers()) do
-			local char = plr.Character
-			local root = char and char:FindFirstChild("HumanoidRootPart")
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local dist = (root and mine) and (root.Position - mine.Position).Magnitude or math.huge
-			rows[#rows + 1] = { dist, string.format("%s (@%s)  %s  %s  %s", plr.DisplayName, plr.Name, plr.Team and plr.Team.Name or "no team",
-				hum and string.format("%.0f hp", hum.Health) or "-", dist < math.huge and string.format("%.0f st", dist) or "") }
-		end
-		table.sort(rows, function(a, b) return a[1] < b[1] end)
-		for _, r in ipairs(rows) do P(r[2]) end
-	elseif cmd == "me" then
-		local char = LocalPlayer.Character
-		local root = char and char:FindFirstChild("HumanoidRootPart")
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not root then return P("No character", E) end
-		local p, v = root.Position, root.AssemblyLinearVelocity
-		P(string.format("Position %.1f, %.1f, %.1f  |  speed %.1f st/s", p.X, p.Y, p.Z, v.Magnitude))
-		if hum then P(string.format("Health %.0f/%.0f  |  WalkSpeed %.0f  |  JumpPower %.0f  |  %s", hum.Health, hum.MaxHealth, hum.WalkSpeed, hum.JumpPower, hum:GetState().Name)) end
-	elseif cmd == "theme" then
-		if rest == "" then return P("Themes: " .. table.concat(Theme.paletteNames(), ", ") .. "   (current " .. tostring(Config.UITheme) .. ")") end
-		for _, name in ipairs(Theme.paletteNames()) do
-			if string.lower(name) == string.lower(rest) then
-				Theme.termApply("UITheme", name)
-				return P("Theme: " .. name, Theme.Accent)
-			end
-		end
-		P("Unknown theme", E)
-	elseif cmd == "copy" then
-		local what = string.lower(args[2] or "")
-		local text
-		if what == "jobid" then
-			text = game.JobId
-		elseif what == "placeid" then
-			text = tostring(game.PlaceId)
-		elseif what == "pos" then
-			local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-			text = root and string.format("%.2f, %.2f, %.2f", root.Position.X, root.Position.Y, root.Position.Z)
-		end
-		if not text then return P("Usage: copy <jobid|pos|placeid>", E) end
-		local clip = setclipboard or toclipboard
-		if type(clip) ~= "function" then return P("Your executor can't copy to the clipboard", E) end
-		pcall(clip, text)
-		P("Copied " .. text, Theme.Accent)
-	elseif cmd == "rejoin" then
-		P("Rejoining this server...", Theme.Accent)
-		task.spawn(function()
-			local ok = pcall(function() game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
-			if not ok then P("Rejoin failed", E) end
-		end)
-	elseif cmd ~= "" then
-		P("Unknown command. Type help.", E)
-	end
-end
-
-do
-	local box = Theme.termBox
-	local stroke = Theme.termStroke
-	box.Focused:Connect(function()
-		if stroke then stroke.Color = Theme.Accent end
-		Theme.termPick = 1
-		Theme.termSuggestShow(box.Text)
-	end)
-	box:GetPropertyChangedSignal("Text"):Connect(function()
-		local text = box.Text
-		if text:find("\t", 1, true) then
-			Theme.termTab()
-			box.Text = text:gsub("\t", "")
-			return
-		end
-		Theme.termPick = 1
-		Theme.termSuggestShow(text)
-	end)
-	box.FocusLost:Connect(function(enter)
-		if stroke then stroke.Color = Theme.Border end
-		local text = box.Text
-		if enter and not Theme.termPress and text:match("%S") then
-			local h = Theme.termHistory
-			if h[#h] ~= text then h[#h + 1] = text end
-			if #h > 40 then table.remove(h, 1) end
-			Theme.termIndex = #h + 1
-			box.Text = ""
-			local ok, err = pcall(Theme.termRun, text)
-			if not ok then Theme.termPrint("Error: " .. tostring(err), Theme.DangerText) end
-			task.defer(function()
-				if box.Parent and WindowShown and Content.Visible then box:CaptureFocus() end
-			end)
-		else
-			RunService.Heartbeat:Once(Theme.termBlur)
-		end
-	end)
-	bind(UserInputService.InputEnded, function(input)
-		local pressed = Theme.termPress
-		if not pressed or (pressed ~= input and not (pressed.UserInputType == Enum.UserInputType.MouseButton1
-			and input.UserInputType == Enum.UserInputType.MouseButton1)) then return end
-		RunService.Heartbeat:Once(function()
-			if Theme.termPress ~= pressed then return end
-			Theme.termPress = nil
-			Theme.termBlur()
-		end)
-	end)
-	bind(UserInputService.InputBegan, function(input)
-		local key = input.KeyCode
-		if key == Enum.KeyCode.Escape and Theme.termPanel and Theme.termPanel.Visible then
-			Theme.termShow(false)
-		end
-		if UserInputService:GetFocusedTextBox() ~= box then return end
-		local matches = Theme.termMatches or {}
-		local browsing = Theme.termSuggest.Visible and #matches > 0 and box.Text:match("%S") ~= nil
-		if key == Enum.KeyCode.Tab then
-			Theme.termTab()
-			return
-		end
-		if browsing and (key == Enum.KeyCode.Up or key == Enum.KeyCode.Down) then
-			Theme.termPick = ((Theme.termPick or 1) - 1 + (key == Enum.KeyCode.Down and 1 or -1)) % #matches + 1
-			Theme.termSuggestShow(box.Text)
-			return
-		end
-		local h = Theme.termHistory
-		if key == Enum.KeyCode.Up then
-			Theme.termIndex = math.max(1, Theme.termIndex - 1)
-		elseif key == Enum.KeyCode.Down then
-			Theme.termIndex = math.min(#h + 1, Theme.termIndex + 1)
-		else
-			return
-		end
-		box.Text = h[Theme.termIndex] or ""
-		box.CursorPosition = #box.Text + 1
-	end)
-end
 
 local function register(fn, page)
 	if page then
@@ -15383,7 +14078,7 @@ end
 local function newCategory(name, width)
 	local sidebar = Instance.new("ScrollingFrame")
 	sidebar.Position = UDim2.fromOffset(0, 0)
-	sidebar.Size = UDim2.new(0, 150, 1, -24)
+	sidebar.Size = UDim2.new(0, 150, 1, 0)
 	sidebar.BackgroundColor3 = Theme.Panel
 	sidebar.BorderSizePixel = 0
 	sidebar.ScrollBarThickness = 3
@@ -15906,7 +14601,7 @@ Theme.help = {
 	VESPOutlineColor = "Choose the edge color. Contrast it with the box lines.",
 	VESPGlow = "Add a soft halo to make boxes stand out in busy scenes.",
 	VESPGlowSize = "Set how far the halo extends beyond each box.",
-	VESPGlowIntensity = "Brighten the halo or lower it when nearby boxes start to blend together.",
+	VESPGlowPower = "Brighten the halo or lower it when nearby boxes start to blend together.",
 	VESPFillBox = "Shade the inside of each box to make target positions easier to scan.",
 	VESPFillColor = "Choose the box fill color and adjust its opacity to keep the character visible.",
 	VESPFillGradient = "Fade the box fill vertically to keep part of the target clear.",
@@ -16051,9 +14746,11 @@ Theme.help = {
 	WBlur = "Soften the entire image for screenshots or a defocused look.",
 	WBlurSize = "Set blur strength. Lower it to retain fine details.",
 	WXRay = "Draw silhouettes of hidden geometry and items to see what lies behind obstacles. The overlay is local.",
+	WXRayMethod = "See-Through makes the whole map translucent. Silhouettes draws the hidden shapes over your view. Both combines them. Only you see it.",
+	WXRaySeeThrough = "How transparent the map gets. Characters and tools stay solid so they stand out.",
 	WXRayLayers = "Multi shows overlapping layers. Single keeps just the first hidden layer for a clearer view.",
 	WXRayMode = "Use Always for continuous scanning, Toggle to switch it on and off or Hold for a quick look.",
-	WXRayRadius = "Limit the scan radius in studs. A smaller area draws fewer objects on busy maps.",
+	WXRayRadius = "Limit the scan radius for silhouettes and items, in studs. A smaller area draws fewer objects on busy maps.",
 	WXRayDetail = "Higher detail includes smaller props and finer edges. Reduce it to cut clutter and processing time.",
 	WXRayOccludedOnly = "Show just the covered portions of objects. Turn off to draw complete shapes within range.",
 	WXRayRate = "Set how often visibility is checked. Faster updates follow movement more closely and use more CPU.",
@@ -16282,6 +14979,7 @@ Theme.help = {
 	AirSpinMaxAngVel = "Choose the maximum rotation speed during a limited airborne turn.",
 	AirSpinMinAngle = "Apply the spin limit only above this angle. Set 0 to limit every airborne turn.",
 	MenuKey = "Choose a shortcut to show or hide Logic. The default is Right Control.",
+	FPSBoost = "Simplifies materials, textures, shadows, effects and water, lowers graphics quality and lifts the FPS cap. Turn it off to restore everything. This preference stays on this device.",
 	CPUMode = "Auto adjusts visual refresh to your frame rate. Lower fixed rates reduce CPU work. This preference stays on this device.",
 }
 
@@ -16710,6 +15408,17 @@ function Theme.shrinkText(label, minSize)
 	fit()
 end
 
+function Theme.layoutLater(state, fn)
+	return function()
+		if state.queued then return end
+		state.queued = true
+		task.defer(function()
+			state.queued = false
+			fn()
+		end)
+	end
+end
+
 function Theme.layoutGate(state)
 	local now = clock()
 	if state.frozen and now < state.frozen then return false end
@@ -16888,7 +15597,6 @@ end
 
 local function createToggle(page, text, key, opts)
 	table.insert(page.keys, key)
-	Theme.termNote(page, key, text, { onChange = opts and opts.onChange })
 	local row = Instance.new("TextButton")
 	row.Size = UDim2.new(1, 0, 0, 16)
 	row.BackgroundTransparency = 1
@@ -17135,7 +15843,6 @@ end
 
 local function createCycle(page, text, key, options, opts)
 	table.insert(page.keys, key)
-	Theme.termNote(page, key, text, { options = options, onChange = opts and opts.onChange })
 	local holder = Instance.new("Frame")
 	holder.Size = UDim2.new(1, 0, 0, 18)
 	holder.BackgroundTransparency = 1
@@ -17229,7 +15936,6 @@ end
 
 function Theme.multiCycle(page, text, key, options, opts)
 	table.insert(page.keys, key)
-	Theme.termNote(page, key, text, { options = options, multi = true, onChange = opts and opts.onChange })
 	local holder = Instance.new("Frame")
 	holder.Size = UDim2.new(1, 0, 0, 18)
 	holder.BackgroundTransparency = 1
@@ -17367,7 +16073,6 @@ end
 
 local function createSlider(page, text, key, min, max, step, opts)
 	table.insert(page.keys, key)
-	Theme.termNote(page, key, text, { min = min, max = max, step = step, onChange = opts and opts.onChange })
 
 	local holder = Instance.new("Frame")
 	holder.Size = UDim2.new(1, 0, 0, 36)
@@ -17829,7 +16534,6 @@ end
 
 local function createKeybind(page, text, key, opts)
 	table.insert(page.keys, key)
-	Theme.termNote(page, key, text, { mouse = opts and opts.mouse and MouseBindNames or nil })
 	table.insert(page.activationKeys, key)
 	if opts and opts.mouse then page.mouseBindings[key] = true end
 	local row = Instance.new("Frame")
@@ -17978,9 +16682,6 @@ end
 function Theme.keyToggle(page, text, key, bindKey, modeKey, modes, opts)
 	opts = opts or {}
 	table.insert(page.keys, key)
-	Theme.termNote(page, key, text, { onChange = opts.onChange })
-	Theme.termNote(page, bindKey, text .. " Key", { mouse = opts.mouse and MouseBindNames or nil })
-	if modeKey then Theme.termNote(page, modeKey, text .. " Mode", { options = modes, onChange = opts.onMode }) end
 	table.insert(page.keys, bindKey)
 	if modeKey then
 		table.insert(page.keys, modeKey)
@@ -18178,7 +16879,6 @@ end
 
 local function createTextBox(page, text, key, opts)
 	table.insert(page.keys, key)
-	Theme.termNote(page, key, text)
 	if opts and opts.extraKey then table.insert(page.keys, opts.extraKey) end
 	local holder = Instance.new("Frame")
 	holder.Size = UDim2.new(1, 0, 0, 18)
@@ -18253,7 +16953,6 @@ local function createButton(page, text, color, fn)
 	btn.Text = text
 	Theme.describeAction(btn, page, text)
 	btn.MouseButton1Click:Connect(fn)
-	table.insert(Theme.termButtons, { label = text, page = page.name, cat = page.cat, fn = fn })
 	return btn
 end
 
@@ -18468,7 +17167,6 @@ Theme.only3DNote = "3D only options need a 3D selection, or Target Source set to
 
 local Visuals2D = {}
 local WorldState = {}
-Theme.world = WorldState
 local previousVisualOverlay = Gui:FindFirstChild("HydrogenVisuals2D")
 if previousVisualOverlay then previousVisualOverlay:Destroy() end
 Visuals2D.overlay = Instance.new("ScreenGui")
@@ -18735,6 +17433,8 @@ function Visuals2D.hideBoxSets(rec, key)
 	Visuals2D.hideSet(rec[key])
 	Visuals2D.hideSet(rec[key .. "Back"])
 	Visuals2D.hideSet(rec[key .. "Glow"])
+	Visuals2D.hideSet(rec[key .. "GlowMid"])
+	Visuals2D.hideSet(rec[key .. "GlowCore"])
 end
 
 function Visuals2D.distText(distance)
@@ -18746,9 +17446,11 @@ function Visuals2D.renderBoxLines(rec, key, count, ax1, ay1, ax2, ay2, aok, thic
 	local main = rec[key]
 	local back = Config.VESPOutline and Visuals2D.getSet(rec, key .. "Back", count, 3) or rec[key .. "Back"]
 	local glow = Config.VESPGlow and Visuals2D.getSet(rec, key .. "Glow", count, 2) or rec[key .. "Glow"]
+	local glowMid = Config.VESPGlow and Visuals2D.getSet(rec, key .. "GlowMid", count, 2) or rec[key .. "GlowMid"]
+	local glowCore = Config.VESPGlow and Visuals2D.getSet(rec, key .. "GlowCore", count, 2) or rec[key .. "GlowCore"]
 	local black = Config.VESPOutlineColor or Color3.new(0, 0, 0)
-	local glowSize = Config.VESPGlowSize or 6
-	local glowAlpha = (Config.VESPGlowIntensity or 22) / 100
+	local glowSize = (Config.VESPGlowSize or 9) * 2
+	local glowAlpha = (Config.VESPGlowPower or 75) / 100 * alpha
 	for i = 1, count do
 		if aok[i] then
 			local x1, y1, x2, y2 = ax1[i], ay1[i], ax2[i], ay2[i]
@@ -18762,15 +17464,23 @@ function Visuals2D.renderBoxLines(rec, key, count, ax1, ay1, ax2, ay2, aok, thic
 			end
 			if glow then
 				if Config.VESPGlow then
-					Visuals2D.drawLine(glow[i], x1, y1, x2, y2, thickness + glowSize, color, alpha * glowAlpha, w, h)
+					Visuals2D.drawLine(glow[i], x1, y1, x2, y2, thickness + glowSize, color, glowAlpha * 0.3, w, h)
+					Visuals2D.drawLine(glowMid[i], x1, y1, x2, y2, thickness + glowSize * 0.6, color, glowAlpha * 0.45, w, h)
+					Visuals2D.drawLine(glowCore[i], x1, y1, x2, y2, thickness + glowSize * 0.3, color, glowAlpha * 0.65, w, h)
 				else
 					glow[i].Visible = false
+					glowMid[i].Visible = false
+					glowCore[i].Visible = false
 				end
 			end
 		else
 			main[i].Visible = false
 			if back then back[i].Visible = false end
-			if glow then glow[i].Visible = false end
+			if glow then
+				glow[i].Visible = false
+				glowMid[i].Visible = false
+				glowCore[i].Visible = false
+			end
 		end
 	end
 end
@@ -19170,6 +17880,9 @@ function Visuals2D.newVisualRecord(player, parent)
 	glowCore.Visible = true
 	glowCore.Size = UDim2.fromScale(1, 1)
 	glowCore.Parent = boxGlow
+	local glowMid = glowCore:Clone()
+	glowMid.Name = "Mid"
+	glowMid.Parent = boxGlow
 
 	local nameBack = Instance.new("Frame")
 	nameBack.Name = "NameBackground2D"
@@ -19308,7 +18021,7 @@ function Visuals2D.newVisualRecord(player, parent)
 		boxOutline = boxOutline, boxInner = boxInner, cornerLines = cornerLines,
 		name = name, nameBack = nameBack, nameGradient = nameGradient,
 		info = info, infoBack = infoBack, infoGradient = infoGradient,
-		boxGlow = boxGlow, glowStroke = glowStroke, glowCore = glowCore:FindFirstChildOfClass("UIStroke"), box3DLines = box3DLines,
+		boxGlow = boxGlow, glowStroke = glowStroke, glowCore = glowCore:FindFirstChildOfClass("UIStroke"), glowMid = glowMid:FindFirstChildOfClass("UIStroke"), box3DLines = box3DLines,
 		healthBack = healthBack, healthFill = healthFill, healthText = healthText,
 		headDot = headDot, headStroke = headStroke, picture = picture, tracer = tracer, snapline = snapline,
 		skeleton = skeleton, arrow = arrow, character = nil, humanoid = nil, rootPart = nil,
@@ -19878,12 +18591,12 @@ function Visuals2D.drawEntity(player, camera, S)
 		if glow then
 			rec.boxGlow.Position = UDim2.fromOffset(minX - thickness, minY - thickness)
 			rec.boxGlow.Size = UDim2.fromOffset(boxWidth + thickness * 2, boxHeight + thickness * 2)
-			rec.glowStroke.Color = lineColor
-			rec.glowStroke.Thickness = Config.VESPGlowSize or 6
-			rec.glowStroke.Transparency = 1 - (Config.VESPGlowIntensity or 22) / 100 * lineAlpha
-			rec.glowCore.Color = lineColor
-			rec.glowCore.Thickness = (Config.VESPGlowSize or 6) * 0.45
-			rec.glowCore.Transparency = rec.glowStroke.Transparency
+			local size, power = Config.VESPGlowSize or 9, (Config.VESPGlowPower or 75) / 100 * lineAlpha
+			rec.glowStroke.Color, rec.glowMid.Color, rec.glowCore.Color = lineColor, lineColor, lineColor
+			rec.glowStroke.Thickness, rec.glowMid.Thickness, rec.glowCore.Thickness = size, size * 0.6, size * 0.3
+			rec.glowStroke.Transparency = 1 - power * 0.3
+			rec.glowMid.Transparency = 1 - power * 0.45
+			rec.glowCore.Transparency = 1 - power * 0.65
 		end
 	end
 
@@ -20118,7 +18831,7 @@ function Visuals2D.drawEntity(player, camera, S)
 			rec.headDot.BackgroundColor3 = dotColor
 			rec.headDot.BackgroundTransparency = filled and (1 - dotAlpha) or 1
 			rec.headStroke.Color = (dotGlow or not filled) and dotColor or Color3.new(0, 0, 0)
-			rec.headStroke.Thickness = dotGlow and 4 or (filled and 1 or 1.5)
+			rec.headStroke.Thickness = dotGlow and 5 or (filled and 1 or 1.5)
 			rec.headStroke.Transparency = dotGlow and (1 - 0.9 * dotAlpha) or (filled and 0.75 or (1 - dotAlpha))
 		end
 	end
@@ -21812,6 +20525,19 @@ function WorldState.fpsBoost(on, done)
 	end)
 end
 
+function WorldState.boostStep()
+	local on = Config.FPSBoost == true
+	if on == (Theme.boost ~= nil and Theme.boost.on) then return end
+	local function say(text)
+		local label = WorldState.boostLabel
+		if label and label.Parent then label.Text = text end
+	end
+	say(on and "Simplifying the map in small steps..." or "Restoring the original graphics...")
+	WorldState.fpsBoost(on, function(count)
+		say(on and string.format("On. %d objects simplified. Turn it off to restore them.", count) or "Off. Original graphics restored.")
+	end)
+end
+
 function WorldState.lightingActive()
 	return Config.WAmbience or Config.WCustomFog or Config.WCustomExposure or Config.WCustomBrightness
 		or Config.WCustomTime or Config.WNoShadows or Config.WGlow or Config.WColorFilter or Config.WBlur
@@ -21829,6 +20555,7 @@ function WorldState.updateWorldStep(dt)
 	end
 	if Config.WFreecamEnabled ~= WorldState.freecam.active then WorldState.setFreecam(Config.WFreecamEnabled) end
 	if Config.WFreecamLockCharacter then WorldState.setCharacterLock(true) else WorldState.setCharacterLock(false) end
+	pcall(WorldState.boostStep)
 	local okX, errX = pcall(WorldState.xrayStep)
 	if not okX and not WorldState.xrayWarned then
 		WorldState.xrayWarned = true
@@ -22211,7 +20938,8 @@ function WorldState.xrayScan(now, camera)
 		table.clear(x.class)
 	end
 	local detail = WorldState.xrayDetail[Config.WXRayDetail] or WorldState.xrayDetail.Medium
-	local objectsOn = Config.WXRayWalls ~= false
+	local outlines = Config.WXRayMethod ~= "See-Through"
+	local objectsOn = outlines and Config.WXRayWalls ~= false
 	local floors = Config.WXRayFloor == true
 	local itemsOn = Config.WXRayItems ~= false
 	local hiddenOnly = Config.WXRayOccludedOnly ~= false
@@ -22332,7 +21060,7 @@ function WorldState.xrayScan(now, camera)
 		end
 	end
 
-	if hiddenOnly and Config.WXRayObstacle ~= false then
+	if outlines and hiddenOnly and Config.WXRayObstacle ~= false then
 		local obstacles = {}
 		for inst in pairs(budget.all) do
 			if not want[inst] and inst.Parent and WorldState.xrayClassify(inst) ~= "skip" then
@@ -22392,7 +21120,7 @@ function WorldState.xrayScan(now, camera)
 			end
 		end
 	end
-	local vstyle = Config.WXRayVertices or "Dots"
+	local vstyle = outlines and (Config.WXRayVertices or "Dots") or "Off"
 	local vcolor = Config.WXRayVertexColor or Color3.new(1, 1, 1)
 	local marked = 0
 	for _, part in ipairs(order) do
@@ -22411,13 +21139,121 @@ function WorldState.xrayScan(now, camera)
 	x.stats = { objects = shown, items = hiddenItems }
 	local stat = x.statLabel
 	if stat and stat.Parent then
-		stat.Text = hiddenOnly and string.format("%d hidden objects (%d partly), %d hidden items", shown, partly, hiddenItems)
+		stat.Text = not outlines and string.format("%d map parts see-through, %d hidden items", WorldState.xraySee.n, hiddenItems)
+			or hiddenOnly and string.format("%d hidden objects (%d partly), %d hidden items", shown, partly, hiddenItems)
 			or string.format("Everything: %d objects, %d items", shown, hiddenItems)
+	end
+end
+
+-- See-Through: makes the real map translucent on this client, like Infinite Yield's xray, but in small
+-- steps, following new parts, leaving characters and tools solid and giving every part its own value back.
+Theme.seen = setmetatable({}, { __mode = "k" })
+WorldState.xraySee = { list = {}, n = 0, stack = {}, fresh = {}, cursor = 1 }
+
+function WorldState.xraySkip(inst)
+	if inst:IsA("Camera") or inst:IsA("Tool") then return true end
+	return inst:IsA("Model") and inst ~= workspace and inst:FindFirstChildOfClass("Humanoid") ~= nil
+end
+
+function WorldState.xrayPaint(inst, value)
+	local own = Theme.seen[inst]
+	if not own then return end
+	local want = value and 1 - (1 - own) * (1 - value) or own
+	if math.abs(inst.LocalTransparencyModifier - want) > 0.001 then inst.LocalTransparencyModifier = want end
+end
+
+function WorldState.xrayTrack(see, inst)
+	if inst:IsA("Humanoid") then
+		local model = inst.Parent
+		if model and model:IsA("Model") and model ~= workspace then
+			for _, d in ipairs(model:GetDescendants()) do
+				if Theme.seen[d] then
+					WorldState.xrayPaint(d, nil)
+					Theme.seen[d] = nil
+				end
+			end
+		end
+		return
+	end
+	if Theme.seen[inst] or inst:IsA("Terrain") then return end
+	if inst:IsA("BasePart") or inst:IsA("Decal") then
+		Theme.seen[inst] = inst.LocalTransparencyModifier
+		see.n += 1
+		see.list[see.n] = inst
+		WorldState.xrayPaint(inst, see.value)
+	end
+end
+
+function WorldState.xrayForget(see, index)
+	local inst = see.list[index]
+	pcall(WorldState.xrayPaint, inst, nil)
+	Theme.seen[inst] = nil
+	see.list[index] = see.list[see.n]
+	see.list[see.n] = nil
+	see.n -= 1
+end
+
+function WorldState.xraySeeStop(see)
+	if see.conn then see.conn:Disconnect() end
+	see.conn, see.value, see.pass = nil, nil, false
+	table.clear(see.stack)
+	table.clear(see.fresh)
+end
+
+function WorldState.xraySeeStep(value)
+	local see = WorldState.xraySee
+	if not value and not see.value and see.n == 0 then return end
+	local t0, budget = clock(), Perf.slice(1.5)
+	if not value then
+		if see.value then WorldState.xraySeeStop(see) end
+		while see.n > 0 and clock() - t0 < budget do WorldState.xrayForget(see, see.n) end
+		return
+	end
+	if value ~= see.value then
+		if not see.value then
+			see.stack[1] = workspace
+			see.conn = workspace.DescendantAdded:Connect(function(inst) see.fresh[#see.fresh + 1] = inst end)
+		end
+		see.value, see.cursor, see.pass = value, 1, true
+	end
+	local fresh, stack, list = see.fresh, see.stack, see.list
+	while #fresh > 0 and clock() - t0 < budget do
+		local inst = table.remove(fresh)
+		local node, skip = inst.Parent, inst.Parent == nil
+		while node and node ~= workspace and not skip do
+			skip = WorldState.xraySkip(node)
+			node = node.Parent
+		end
+		if inst:IsA("Humanoid") or (not skip and not WorldState.xraySkip(inst)) then pcall(WorldState.xrayTrack, see, inst) end
+	end
+	while #stack > 0 and clock() - t0 < budget do
+		local inst = table.remove(stack)
+		if not WorldState.xraySkip(inst) then
+			pcall(WorldState.xrayTrack, see, inst)
+			for _, kid in ipairs(inst:GetChildren()) do stack[#stack + 1] = kid end
+		end
+	end
+	local left = see.pass and math.huge or 60
+	while see.n > 0 and left > 0 and clock() - t0 < budget do
+		if see.cursor > see.n then
+			see.cursor, see.pass = 1, false
+			break
+		end
+		local inst = list[see.cursor]
+		if inst.Parent == nil or not Theme.seen[inst] then
+			WorldState.xrayForget(see, see.cursor)
+		else
+			pcall(WorldState.xrayPaint, inst, value)
+			see.cursor += 1
+		end
+		left -= 1
 	end
 end
 
 function WorldState.xrayStep()
 	local x = WorldState.xrayState
+	local through = Config.WXRayMethod ~= "Silhouettes"
+	WorldState.xraySeeStep(Config.WXRay and through and math.clamp((Config.WXRaySeeThrough or 50) / 100, 0.05, 1) or nil)
 	if not Config.WXRay then
 		if x.active then
 			WorldState.xrayClear()
@@ -22452,7 +21288,7 @@ function WorldState.xrayStep()
 			end
 		end
 	end
-	local objectsOn = Config.WXRayWalls ~= false
+	local objectsOn = Config.WXRayMethod ~= "See-Through" and Config.WXRayWalls ~= false
 	objectsView.vp.Visible = objectsOn
 	if objectsOn then
 		objectsView.vp.ImageColor3 = Config.WXRayWallColor or Color3.fromRGB(150, 160, 175)
@@ -34658,7 +33494,6 @@ end
 
 function Visuals2D.createColorButton(page, text, key)
 	table.insert(page.keys, key)
-	Theme.termNote(page, key, text)
 	local alphaKey = key .. "Alpha"
 	if Defaults[alphaKey] ~= nil then table.insert(page.keys, alphaKey) end
 	local row = Instance.new("Frame")
@@ -35133,6 +33968,8 @@ function WorldState.restoreWorldState()
 	Config.WMaxZoom = false
 	WorldState.applyMaxZoom()
 	WorldState.xrayClear()
+	WorldState.xraySeeStop(WorldState.xraySee)
+	while WorldState.xraySee.n > 0 do WorldState.xrayForget(WorldState.xraySee, WorldState.xraySee.n) end
 	if WorldState.xrayState.folder then WorldState.xrayState.folder:Destroy() end
 	for _, v in pairs(WorldState.xrayState.views) do v.vp:Destroy() end
 	if Visuals2D.adornFolder then Visuals2D.adornFolder:Destroy() end
@@ -35251,8 +34088,8 @@ do
 		end)
 		createToggle(p, "Glow", "VESPGlow")
 		Theme.conditional(p, function() return Config.VESPGlow end, function()
-			createSlider(p, "Glow Size", "VESPGlowSize", 2, 16, 1)
-			createSlider(p, "Glow Intensity (%)", "VESPGlowIntensity", 5, 60, 1)
+			createSlider(p, "Glow Size", "VESPGlowSize", 2, 24, 1)
+			createSlider(p, "Glow Intensity (%)", "VESPGlowPower", 5, 100, 1)
 		end)
 
 		createSection(p, "Fill")
@@ -35509,10 +34346,16 @@ do
 		end,
 	})
 	Theme.conditional(p, function() return Config.WXRay or Config.WXRayMode == "Hold" end, function()
+		createCycle(p, "Method", "WXRayMethod", { "See-Through", "Silhouettes", "Both" }, { desc = Theme.help.WXRayMethod })
+		Theme.conditional(p, function() return Config.WXRayMethod ~= "Silhouettes" end, function()
+			createSlider(p, "See-Through (%)", "WXRaySeeThrough", 10, 95, 1, { desc = Theme.help.WXRaySeeThrough })
+		end)
 		createSlider(p, "Radius (studs)", "WXRayRadius", 10, 400, 5)
 		createCycle(p, "Detail", "WXRayDetail", { "Low", "Medium", "High", "Max" })
 		createToggle(p, "Only Hidden Objects", "WXRayOccludedOnly")
-		createCycle(p, "Layers", "WXRayLayers", { "Multi", "Single" })
+		Theme.conditional(p, function() return Config.WXRayMethod ~= "See-Through" end, function()
+			createCycle(p, "Layers", "WXRayLayers", { "Multi", "Single" })
+		end)
 		createSlider(p, "Update Rate (ms)", "WXRayRate", 50, 1000, 10)
 	end)
 	Theme.conditional(p, function() return Config.WXRay or Config.WXRayMode == "Hold" end, function()
@@ -35528,6 +34371,7 @@ do
 	stat.Parent = p.frame
 	WorldState.xrayState.statLabel = stat
 
+	Theme.conditional(p, function() return Config.WXRayMethod ~= "See-Through" end, function()
 	createSection(p, "Objects")
 	createToggle(p, "Show Objects", "WXRayWalls")
 	Theme.conditional(p, function() return Config.WXRayWalls end, function()
@@ -35551,6 +34395,7 @@ do
 		Visuals2D.createColorButton(p, "Vertex Color", "WXRayVertexColor")
 	end)
 
+	end)
 	createSection(p, "Items")
 	createToggle(p, "Glowing Items", "WXRayItems")
 	Theme.conditional(p, function() return Config.WXRayItems end, function()
@@ -36460,7 +35305,13 @@ do
 	})
 
 	createSection(p, "Priority")
-	Theme.lockNote(p, function() return Config.A3DGlobalMode end, "Global Mode always picks the closest target. To use Priority, enter this command: set A3DGlobalMode off")
+	Theme.lockNote(p, function() return Config.A3DGlobalMode end, "Global Mode always picks the closest target. Turn it off to use Priority.")
+	Theme.conditional(p, function() return Config.A3DGlobalMode end, function()
+		createButton(p, "Turn Off Global Mode", Theme.Elem, function()
+			Config.A3DGlobalMode = false
+			refreshAll()
+		end)
+	end)
 	createCycle(p, "Target Age", "A3DTargetAge", { "Off", "Oldest", "Newest" }, {
 		lock = a3dFovLocked, lockText = "Global Mode", showLocked = true,
 		desc = Theme.help.A3DTargetAge,
@@ -36517,7 +35368,7 @@ do
 	end
 	p.boxSplit = "Field of View"
 	createSection(p, "Field of View")
-	Theme.lockNote(p, function() return Config.A3DGlobalMode end, "Global Mode ignores the FOV. To use it, enter this command: set A3DGlobalMode off")
+	Theme.lockNote(p, function() return Config.A3DGlobalMode end, "Global Mode ignores the FOV. Turn it off in Priority to use it.")
 	Theme.lockNote(p, function() return Theme.only3D() and (Config.A3DGlobalMode or not Config.A3DOnlyInFOV) end, Theme.only3DNote)
 	createToggle(p, "Only Inside FOV", "A3DOnlyInFOV", {
 		lock = a3dFovLocked, lockText = "Global Mode", showLocked = true,
@@ -37578,7 +36429,9 @@ do
 	createCycle(box, "CPU Profile", "CPUMode", { "Auto", "Low CPU", "Medium CPU", "High CPU" }, {
 		desc = "Auto (default): watches your FPS and lowers how often visuals refresh only when the game starts to struggle, then raises it again when there's room, so you always get the smoothest result without tuning anything. Low / Medium / High: fixed refresh rates for slower or faster PCs. Aiming, detection and movement always run at full speed.",
 	})
-
+	local boost = Theme.groupBox(p, p, "FPS Boost")
+	createToggle(boost, "FPS Boost", "FPSBoost", { onChange = Theme.prefsSave, desc = Theme.help.FPSBoost })
+	WorldState.boostLabel = Theme.note(boost, "Off. The game looks as usual.", Theme.Sub)
 end
 
 do
@@ -39506,11 +38359,6 @@ local function pointerOverWindow()
 	local mx, my = m.X - inset.X, m.Y - inset.Y
 	local p, s = Window.AbsolutePosition, Window.AbsoluteSize
 	if mx >= p.X and mx <= p.X + s.X and my >= p.Y and my <= p.Y + s.Y then return true end
-	local output = Theme.termPanel
-	if output and output.Visible then
-		p, s = output.AbsolutePosition, output.AbsoluteSize
-		if mx >= p.X and mx <= p.X + s.X and my >= p.Y and my <= p.Y + s.Y then return true end
-	end
 	local panel = WorldState.avatar.viewer and WorldState.avatar.viewer.panel
 	if panel and panel.Visible then
 		p, s = panel.AbsolutePosition, panel.AbsoluteSize
@@ -39793,43 +38641,6 @@ bind(UserInputService.InputBegan, function(input, gameProcessed)
 
 end)
 
-local function updateStatus()
-	if not WindowShown or Minimized then return end
-	local now = clock()
-	if now - LastStatus < Perf.status then return end
-	LastStatus = now
-	local state
-	if not Config.AimMaster then
-		state = "DISABLED"
-	elseif isActive() then
-		state = "ACTIVE"
-	else
-		state = Config.Enabled and "WAITING" or "OFF"
-	end
-	local mode = "FOV " .. tostring(Config.FOVRadius) .. "px"
-	if Config.AimMaster and Config.HitboxSelection and Config.HitboxArea then
-		mode = "Area " .. tostring(Config.HitboxWidth)
-			.. (Config.HitboxShape == "Circle" and "px" or ("x" .. tostring(Config.HitboxHeight) .. "px"))
-	end
-	if H2D.count > 0 then mode = mode .. " | Sel: " .. H2D.info() end
-	local hintActive = H2D.hint and now < (H2D.hintUntil or 0)
-	local count = LastCount and tostring(LastCount) or "—"
-	local cur = Current and Current.Name or "—"
-	local t3 = Target3D and string.format(
-		"%s%s [%s]",
-		Target3D.part.Name,
-		A3DGroup.activeSignature and A3DGroup.statusText() or "",
-		isA3DTrackingActive() and "TRACK" or "PAUSED"
-	) or "—"
-	local mov = Config.MoveEnabled and "ON" or "OFF"
-	Theme.termStatus = string.format("2D: %s | %s | Targets: %s | Target: %s | 3D: %s | Move: %s", state, mode, count, cur, t3, mov)
-	local box = Theme.termBox
-	if box then
-		local hold = hintActive and H2D.hint or "Type a command  (help)"
-		if box.PlaceholderText ~= hold then box.PlaceholderText = hold end
-	end
-end
-
 bind(UserInputService.InputChanged, function(input)
 	if Config.A3DSpinEnabled and Config.A3DSpinActivation == "Mouse X" and input.UserInputType == Enum.UserInputType.MouseMovement
 		and Auth.authorized and not Theme.pointerOverUI() then
@@ -39862,7 +38673,6 @@ bind(RunService.RenderStepped, function(dt)
 	Perf.uiBlock = Theme.pointerOverUI()
 	if WindowShown then Theme.hoverTick() end
 	H2D.lim.sweep()
-	updateStatus()
 	do
 		local visCat = Categories.Visuals
 		Visuals2D.previewStep(dt, Config.VESPPreview == true and WindowShown and not Theme.winAnim and not Minimized
