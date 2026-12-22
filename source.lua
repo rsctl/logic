@@ -384,7 +384,6 @@ local Config = {
 	A3DPredBulletSpeed = 0,
 	A3DPredWindow = 0.20,
 	A3DPredShowArea = false,
-	A3DPredArm = false,
 	A3DWideLead = false,
 	A3DWideLeadKey = Enum.KeyCode.Unknown,
 	A3DWideLeadPixels = 240,
@@ -2247,8 +2246,8 @@ local Theme = {
 	WellLine = Color3.fromRGB(31, 31, 31),
 	SectionShade = Color3.fromRGB(32, 98, 206),
 	KeyEmpty = Color3.fromRGB(64, 64, 64),
-	Corner = UDim.new(0, 5),
-	Round = UDim.new(0, 5),
+	Corner = UDim.new(0, 0),
+	Round = UDim.new(0, 6),
 	Font = Enum.Font.SourceSans,
 	FontBold = Enum.Font.SourceSansSemibold,
 	FontDelta = 0,
@@ -2285,9 +2284,6 @@ function Theme.border(inst, color, thickness)
 	st.Color = color or Theme.Border
 	st.Thickness = thickness or 1
 	st.Parent = inst
-	task.defer(function()
-		if inst.Parent and not inst:FindFirstChildOfClass("UICorner") then Instance.new("UICorner", inst).CornerRadius = Theme.Corner end
-	end)
 	return st
 end
 
@@ -2692,7 +2688,6 @@ function Theme.askReplace()
 	frame.BorderSizePixel = 0
 	frame.Active = true
 	frame.Parent = prompt
-	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 7)
 	Theme.border(frame, c.Border)
 	local title = Instance.new("TextLabel")
 	title.Position = UDim2.fromOffset(12, 8)
@@ -2723,7 +2718,6 @@ function Theme.askReplace()
 		b.Text = text
 		Theme.label(b, 15, edge == c.Accent and c.Accent or c.Text)
 		b.Parent = frame
-		Instance.new("UICorner", b).CornerRadius = Theme.Round
 		Theme.border(b, edge)
 		b.MouseEnter:Connect(function() b.BackgroundColor3 = c.ButtonHover end)
 		b.MouseLeave:Connect(function() b.BackgroundColor3 = color end)
@@ -3516,13 +3510,11 @@ function Theme.noticeCard(parent, width, title, tag, z)
 	card.Text = ""
 	card.ZIndex = z
 	card.Parent = parent
-	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 7)
 	Theme.border(card, Theme.Border)
 	Theme.glow(card, 6, 2, 0.35, z - 1)
 	local rail = Instance.new("Frame")
 	rail.Name = "Rail"
-	rail.Position = UDim2.fromOffset(10, 0)
-	rail.Size = UDim2.new(1, -20, 0, 2)
+	rail.Size = UDim2.new(1, 0, 0, 2)
 	rail.BackgroundTransparency = 1
 	rail.ZIndex = z + 1
 	rail.Parent = card
@@ -3919,7 +3911,6 @@ do
         Size = UDim2.fromOffset(280, 300), BackgroundColor3 = Theme.Body, BorderSizePixel = 0,
         Active = true, ZIndex = 51,
     }, overlay)
-    mk("UICorner", { CornerRadius = UDim.new(0, 8) }, window)
     Theme.border(window, Theme.Border)
     Theme.glow(window, 8, 2, 0.45, 50)
     local accentBorder = mk("Frame", {
@@ -3938,7 +3929,6 @@ do
         Name = "Credentials", Position = UDim2.fromOffset(14, 37), Size = UDim2.new(1, -28, 1, -51),
         BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, ZIndex = 53,
     }, body)
-    mk("UICorner", { CornerRadius = Theme.Corner }, box)
     Theme.border(box, Theme.Border)
     styled(mk("TextLabel", {
         Name = "Title", Position = UDim2.fromOffset(8, 4), Size = UDim2.new(1, -16, 0, 18),
@@ -11130,40 +11120,6 @@ function A3DGroup.pingPredict(camera, part, now, base, aimPosition)
 	return offset
 end
 
-A3DGroup.armSides = {
-	{ ["Left Arm"] = true, LeftUpperArm = true, LeftLowerArm = true, LeftHand = true },
-	{ ["Right Arm"] = true, RightUpperArm = true, RightLowerArm = true, RightHand = true },
-}
-
-function A3DGroup.leadArm(camera, part, base, lead)
-	if lead.Magnitude < 0.3 then return nil end
-	local model = part:FindFirstAncestorOfClass("Model")
-	if not model then return nil end
-	local dir = base - camera.CFrame.Position
-	if dir.Magnitude < 1e-3 then return nil end
-	dir = dir.Unit
-	local push = lead - dir * lead:Dot(dir)
-	if push.Magnitude < 0.2 then return nil end
-	push = push.Unit
-	local best, bestScore
-	for _, side in ipairs(A3DGroup.armSides) do
-		local sum, count = Vector3.zero, 0
-		for _, item in ipairs(model:GetChildren()) do
-			if side[item.Name] and item:IsA("BasePart") and not string.find(item.Name, "Hand") then
-				sum += item.Position
-				count += 1
-			end
-		end
-		if count > 0 then
-			local center = sum / count
-			local v = center - base
-			local score = (v - dir * v:Dot(dir)):Dot(push)
-			if not bestScore or score > bestScore then best, bestScore = center, score end
-		end
-	end
-	return best
-end
-
 -- Only the final aim point moves. The normal predictor continues sampling
 -- so releasing the extra distance never resets its velocity or timing.
 function A3DGroup.wideStep(tracking)
@@ -11211,12 +11167,10 @@ function A3DGroup.leadFinal(camera, part, base, pred, rel)
 	if rel.Magnitude > relCap then rel = rel.Unit * relCap end
 	if not Flick3DState.finite(pred.X, pred.Y, pred.Z, rel.X, rel.Y, rel.Z) then pred, rel = Vector3.zero, Vector3.zero end
 	local st = A3DGroup.pp
-	local arm = Config.A3DPredArm and A3DGroup.leadArm(camera, part, base, pred - (st.extra or Vector3.zero))
 	local strength = (st.warm or 0) * (st.freshness or 0)
 	local mix = 1 - math.exp(-18 * (st.dt or 0))
-	st.arm = (st.arm or Vector3.zero):Lerp(arm and (arm - base) * strength or Vector3.zero, mix)
 	st.rel = (st.rel or Vector3.zero):Lerp(rel * strength, mix)
-	local offset = pred + st.arm + st.rel
+	local offset = pred + st.rel
 	if offset.Magnitude > cap then
 		offset = offset.Unit * cap
 		A3DGroup.ppInfo.limited = true
@@ -13817,7 +13771,6 @@ Theme.stageInner.Size = UDim2.fromScale(1, 1)
 Theme.stageInner.Parent = Theme.stage
 Window.Parent = Theme.stageInner
 Theme.windowRef = Window
-Instance.new("UICorner", Window).CornerRadius = UDim.new(0, 8)
 Theme.border(Window, Theme.Border)
 Theme.windowGlow = Theme.glow(Window, 10, 2, 0.5, 0)
 local WindowScale = Instance.new("UIScale")
@@ -13875,7 +13828,6 @@ local function newPill(xOffset)
 	pill.AutoButtonColor = false
 	pill.Selectable = false
 	Theme.border(pill, Theme.Border)
-	Instance.new("UICorner", pill).CornerRadius = Theme.Round
 	pill.Parent = TitleBar
 	return pill
 end
@@ -13892,7 +13844,6 @@ Theme.label(MinBtn, 16)
 MinBtn.AutoButtonColor = false
 MinBtn.Selectable = false
 Theme.border(MinBtn, Theme.Border)
-Instance.new("UICorner", MinBtn).CornerRadius = Theme.Round
 MinBtn.Parent = TitleBar
 
 do
@@ -15447,7 +15398,6 @@ local function newCategory(name, width)
 	cap.Visible = false
 	cap.ZIndex = 2
 	cap.Parent = btn
-	Instance.new("UICorner", cap).CornerRadius = UDim.new(1, 0)
 	local flag = Instance.new("Frame")
 	flag.Name = "Flag"
 	flag.AnchorPoint = Vector2.new(1, 0.5)
@@ -15476,7 +15426,6 @@ end
 Theme.liveKeys = { A3DEnabled = true, Enabled = true, A3DTriggerBotEnabled = true, WFreecamEnabled = true, WFreecamTeleportOnClick = true }
 
 function Theme.sidebarTab(btn)
-	Instance.new("UICorner", btn).CornerRadius = Theme.Round
 	btn.TextXAlignment = Enum.TextXAlignment.Left
 	btn.TextTruncate = Enum.TextTruncate.AtEnd
 	local pad = Instance.new("UIPadding")
@@ -15485,14 +15434,13 @@ function Theme.sidebarTab(btn)
 	pad.Parent = btn
 	local mark = Instance.new("Frame")
 	mark.Name = "Mark"
-	mark.Position = UDim2.new(0, -8, 0.5, -5)
-	mark.Size = UDim2.fromOffset(2, 10)
+	mark.Position = UDim2.new(0, -8, 0, 0)
+	mark.Size = UDim2.new(0, 2, 1, 0)
 	mark.BackgroundColor3 = Theme.Accent
 	mark.BorderSizePixel = 0
 	mark.Visible = false
 	mark.ZIndex = 2
 	mark.Parent = btn
-	Instance.new("UICorner", mark).CornerRadius = UDim.new(1, 0)
 	local dot = Instance.new("TextLabel")
 	dot.Name = "Dot"
 	dot.AnchorPoint = Vector2.new(0, 0.5)
@@ -16066,7 +16014,7 @@ Theme.help = {
 	MAntiAFK = "Simulate activity after prolonged inactivity or an idle event. Idle limits can still vary by game.",
 	AvatarEmotes = "Include the selected avatar's emotes when loading its appearance.",
 	AvatarAnimations = "Uses the loaded avatar's movement pack (idle, walk, run, jump, fall, climb, swim). On your character it is set in your own Animate script, the way Roblox applies animation packs, so other players see it too. If the game does not allow animation packs, the loaded animations are played over your movement. Tool and emote animations are never replaced.",
-	PlayerAliasAnimations = "Players replaced with Larp Tool and fake players move with the animation pack of the avatar they wear. Off: they keep the game's animations. Separate from Load Animations of your own avatar.",
+	PlayerAliasAnimations = "Players changed with Player Spoofer and fake players move with the animation pack of the avatar they wear. Off: they keep the game's animations. Separate from Load Animations of your own avatar.",
 	AvatarKeepProportions = "Rebuilds the loaded avatar with your body scales (height, width, depth, head, body type and proportions) the way Roblox does, so different body packages (man, woman, Rthro, etc.) keep their shape with no stretching. Each part keeps its own shape and joints and follows your real joints every frame; while you hold a tool the loaded hand is placed on your real grip so the tool stays in its hand, and tools are never modified. Turn off to use the loaded user's own scales.",
 	PlayerAliasKeepProportions = "On: the loaded avatar is rebuilt with the body scales of the player you replace, the way Roblox scales avatars, with no stretching. Off: it keeps the scales of the user you loaded.",
 	WWaypointName = "Name the next saved location. Leave blank to assign a number automatically.",
@@ -16195,7 +16143,6 @@ Theme.help = {
 	A3DPredLocal = "Compensates your own movement, so walking or strafing while you aim doesn't drag the aim behind the target.",
 	A3DPredLocalScale = "How much of your own movement is compensated. 1 is the default estimate.",
 	A3DPredShowArea = "Shows the predicted silhouette of your target, or the player nearest your cursor. This is an estimate. The server can resolve a shot differently.",
-	A3DPredArm = "While the target moves, aims at the left or right arm of the predicted silhouette, whichever is farther ahead in the direction it is moving. When the target stands still or has no arms it aims normally.",
 	A3DPredDistance = "Adds the time a projectile needs to reach the target at its current distance. Leave off for instant (hitscan) weapons.",
 	A3DPredBulletSpeed = "Projectile speed of your weapon in studs per second. 0 means instant (hitscan) and adds no travel time.",
 	A3DSpinEnabled = "Does a full 360 turn and finishes facing your target (your aim target, or the player nearest to your cursor), also matching its height. Uses the same Tracking Method as the aim (Camera or Mouse Move).",
@@ -16856,14 +16803,12 @@ function Theme.checkParts(parent, height, fontSize, hasBind)
 	box.BackgroundColor3 = Theme.Border
 	box.BorderSizePixel = 0
 	box.Parent = parent
-	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 3)
 	local fill = Instance.new("Frame")
 	fill.Position = UDim2.fromOffset(1, 1)
 	fill.Size = UDim2.fromOffset(10, 10)
 	fill.BackgroundColor3 = Theme.Elem
 	fill.BorderSizePixel = 0
 	fill.Parent = box
-	Instance.new("UICorner", fill).CornerRadius = UDim.new(0, 2)
 
 	local label = Instance.new("TextLabel")
 	label.Position = UDim2.fromOffset(20, 0)
@@ -17411,24 +17356,21 @@ local function createSlider(page, text, key, min, max, step, opts)
 	inner.BorderSizePixel = 0
 	inner.Active = false
 	inner.Parent = track
-	Instance.new("UICorner", inner).CornerRadius = UDim.new(1, 0)
 
 	local fill = Instance.new("Frame")
 	fill.BackgroundColor3 = Theme.Accent
 	fill.BorderSizePixel = 0
 	fill.Active = false
 	fill.Parent = inner
-	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
 	local knob = Instance.new("Frame")
 	knob.Name = "Knob"
 	knob.AnchorPoint = Vector2.new(0.5, 0.5)
 	knob.Position = UDim2.fromScale(1, 0.5)
-	knob.Size = UDim2.fromOffset(8, 8)
+	knob.Size = UDim2.fromOffset(4, 10)
 	knob.BackgroundColor3 = Theme.Text
 	knob.BorderSizePixel = 0
 	knob.Active = false
 	knob.Parent = fill
-	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 	box.Parent = track
 
 	local field = Instance.new("TextBox")
@@ -21178,7 +21120,6 @@ function Visuals2D.createPreview(parent)
 	panel.ZIndex = 0
 	panel.Visible = false
 	panel.Parent = parent
-	Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 8)
 	Theme.border(panel, Theme.Border)
 	Theme.glow(panel, 8, 2, 0.45, -1)
 	P.panel = panel
@@ -21190,7 +21131,6 @@ function Visuals2D.createPreview(parent)
 	well.BorderSizePixel = 0
 	well.ZIndex = 0
 	well.Parent = panel
-	Instance.new("UICorner", well).CornerRadius = Theme.Corner
 	Theme.border(well, Theme.WellLine)
 
 	local title = Instance.new("TextLabel")
@@ -26299,7 +26239,6 @@ function WorldState.avatarPanel(page)
 	panel.Visible = false
 	panel.Parent = Theme.menuHost
 	Theme.uiRoots[panel] = true
-	Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 8)
 	Theme.border(panel, Theme.Border)
 	Theme.glow(panel, 8, 2, 0.45, 0)
 	local scale = Instance.new("UIScale")
@@ -27126,7 +27065,7 @@ do
 			end
 			if Alias.renderList then Alias.renderList() end
 		end
-		Theme.notify("Larp Tool", message)
+		Theme.notify("Player Spoofer", message)
 	end
 
 	local function normalize(value)
@@ -28913,7 +28852,7 @@ do
 				if input.UserInputType == Enum.UserInputType.MouseButton1 then
 					if Theme.pointerOverUI() then return end
 					state.finish(true)
-					Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " placed.")
+					Theme.notify("Player Spoofer", Alias.fakeShown(fake) .. " placed.")
 				elseif input.KeyCode == Enum.KeyCode.R then
 					yaw = (yaw + 45) % 360
 				elseif input.KeyCode == Enum.KeyCode.X then
@@ -28922,7 +28861,7 @@ do
 			end)
 		end))
 		Alias.fakeRender()
-		Theme.notify("Larp Tool", "Move the mouse to place " .. Alias.fakeShown(fake) .. ". Click to drop it, R turns it 45°, X cancels.")
+		Theme.notify("Player Spoofer", "Move the mouse to place " .. Alias.fakeShown(fake) .. ". Click to drop it, R turns it 45°, X cancels.")
 	end
 
 	function Alias.fakePosition(fake)
@@ -28933,7 +28872,7 @@ do
 			local nums = {}
 			for n in tostring(text):gmatch("%-?%d+%.?%d*") do nums[#nums + 1] = tonumber(n) end
 			if #nums < 3 then
-				Theme.notify("Larp Tool", "Type three numbers, for example 10, 5, -20.")
+				Theme.notify("Player Spoofer", "Type three numbers, for example 10, 5, -20.")
 				return
 			end
 			local cf = fake.model:GetPivot()
@@ -28959,7 +28898,7 @@ do
 		if not name then return true end
 		local hum = fake.hum
 		if not (fake.model and hum and hum.Parent) then
-			Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " has no character to play an emote.")
+			Theme.notify("Player Spoofer", Alias.fakeShown(fake) .. " has no character to play an emote.")
 			return false
 		end
 		local rig = hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
@@ -28974,7 +28913,7 @@ do
 		anim.AnimationId = "rbxassetid://" .. id
 		local ok, track = pcall(animator.LoadAnimation, animator, anim)
 		if not (ok and track) then
-			Theme.notify("Larp Tool", "The " .. name .. " emote could not be loaded.")
+			Theme.notify("Player Spoofer", "The " .. name .. " emote could not be loaded.")
 			return false
 		end
 		pcall(function() track.Priority = Enum.AnimationPriority.Action end)
@@ -28996,13 +28935,13 @@ do
 			if Alias.emoteIds.R15[command] then
 				Alias.fakeEmote(fake, command)
 			else
-				Theme.notify("Larp Tool", "Unknown emote: " .. command .. ". Use wave, point, cheer, laugh, dance, dance2 or dance3.")
+				Theme.notify("Player Spoofer", "Unknown emote: " .. command .. ". Use wave, point, cheer, laugh, dance, dance2 or dance3.")
 			end
 			return
 		end
 		fake.lastSay = text
 		if fake.blocked then
-			Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " is blocked, so the message is hidden.")
+			Theme.notify("Player Spoofer", Alias.fakeShown(fake) .. " is blocked, so the message is hidden.")
 			return
 		end
 		local shown = Alias.fakeShown(fake)
@@ -29225,12 +29164,15 @@ do
 					end
 				end
 			end
+			local add = button:GetAttribute("LogicAddText")
+			local label = add and UI.addText(button)
+			if label then label.Text = fake.friend and button:GetAttribute("LogicSentText") or add end
 		end
 	end
 
 	function Alias.fakeBlock(fake)
 		fake.blocked = not fake.blocked or nil
-		Theme.notify("Larp Tool", (fake.blocked and "Blocked " or "Unblocked ") .. Alias.fakeShown(fake) .. ".")
+		Theme.notify("Player Spoofer", (fake.blocked and "Blocked " or "Unblocked ") .. Alias.fakeShown(fake) .. ".")
 	end
 
 	function Alias.fakeReport(fake)
@@ -30725,6 +30667,9 @@ do
 						if hit.Active and not root:IsDescendantOf(hit) then return end
 					end
 				end
+				for _, action in ipairs(card.actions or {}) do
+					if UI.hitNode(action.node, point) then return card, action.zone end
+				end
 				for _, node in ipairs(card.friends) do
 					if UI.hitNode(node, point) then return card, "friend" end
 				end
@@ -30789,7 +30734,13 @@ do
 		local vertical, seam = UI.cardSplit(card)
 		local avatar = zone == "avatar" or zone == "more"
 		local x, y, w, h = pos.X, pos.Y, size.X, size.Y
-		if zone == "friend" then
+		local area
+		for _, action in ipairs(card.actions or {}) do
+			if action.zone == zone and action.node.Visible then area = action.node end
+		end
+		if area then
+			x, y, w, h = area.AbsolutePosition.X, area.AbsolutePosition.Y, area.AbsoluteSize.X, area.AbsoluteSize.Y
+		elseif zone == "friend" then
 			for _, friend in ipairs(card.friends) do
 				if friend.Visible then
 					x, y, w, h = friend.AbsolutePosition.X, friend.AbsolutePosition.Y, friend.AbsoluteSize.X, friend.AbsoluteSize.Y
@@ -30820,7 +30771,7 @@ do
 		layer.surface.Position, layer.surface.Size = UDim2.fromOffset(x - x1, y - y1), UDim2.fromOffset(w, h)
 		layer.surface.BackgroundTransparency = (zone == "more" or zone == "friend") and 1 or 0.95
 		layer.more.BackgroundTransparency = zone == "more" and 0 or 1
-		if zone == "friend" and not card.add then layer.surface.BackgroundTransparency = 0.91 end
+		if area or (zone == "friend" and not card.add) then layer.surface.BackgroundTransparency = 0.91 end
 		layer.more.Visible = avatar and vertical
 		layer.clip.Visible = true
 	end
@@ -30933,7 +30884,7 @@ do
 		if zone == "more" then UI.openMore(card); return end
 		if UI.moreMenu then return end
 		UI.cardHover(nil)
-		UI.navigate(card.fake, zone)
+		UI.navigate(card.fake, zone == "inspect" and "avatar" or zone)
 	end
 
 	function UI.pointerBegan(input)
@@ -31082,6 +31033,259 @@ do
 		end
 	end
 
+
+	-- Player rows of the Escape menu list Report, Block and Add Friend beside
+	-- the magnifier. The local player's own row only has the magnifier.
+	UI.actionWords = {
+		{ "friend", { "friend", "amig", "connection", "person-plus", "person-clock" } },
+		{ "report", { "report", "flag", "denunci" } },
+		{ "block", { "block", "circle-slash", "bloque" } },
+		{ "inspect", { "inspect", "examin", "magnif", "zoom", "viewavatar" } },
+	}
+	function UI.glyphLabel(node)
+		if not node:IsA("TextLabel") then return false end
+		local family = ""
+		pcall(function() family = node.FontFace.Family end)
+		return family:find("BuilderIcons", 1, true) ~= nil
+	end
+
+	function UI.actionKind(button)
+		local words = { button.Name:lower() }
+		local nodes = button:GetDescendants()
+		table.insert(nodes, 1, button)
+		for _, node in ipairs(nodes) do
+			if node:IsA("GuiObject") then words[#words + 1] = node.Name:lower() end
+			if node:IsA("TextLabel") or node:IsA("TextButton") then words[#words + 1] = UI.text(node) end
+			if node:IsA("ImageLabel") or node:IsA("ImageButton") then words[#words + 1] = node.Image:lower() end
+		end
+		local all = table.concat(words, " ")
+		for _, spec in ipairs(UI.actionWords) do
+			for _, word in ipairs(spec[2]) do
+				if all:find(word, 1, true) then return spec[1] end
+			end
+		end
+	end
+
+	function UI.rowButtons(row)
+		local found = {}
+		local rp, rs = row.AbsolutePosition, row.AbsoluteSize
+		for _, node in ipairs(row:GetDescendants()) do
+			if node:IsA("GuiButton") and node.Visible and not node:GetAttribute("LogicAction") and node.Name ~= "LogicAddFriend" then
+				local p, s = node.AbsolutePosition, node.AbsoluteSize
+				local good = s.X >= 22 and s.Y >= 22 and s.Y <= rs.Y + 1 and s.X <= rs.X * 0.6 and p.X - rp.X >= rs.Y * 0.8
+				local parent = node.Parent
+				while good and parent and parent ~= row do
+					if (parent:IsA("GuiObject") and not parent.Visible) or found[parent] then good = false end
+					parent = parent.Parent
+				end
+				if good then
+					local nodes = node:GetDescendants()
+					table.insert(nodes, 1, node)
+					for _, item in ipairs(nodes) do
+						if (item:IsA("TextLabel") or item:IsA("TextButton")) and UI.text(item):sub(1, 1) == "@" then good = false end
+					end
+				end
+				if good then
+					found[node] = true
+					found[#found + 1] = node
+				end
+			end
+		end
+		table.sort(found, function(a, b) return a.AbsolutePosition.X < b.AbsolutePosition.X end)
+		return found
+	end
+
+	function UI.addText(button)
+		local nodes = button:GetDescendants()
+		table.insert(nodes, 1, button)
+		for _, node in ipairs(nodes) do
+			if (node:IsA("TextLabel") or node:IsA("TextButton")) and node.Text ~= "" and not UI.glyphLabel(node) then return node end
+		end
+	end
+
+	function UI.actionDonor(view, parent, height)
+		local best, bestScore, bestButtons
+		for _, other in ipairs(parent:GetChildren()) do
+			if other:IsA("GuiObject") and other.Visible and other ~= view.row and not UI.mounts[other]
+				and math.abs(other.AbsoluteSize.Y - height) < 8 then
+				local buttons = UI.rowButtons(other)
+				if #buttons >= 3 then
+					local score = #buttons
+					for _, button in ipairs(buttons) do
+						if UI.actionKind(button) == "friend" then
+							local label = UI.addText(button)
+							local text = label and UI.text(label) or ""
+							score += 1
+							if text:find("^add") or text:find("^añadir") or text:find("^agregar") then score += 4 end
+						end
+					end
+					if not bestScore or score > bestScore then best, bestScore, bestButtons = other, score, buttons end
+				end
+			end
+		end
+		return best, bestButtons
+	end
+
+	function UI.dropActions(card)
+		for _, piece in ipairs(card.pieces or {}) do piece:Destroy() end
+		for _, list in ipairs({ card.friends, card.fake.friendButtons or {} }) do
+			for i = #list, 1, -1 do
+				if list[i] == card.add or (list[i]:GetAttribute("LogicAction") and not list[i].Parent) then table.remove(list, i) end
+			end
+		end
+		if card.add then
+			card.add:Destroy()
+			card.add = nil
+		end
+		card.pieces, card.actions = {}, {}
+	end
+
+	function UI.bindAction(card, button, kind)
+		button:SetAttribute("LogicAction", kind)
+		button.Visible, button.Active, button.AutoButtonColor = true, true, false
+		table.insert(card.actions, { node = button, zone = kind })
+		if kind == "friend" then
+			local label = UI.addText(button)
+			if label then
+				local text = UI.text(label)
+				local es = UI.profileSpanish()
+				if not (text:find("^add") or text:find("^añadir") or text:find("^agregar")) then label.Text = es and "Añadir amigo" or "Add Friend" end
+				button:SetAttribute("LogicAddText", label.Text)
+				button:SetAttribute("LogicSentText", es and "Solicitud enviada" or "Request Sent")
+			end
+			table.insert(card.friends, button)
+			card.fake.friendButtons = card.fake.friendButtons or {}
+			table.insert(card.fake.friendButtons, button)
+		end
+		button.Activated:Connect(function(input) UI.cardActivated(card, kind, input) end)
+	end
+
+	function UI.copyActions(card, own, donor, buttons)
+		local host, steps = buttons[1], 0
+		repeat
+			host = host.Parent
+			steps += 1
+		until host == donor or buttons[2]:IsDescendantOf(host)
+		local target = own
+		for _ = 1, steps do
+			if target == card.root then return false end
+			target = target.Parent
+		end
+		if target ~= card.root and host ~= donor and target.AutomaticSize == Enum.AutomaticSize.None then target.Size = host.Size end
+		local flow = target:FindFirstChildWhichIsA("UIGridStyleLayout") ~= nil
+		local shift = (own.AbsolutePosition.X - card.root.AbsolutePosition.X) - (buttons[1].AbsolutePosition.X - donor.AbsolutePosition.X)
+		local fallback = { "inspect", "report", "block", "friend" }
+		for _, child in ipairs(host:GetChildren()) do
+			if child:IsA("GuiObject") and child ~= buttons[1] and not buttons[1]:IsDescendantOf(child) then
+				local kinds, any = {}, false
+				local nodes = child:GetDescendants()
+				table.insert(nodes, 1, child)
+				local order = 0
+				for _, node in ipairs(nodes) do
+					if node:IsA("GuiButton") then
+						order += 1
+						local at = table.find(buttons, node)
+						if at then kinds[order], any = UI.actionKind(node) or fallback[at], true end
+					end
+				end
+				local copy = any and UI.capture(child)
+				if copy then
+					card.pieces[#card.pieces + 1] = copy
+					for _, key in ipairs({ "PlayerId", "UserId", "Username", "DisplayName" }) do copy:SetAttribute(key, nil) end
+					if not flow then copy.Position = copy.Position + UDim2.fromOffset(shift, 0) end
+					local copies = copy:GetDescendants()
+					table.insert(copies, 1, copy)
+					order = 0
+					for _, node in ipairs(copies) do
+						if node:IsA("LuaSourceContainer") then
+							node:Destroy()
+						elseif node:IsA("GuiButton") then
+							order += 1
+							if kinds[order] then UI.bindAction(card, node, kinds[order]) end
+						end
+					end
+					copy.Parent = target
+				end
+			end
+		end
+		return #card.pieces > 0
+	end
+
+	-- Nobody else is in the list to copy from. Reuse the magnifier button.
+	function UI.makeActions(card, own)
+		local piece = own
+		while piece.Parent ~= card.root and piece.Parent.AbsoluteSize.X - piece.AbsoluteSize.X < 2 do piece = piece.Parent end
+		local host = piece.Parent
+		local flow = host:FindFirstChildWhichIsA("UIGridStyleLayout") ~= nil
+		local side = own.AbsoluteSize.Y
+		local x = piece.Position
+		for i, spec in ipairs({ { "report", "flag" }, { "block", "circle-slash" }, { "friend" } }) do
+			local button, holder
+			if spec[2] then
+				holder = piece:Clone()
+				button = holder
+				if piece ~= own then button = holder:FindFirstChildWhichIsA("GuiButton", true) end
+				local drawn = false
+				for _, node in ipairs(button:GetDescendants()) do
+					if UI.glyphLabel(node) then
+						node.Text, drawn = spec[2], true
+					elseif node:IsA("ImageLabel") then
+						node.ImageTransparency = 1
+					end
+				end
+				if button:IsA("ImageButton") then button.ImageTransparency = 1 end
+				if not drawn then
+					local size = math.floor(side * 0.6)
+					Alias.fakeGlyph(button, spec[2], size, UDim2.new(0.5, -size / 2, 0.5, -size / 2)).ZIndex = button.ZIndex + 1
+				end
+			else
+				button = Instance.new("TextButton")
+				holder = button
+				button.Text = UI.profileSpanish() and "Añadir amigo" or "Add Friend"
+				button.TextSize, button.TextColor3 = math.max(12, math.floor(side * 0.4)), Color3.new(1, 1, 1)
+				local face = Alias.fakeFont(Enum.FontWeight.Medium)
+				if face then button.FontFace = face end
+				button.BackgroundTransparency, button.BorderSizePixel = 1, 0
+				button.Size = UDim2.fromOffset(math.floor(side * 3.6), side)
+				button.AnchorPoint, button.ZIndex = piece.AnchorPoint, own.ZIndex
+				Instance.new("UICorner", button).CornerRadius = UDim.new(0, 8)
+				local stroke = Instance.new("UIStroke", button)
+				stroke.ApplyStrokeMode, stroke.Color, stroke.Transparency = Enum.ApplyStrokeMode.Border, Color3.new(1, 1, 1), 0.2
+			end
+			holder.Name = piece.Name .. "_" .. i
+			holder.LayoutOrder = piece.LayoutOrder + i
+			if not flow then holder.Position = x + UDim2.fromOffset(i * (own.AbsoluteSize.X + 12), 0) end
+			card.pieces[#card.pieces + 1] = holder
+			UI.bindAction(card, button, spec[1])
+			holder.Parent = host
+		end
+	end
+
+	function UI.rowActions(view, card, parent)
+		if card.actionState == "copied" then return end
+		local root = card.root
+		local size = root.AbsoluteSize
+		if size.X <= 0 or size.X < size.Y * 3 or view.layout and view.layout:IsA("UIGridLayout") then return end
+		local own = UI.rowButtons(root)[1]
+		if not own then return end
+		local donor, buttons = UI.actionDonor(view, parent, size.Y)
+		if donor then
+			UI.dropActions(card)
+			card.actionState = UI.copyActions(card, own, donor, buttons) and "copied" or nil
+		end
+		if not card.actionState and UI.actionKind(own) == "inspect" then
+			UI.dropActions(card)
+			UI.makeActions(card, own)
+			card.actionState = "made"
+		end
+		if card.actionState then
+			local listed = false
+			for _, action in ipairs(card.actions) do listed = listed or action.node == own end
+			if not listed then table.insert(card.actions, { node = own, zone = "inspect" }) end
+			Alias.fakeFriendIcons(card.fake)
+			UI.refreshHover()
+		end
+	end
 
 	function UI.wireCard(clone, fake, view)
 		local card = { root = clone, fake = fake, names = {}, friends = {}, widths = {} }
@@ -31411,6 +31615,10 @@ do
 			local clone = view.copies[fake]
 			if clone and clone.Parent == parent then
 				count = count + 1
+				if menu and UI.cards[clone] then
+					local ok, err = pcall(UI.rowActions, view, UI.cards[clone], parent)
+					if not ok then UI.problem(err) end
+				end
 				if not menu then
 					local label = UI.tabLeaf(view, clone)
 					UI.tabAlign(view, clone, label, peer or view.label, peer and peerRow or row)
@@ -32101,13 +32309,13 @@ do
 	function Alias.fakeAdd(text)
 		local value = tostring(text or ""):gsub("[%c]", ""):match("^%s*@?(.-)%s*$")
 		if not value:match("^[%w_]+$") then
-			Theme.notify("Larp Tool", "Type a Roblox username to add a fake player.")
+			Theme.notify("Player Spoofer", "Type a Roblox username to add a fake player.")
 			return
 		end
-		Theme.notify("Larp Tool", "Adding @" .. value .. "...")
+		Theme.notify("Player Spoofer", "Adding @" .. value .. "...")
 		task.spawn(function()
 			local okRun, err = pcall(Alias.fakeBuild, value)
-			if not okRun then Theme.notify("Larp Tool", "Could not add @" .. value .. ": " .. tostring(err):gsub("^.-:%d+: ", "")) end
+			if not okRun then Theme.notify("Player Spoofer", "Could not add @" .. value .. ": " .. tostring(err):gsub("^.-:%d+: ", "")) end
 		end)
 	end
 
@@ -32115,18 +32323,18 @@ do
 		for _, fake in ipairs(Alias.fakes) do
 			if fake.name:lower() == value:lower() then
 				Alias.fakePlace(fake)
-				Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " is already added. Brought it to you.")
+				Theme.notify("Player Spoofer", Alias.fakeShown(fake) .. " is already added. Brought it to you.")
 				return
 			end
 		end
 		local id, exact, display = Alias.resolve(value)
 		if not id then
-			Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
+			Theme.notify("Player Spoofer", "No Roblox user is called " .. value .. ".")
 			return
 		end
 		local look = Alias.placeLook(exact, id)
 		if not look then
-			Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
+			Theme.notify("Player Spoofer", "The avatar of @" .. exact .. " could not be loaded.")
 			return
 		end
 		local fake = { name = exact, display = display or exact, userId = id, thumbId = id, icons = {} }
@@ -32136,10 +32344,10 @@ do
 		Alias.fakeLoop()
 		Alias.fakeRender()
 		if Config.PlayerAliasEnabled then
-			Theme.notify("Larp Tool", "Added " .. fake.display .. " (@" .. exact .. "). Right-click it in the list for options.")
+			Theme.notify("Player Spoofer", "Added " .. fake.display .. " (@" .. exact .. "). Right-click it in the list for options.")
 		else
 			Alias.fakeShow(false)
-			Theme.notify("Larp Tool", "Added " .. fake.display .. ". Turn on Larp Tool to show it.")
+			Theme.notify("Player Spoofer", "Added " .. fake.display .. ". Turn on Player Spoofer to show it.")
 		end
 	end
 
@@ -32150,21 +32358,21 @@ do
 			local ok, err = pcall(function()
 				local id, exact = Alias.resolve(value)
 				if not id then
-					Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
+					Theme.notify("Player Spoofer", "No Roblox user is called " .. value .. ".")
 					return
 				end
 				local look = Alias.placeLook(exact, id)
 				if not look then
-					Theme.notify("Larp Tool", "The avatar of @" .. exact .. " could not be loaded.")
+					Theme.notify("Player Spoofer", "The avatar of @" .. exact .. " could not be loaded.")
 					return
 				end
 				Alias.fakeModel(fake, look)
 				fake.thumbId, fake.lookUser = id, exact
 				Alias.fakeRefresh(fake)
 				if not Config.PlayerAliasEnabled then Alias.fakeShow(false) end
-				Theme.notify("Larp Tool", Alias.fakeShown(fake) .. " now wears the avatar of @" .. exact .. ".")
+				Theme.notify("Player Spoofer", Alias.fakeShown(fake) .. " now wears the avatar of @" .. exact .. ".")
 			end)
-			if not ok then Theme.notify("Larp Tool", "Could not change the character: " .. tostring(err):gsub("^.-:%d+: ", "")) end
+			if not ok then Theme.notify("Player Spoofer", "Could not change the character: " .. tostring(err):gsub("^.-:%d+: ", "")) end
 		end)
 	end
 
@@ -32260,8 +32468,8 @@ do
 		for _, spec in ipairs({
 			"-",
 			{ header = "Copy" },
-			{ "Copy Username", function() close(); Alias.copyText(fake.name, "@" .. fake.name, "Larp Tool") end },
-			{ "Copy User ID", function() close(); Alias.copyText(tostring(fake.userId), "the user ID of @" .. fake.name, "Larp Tool") end },
+			{ "Copy Username", function() close(); Alias.copyText(fake.name, "@" .. fake.name, "Player Spoofer") end },
+			{ "Copy User ID", function() close(); Alias.copyText(tostring(fake.userId), "the user ID of @" .. fake.name, "Player Spoofer") end },
 			"-",
 			{ header = "Identity" },
 			{ "Set Display Name...", function()
@@ -32282,7 +32490,7 @@ do
 						fake.name = v
 						Alias.fakeRefresh(fake)
 					else
-						Theme.notify("Larp Tool", "Use letters, numbers and _ only.")
+						Theme.notify("Player Spoofer", "Use letters, numbers and _ only.")
 					end
 				end, fake.name)
 			end },
@@ -32382,7 +32590,7 @@ do
 			r.bar.Visible = true
 			local parts = {}
 			if not Config.PlayerAliasEnabled then
-				parts[1] = "Hidden while Larp Tool is off"
+				parts[1] = "Hidden while Player Spoofer is off"
 			elseif Alias.placing and Alias.placing.fake == fake then
 				parts[1] = "Placing: click in the world"
 			else
@@ -32874,7 +33082,7 @@ do
 				if session.badge and not Alias.badgeGlyphs[session.badge] then session.badgeImage = Alias.badgeImage(session.badge) end
 				if Alias.sessions[key] ~= session then return end
 				local ok, err = pcall(start, session)
-				if not ok then Alias.fail(session, "Could not start Larp Tool. " .. tostring(err)) end
+				if not ok then Alias.fail(session, "Could not start Player Spoofer. " .. tostring(err)) end
 			end)
 		end
 		if Alias.sessions[key] ~= session then return end
@@ -32885,7 +33093,7 @@ do
 	end
 
 	Alias.prompts = {
-		replace = { hint = "Roblox username to replace with", needUser = true },
+		replace = { hint = "Roblox username to spoof", needUser = true },
 		display = { hint = "Display name (blank to reset)" },
 		username = { hint = "Username to show" },
 		character = { hint = "Roblox username whose avatar to load", needUser = true },
@@ -32895,7 +33103,7 @@ do
 		if not Config.PlayerAliasEnabled then
 			Alias.updateStatus()
 			if Alias.renderList then Alias.renderList() end
-			Theme.notify("Larp Tool", "Saved. Turn on Larp Tool to apply it.")
+			Theme.notify("Player Spoofer", "Saved. Turn on Player Spoofer to apply it.")
 			return
 		end
 		Alias.apply(player)
@@ -32907,7 +33115,7 @@ do
 		local value = tostring(text):gsub("[%c]", ""):match("^%s*(.-)%s*$")
 		if kind == "display" then
 			if value:find("[<>]") then
-				Theme.notify("Larp Tool", "Use plain text for the display name.")
+				Theme.notify("Player Spoofer", "Use plain text for the display name.")
 				return
 			end
 			entry = entry or {}
@@ -32919,7 +33127,7 @@ do
 		end
 		value = value:gsub("^@", "")
 		if not value:match("^[%w_]+$") then
-			Theme.notify("Larp Tool", "Use a Roblox username without spaces or symbols.")
+			Theme.notify("Player Spoofer", "Use a Roblox username without spaces or symbols.")
 			return
 		end
 		if kind == "username" then
@@ -32936,7 +33144,7 @@ do
 			if Alias.pending[player.UserId] ~= request or not player.Parent then return end
 			Alias.pending[player.UserId] = nil
 			if (kind == "replace" or kind == "character") and not id then
-				Theme.notify("Larp Tool", "No Roblox user is called " .. value .. ".")
+				Theme.notify("Player Spoofer", "No Roblox user is called " .. value .. ".")
 				return
 			end
 			exact = exact or value
@@ -33050,14 +33258,14 @@ do
 			{ "Copy Username", function() Theme.closeContextMenu(); Alias.copyText(player.Name, "@" .. player.Name) end },
 			{ "Copy User ID", function() Theme.closeContextMenu(); Alias.copyText(tostring(player.UserId), "the user ID of @" .. player.Name) end },
 			"-",
-			{ header = "Larp Tool" },
-			item("Replace With User...", "replace"),
+			{ header = "Player Spoofer" },
+			item("Spoof As User...", "replace"),
 			item("Set Display Name...", "display"),
 			item("Change Username...", "username"),
 			item("Change Character...", "character"),
 		}) do table.insert(specs, spec) end
 		if entry then
-			table.insert(specs, { "Clear Replacement", function()
+			table.insert(specs, { "Clear Spoof", function()
 				Theme.closeContextMenu()
 				Alias.pending[player.UserId] = nil
 				Alias.entries[player.UserId] = nil
@@ -33131,7 +33339,7 @@ do
 				r.name.Text = player.DisplayName
 				Theme.personState(r, entry ~= nil, r.hover)
 				if entry then
-					Theme.personPill(r, Config.PlayerAliasEnabled and "Replaced" or "Paused", Config.PlayerAliasEnabled)
+					Theme.personPill(r, Config.PlayerAliasEnabled and "Spoofed" or "Paused", Config.PlayerAliasEnabled)
 				else
 					Theme.personPill(r, player == LocalPlayer and "You" or nil, false)
 				end
@@ -36360,7 +36568,6 @@ do
 		end)
 		Theme.conditional(p, function() return Config.A3DPredictionPing end, function()
 			createToggle(p, "Show Hit Area", "A3DPredShowArea")
-			createToggle(p, "Lead Arm", "A3DPredArm")
 			Theme.keyToggle(p, "Wide Lead X", "A3DWideLead", "A3DWideLeadKey", nil, nil, {
 				mouse = true,
 				desc = "Start tracking farther ahead horizontally. Press the assigned key to return to normal Adaptive Lead until tracking stops. Set a key to activate it.",
@@ -37156,11 +37363,11 @@ do
 	local alias = WorldState.playerAlias
 	local p = newPage(WORLD, "Players General")
 	createSection(p, "Server Players")
-	Theme.explain(p, "Click a player to preview their avatar or wear it using Avatar > Keep My Proportions. You can also copy their username or user ID, or use Larp Tool to change their appearance locally.")
+	Theme.explain(p, "Click a player to preview their avatar or wear it using Avatar > Keep My Proportions. You can also copy their username or user ID, or use Player Spoofer to change their appearance locally.")
 	alias.buildList(p)
 	WorldState.avatar.peekFrame = p.frame
 
-	createSection(p, "Larp Tool")
+	createSection(p, "Player Spoofer")
 	createToggle(p, "Enabled", "PlayerAliasEnabled", { onChange = function(enabled)
 		if not enabled then table.clear(alias.pending) end
 		alias.sync()
@@ -37170,10 +37377,10 @@ do
 	WorldState.avatar.lastLarpFit = Config.PlayerAliasKeepProportions ~= false
 	WorldState.avatar.lastLarpAnim = Config.PlayerAliasAnimations ~= false
 
-	Theme.explain(p, "Changes how other players look to you only. Click a player in Server Players to replace their name, username or character. Players you replaced are marked Replaced in that list, or Paused while Larp Tool is off.")
+	Theme.explain(p, "Changes how other players look to you only. Click a player in Server Players to spoof them as another user or change their name, username or character. Spoofed players are marked Spoofed in that list, or Paused while Player Spoofer is off.")
 
 	createSection(p, "Fake Players")
-	Theme.explain(p, "Adds a local character. Open the player list (Tab) or People (Esc) to show a copy of your own row or card with their details. If your row is unavailable, Logic waits for it. Open your own name once in Tab to copy its menu and action style. Friend, block and report actions are local simulations. Right-click a character here to edit it. Turning off Larp Tool hides the copies.")
+	Theme.explain(p, "Adds a local character. Open the player list (Tab) or People (Esc) to show a copy of your own row or card with their details. If your row is unavailable, Logic waits for it. Open your own name once in Tab to copy its menu and action style. Friend, block and report actions are local simulations. Right-click a character here to edit it. Turning off Player Spoofer hides the copies.")
 	alias.fakePanel(p)
 	createButton(p, "Add Fake Player", Theme.Elem, function() alias.fakeAddPrompt() end)
 
@@ -38199,9 +38406,14 @@ do
 				if state.autoToggle then state.autoToggle() end
 			end)
 			badge.MouseEnter:Connect(function()
-				report(state.autoLive and "LIVE: every change you make is saved to this game's auto config. Click to pause."
-					or "PAUSED: changes are not saved to this game's auto config. Click to resume live saving.")
+				badge:SetAttribute("Over", true)
+				badgeStroke.Color = Theme.Hover
 			end)
+			badge.MouseLeave:Connect(function()
+				badge:SetAttribute("Over", false)
+				badgeStroke.Color = state.autoLive and Theme.Accent or Theme.Border
+			end)
+			Theme.descRows[badge] = p
 			rows[i] = r
 			button.MouseEnter:Connect(function() r.hover = true; render() end)
 			button.MouseLeave:Connect(function() r.hover = false; render() end)
@@ -38281,9 +38493,11 @@ do
 					local on = state.autoLive == true
 					r.badgeText.Text = on and "LIVE" or "PAUSED"
 					r.badgeText.TextColor3 = on and Theme.Text or Theme.Sub
-					r.badgeStroke.Color = on and Theme.Accent or Theme.Border
+					r.badge:SetAttribute("DescText", on and "Every change you make is saved to this game's auto config. Click to pause."
+						or "Changes are not saved to this game's auto config. Click to resume live saving.")
+					r.badgeStroke.Color = r.badge:GetAttribute("Over") and Theme.Hover or (on and Theme.Accent or Theme.Border)
 					r.dot.BackgroundColor3 = on and Theme.Text or Theme.Well
-					r.dot.BackgroundTransparency = 0
+					if not on then r.dot.BackgroundTransparency = 0 end
 					r.dotRing.Color = on and Theme.Text or Theme.Sub
 				end
 			end
@@ -38702,7 +38916,7 @@ do
 					row.BorderSizePixel = 0; row.Text = ""; row.AutoButtonColor = false
 					row.LayoutOrder = nextOrder(p); row.Parent = p.frame
 					local box, fill, textLabel = Theme.checkParts(row, 20, 14)
-					textLabel.Text = profileName(c, name)
+					textLabel.Text = profileName(c, name):gsub("Larp Tool", "Player Spoofer")
 					Theme.describeAction(row, p, "Profile Tab")
 					local function render()
 						Theme.paintCheck(box, fill, state.tabs[k] == true)
