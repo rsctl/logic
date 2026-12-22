@@ -780,6 +780,19 @@ local Config = {
 	WFreecamTPKey = Enum.KeyCode.Unknown,
 	WFreecamTPMode = "Toggle",
 	FPSBoost = false,
+	FPSQuality = true,
+	FPSCap = true,
+	FPSShadows = true,
+	FPSMaterials = true,
+	FPSTextures = true,
+	FPSHeads = false,
+	FPSClothing = false,
+	FPSAccessories = false,
+	FPSEffects = true,
+	FPSPost = true,
+	FPSWater = true,
+	FPSLights = false,
+	FPSScreens = false,
 	WXRay = false,
 	WXRayMethod = "See-Through",
 	WXRaySeeThrough = 50,
@@ -2972,7 +2985,8 @@ do
 end
 
 Theme.globalKeys = {
-	CPUMode = true, FPSBoost = true, UILayout = true, UITheme = true, UINotices = true, UIGlow = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
+	CPUMode = true, FPSBoost = true, FPSQuality = true, FPSCap = true, FPSShadows = true, FPSMaterials = true, FPSTextures = true, FPSHeads = true, FPSClothing = true, FPSAccessories = true, FPSEffects = true, FPSPost = true, FPSWater = true, FPSLights = true, FPSScreens = true,
+	UILayout = true, UITheme = true, UINotices = true, UIGlow = true, UIAnim = true, UIAnimSpeed = true, UIAnimLogin = true, UIAnimLoading = true,
 	UIAnimWindow = true, UIAnimMinimize = true, UIAnimMenu = true, UIAnimNotify = true,
 }
 Theme.unsavedKeys = {
@@ -15095,7 +15109,20 @@ Theme.help = {
 	AirSpinMaxAngVel = "Choose the maximum rotation speed during a limited airborne turn.",
 	AirSpinMinAngle = "Apply the spin limit only above this angle. Set 0 to limit every airborne turn.",
 	MenuKey = "Choose a shortcut to show or hide Logic. The default is Right Control.",
-	FPSBoost = "Simplifies materials, textures, shadows, effects and water, lowers graphics quality and lifts the FPS cap. Turn it off to restore everything. This preference stays on this device.",
+	FPSBoost = "Removes what costs the most to draw, in small steps. Choose what goes below. Turn it off, or any option, to bring it back. Saved on this device.",
+	FPSQuality = "Asks Roblox for its lowest graphics level and simpler meshes.",
+	FPSCap = "Lifts the FPS limit, if your executor allows it.",
+	FPSShadows = "Turns off the shadows of the sun and of every light.",
+	FPSMaterials = "Gives every part the same smooth, matte material. Parts that match are drawn together, so this helps most on big maps.",
+	FPSTextures = "Removes decals, textures and mesh skins from the map. Characters keep theirs.",
+	FPSHeads = "Removes faces and head textures from every character except yours.",
+	FPSClothing = "Removes shirts, pants and T-shirts from every character except yours.",
+	FPSAccessories = "Hides hats, hair and 3D clothing of every character except yours. 3D clothing is one of the most expensive things to draw in full servers.",
+	FPSEffects = "Turns off particles, trails, beams, smoke, fire and sparkles.",
+	FPSPost = "Turns off bloom, blur, sun rays, depth of field, color filters and clouds from the game.",
+	FPSWater = "Stops water waves and reflections.",
+	FPSLights = "Turns off every lamp. Dark places will look darker.",
+	FPSScreens = "Hides signs and screens placed in the world.",
 	CPUMode = "Auto adjusts visual refresh to your frame rate. Lower fixed rates reduce CPU work. This preference stays on this device.",
 }
 
@@ -20476,7 +20503,7 @@ function WorldState.applyWorldLighting()
 	if Lighting.Brightness ~= brightness then Lighting.Brightness = brightness end
 	if Lighting.ClockTime ~= clockTime then Lighting.ClockTime = clockTime end
 	local shadows = WorldState.lightingOriginal.GlobalShadows
-	if Config.WNoShadows or (Theme.boost and Theme.boost.on) then shadows = false end
+	if Config.WNoShadows or (Theme.boost and Theme.boost.sun) then shadows = false end
 	if Lighting.GlobalShadows ~= shadows then Lighting.GlobalShadows = shadows end
 	local bloom = WorldState.effect("glowEffect", "BloomEffect", Config.WGlow)
 	if bloom then
@@ -20495,68 +20522,120 @@ function WorldState.applyWorldLighting()
 	if blur and blur.Size ~= Config.WBlurSize then blur.Size = Config.WBlurSize end
 end
 
-function WorldState.boostTune(b, inst)
-	if b.seen[inst] then return end
-	local changed = false
-	if inst:IsA("BasePart") then
-		if inst.ClassName == "Terrain" then return end
-		if inst.CastShadow then
-			b.shadow[inst] = true
-			inst.CastShadow = false
-			changed = true
-		end
-		local material = inst.Material
-		if not b.keep[material] then
-			b.mat[inst] = material
-			inst.Material = Enum.Material.Plastic
-			changed = true
-		end
-		local shine = inst.Reflectance
-		if shine > 0 then
-			b.refl[inst] = shine
-			inst.Reflectance = 0
-			changed = true
-		end
+-- FPS Boost. Every change is a row { instance, property, old, new } under its option, so any option can be
+-- undone on its own. Shadows need no per-part work: the sun and each light are switched off instead.
+WorldState.boostKinds = {}
+
+function WorldState.boostKind(inst)
+	local class = inst.ClassName
+	local kind = WorldState.boostKinds[class]
+	if kind ~= nil then return kind end
+	kind = false
+	if class == "Terrain" then
+		kind = false
+	elseif inst:IsA("BasePart") then
+		kind = inst:IsA("MeshPart") and "mesh" or "part"
 	elseif inst:IsA("Decal") then
-		local value = inst.Transparency
-		if value < 1 then
-			local model = inst:FindFirstAncestorOfClass("Model")
-			if not (model and model:FindFirstChildOfClass("Humanoid")) then
-				b.trans[inst] = value
-				inst.Transparency = 1
-				changed = true
+		kind = "decal"
+	elseif class == "SurfaceAppearance" then
+		kind = "skin"
+	elseif class == "SpecialMesh" then
+		kind = "special"
+	elseif class == "ParticleEmitter" or class == "Trail" or class == "Beam" or class == "Smoke" or class == "Fire" or class == "Sparkles" then
+		kind = "effect"
+	elseif inst:IsA("PostEffect") or class == "Clouds" then
+		kind = "post"
+	elseif inst:IsA("Light") then
+		kind = "light"
+	elseif class == "Shirt" or class == "Pants" or class == "ShirtGraphic" then
+		kind = "cloth"
+	elseif class == "SurfaceGui" then
+		kind = "screen"
+	end
+	WorldState.boostKinds[class] = kind
+	return kind
+end
+
+function WorldState.boostSet(b, key, inst, prop, value)
+	local o = b.opts[key]
+	if not o.on or (o.seen[inst] and o.seen[inst][prop]) then return end
+	local old = inst[prop]
+	if old == value then return end
+	inst[prop] = value
+	o.seen[inst] = o.seen[inst] or {}
+	o.seen[inst][prop] = true
+	o.n += 1
+	o.rows[o.n] = { inst, prop, old, value }
+	if prop == "Material" then b.mat[inst] = old elseif prop == "Reflectance" then b.refl[inst] = old end
+end
+
+function WorldState.boostForget(b, o, index)
+	local row = o.rows[index]
+	local inst = row[1]
+	o.seen[inst] = nil
+	if row[2] == "Material" then b.mat[inst] = nil elseif row[2] == "Reflectance" then b.refl[inst] = nil end
+	o.rows[index] = o.rows[o.n]
+	o.rows[o.n] = nil
+	o.n -= 1
+end
+
+function WorldState.boostUndo(row)
+	local inst, prop = row[1], row[2]
+	if inst[prop] == row[4] then inst[prop] = row[3] end
+end
+
+-- who: nil for the map, or the character that owns the instance
+function WorldState.boostTune(b, inst, who)
+	local kind = WorldState.boostKind(inst)
+	if not kind then return end
+	local set = WorldState.boostSet
+	local mine = who ~= nil and (who == LocalPlayer.Character or who.Name == "LogicAvatar")
+	if kind == "part" or kind == "mesh" then
+		if inst.Transparency < 1 and b.opts.FPSMaterials.on then
+			if not b.keep[inst.Material] then set(b, "FPSMaterials", inst, "Material", Enum.Material.SmoothPlastic) end
+			if inst.Reflectance > 0 then set(b, "FPSMaterials", inst, "Reflectance", 0) end
+		end
+		if who and not mine and b.opts.FPSAccessories.on and inst:FindFirstAncestorWhichIsA("Accoutrement") then
+			set(b, "FPSAccessories", inst, "LocalTransparencyModifier", 1)
+		end
+		if kind == "mesh" and inst.TextureID ~= "" then
+			if not who then
+				set(b, "FPSTextures", inst, "TextureID", "")
+			elseif not mine and inst.Name == "Head" then
+				set(b, "FPSHeads", inst, "TextureID", "")
 			end
 		end
-	elseif inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") or inst:IsA("Smoke")
-		or inst:IsA("Fire") or inst:IsA("Sparkles") or inst:IsA("PostEffect") then
-		if inst.Enabled and inst ~= WorldState.glowEffect and inst ~= WorldState.colorEffect and inst ~= WorldState.blurEffect then
-			b.enabled[inst] = true
-			inst.Enabled = false
-			changed = true
+	elseif kind == "decal" then
+		if not who then
+			if inst.Transparency < 1 then set(b, "FPSTextures", inst, "Transparency", 1) end
+		elseif not mine and inst.Parent and inst.Parent.Name == "Head" and inst.Transparency < 1 then
+			set(b, "FPSHeads", inst, "Transparency", 1)
 		end
+	elseif kind == "skin" then
+		if not who then
+			set(b, "FPSTextures", inst, "Parent", nil)
+		elseif not mine and inst.Parent and inst.Parent.Name == "Head" then
+			set(b, "FPSHeads", inst, "Parent", nil)
+		end
+	elseif kind == "special" then
+		if not who and inst.TextureId ~= "" then set(b, "FPSTextures", inst, "TextureId", "") end
+	elseif kind == "effect" then
+		if inst.Enabled then set(b, "FPSEffects", inst, "Enabled", false) end
+	elseif kind == "post" then
+		if inst.Enabled and inst ~= WorldState.glowEffect and inst ~= WorldState.colorEffect and inst ~= WorldState.blurEffect then
+			set(b, "FPSPost", inst, "Enabled", false)
+		end
+	elseif kind == "light" then
+		if inst.Shadows then set(b, "FPSShadows", inst, "Shadows", false) end
+		if inst.Enabled then set(b, "FPSLights", inst, "Enabled", false) end
+	elseif kind == "cloth" then
+		if who and not mine then
+			local prop = inst.ClassName == "Shirt" and "ShirtTemplate" or inst.ClassName == "Pants" and "PantsTemplate" or "Graphic"
+			set(b, "FPSClothing", inst, prop, "")
+		end
+	elseif kind == "screen" then
+		if not who and inst.Enabled then set(b, "FPSScreens", inst, "Enabled", false) end
 	end
-	if changed then
-		b.seen[inst] = true
-		local n = b.n + 1
-		b.n = n
-		b.list[n] = inst
-	end
-end
-
-function WorldState.boostForget(b, index)
-	local inst, n = b.list[index], b.n
-	b.seen[inst], b.shadow[inst], b.mat[inst], b.refl[inst], b.trans[inst], b.enabled[inst] = nil, nil, nil, nil, nil, nil
-	b.list[index] = b.list[n]
-	b.list[n] = nil
-	b.n = n - 1
-end
-
-function WorldState.boostUndo(b, inst)
-	if b.shadow[inst] and not inst.CastShadow then inst.CastShadow = true end
-	if b.mat[inst] and inst.Material == Enum.Material.Plastic then inst.Material = b.mat[inst] end
-	if b.refl[inst] and inst.Reflectance == 0 then inst.Reflectance = b.refl[inst] end
-	if b.trans[inst] and inst.Transparency == 1 then inst.Transparency = b.trans[inst] end
-	if b.enabled[inst] and not inst.Enabled then inst.Enabled = true end
 end
 
 function WorldState.boostWater(b, on)
@@ -20574,37 +20653,33 @@ function WorldState.boostWater(b, on)
 	end
 end
 
-function WorldState.fpsBoost(on, done)
-	local b = Theme.boost
-	if not b then
-		local M = Enum.Material
-		b = {
-			on = false, n = 0, list = {}, seen = {}, shadow = {}, mat = {}, refl = {}, trans = {}, enabled = {},
-			keep = { [M.Plastic] = true, [M.SmoothPlastic] = true, [M.Neon] = true, [M.ForceField] = true },
-		}
-		Theme.boost = b
-	end
-	if b.on == on then return end
-	b.on = on
-	local token = {}
-	b.token = token
-	if b.added then
-		for _, c in ipairs(b.added) do c:Disconnect() end
-		b.added = nil
-	end
-	pcall(WorldState.boostWater, b, on)
-	pcall(function()
+-- settings that are one switch and not a walk through the map
+WorldState.boostSwitches = {
+	FPSWater = WorldState.boostWater,
+	FPSShadows = function(b, on)
+		b.sun = on
+		if on then
+			Lighting.GlobalShadows = false
+		elseif not (Config.WNoShadows and WorldState.lightingActive()) then
+			Lighting.GlobalShadows = WorldState.lightingOriginal.GlobalShadows
+		end
+	end,
+	FPSQuality = function(b, on)
 		local rendering = settings().Rendering
 		if on then
-			local level = rendering.QualityLevel
+			b.quality = rendering.QualityLevel
 			rendering.QualityLevel = Enum.QualityLevel.Level01
-			b.quality = level
-		elseif b.quality then
-			rendering.QualityLevel = b.quality
-			b.quality = nil
+			pcall(function()
+				b.detail = rendering.MeshPartDetailLevel
+				rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
+			end)
+		else
+			if b.quality then rendering.QualityLevel = b.quality end
+			if b.detail then pcall(function() rendering.MeshPartDetailLevel = b.detail end) end
+			b.quality, b.detail = nil, nil
 		end
-	end)
-	pcall(function()
+	end,
+	FPSCap = function(b, on)
 		if type(setfpscap) ~= "function" then return end
 		if on then
 			b.cap = type(getfpscap) == "function" and getfpscap() or nil
@@ -20613,82 +20688,157 @@ function WorldState.fpsBoost(on, done)
 			setfpscap(b.cap)
 			b.cap = nil
 		end
-	end)
-	local stack = {}
-	if on then
-		stack[1], stack[2] = workspace, Lighting
-		b.added = {}
-		for i = 1, 2 do
-			b.added[i] = stack[i].DescendantAdded:Connect(function(inst) stack[#stack + 1] = inst end)
-		end
-	elseif not (Config.WNoShadows and WorldState.lightingActive()) then
-		Lighting.GlobalShadows = WorldState.lightingOriginal.GlobalShadows
+	end,
+}
+WorldState.boostKeys = { "FPSQuality", "FPSCap", "FPSShadows", "FPSMaterials", "FPSTextures", "FPSHeads", "FPSClothing",
+	"FPSAccessories", "FPSEffects", "FPSPost", "FPSWater", "FPSLights", "FPSScreens" }
+
+function WorldState.boostOwner(inst)
+	local node = inst
+	while node and node ~= workspace do
+		if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then return node end
+		node = node.Parent
 	end
-	task.spawn(function()
-		local cursor, nextLight = 1, 0
-		while b.token == token do
-			RunService.Heartbeat:Wait()
-			if b.token ~= token then return end
-			local t0, budget = clock(), Perf.slice(1)
-			if on then
-				if t0 >= nextLight then
-					nextLight = t0 + 0.5
-					if Lighting.GlobalShadows then Lighting.GlobalShadows = false end
-				end
-				local top = #stack
-				while top > 0 and clock() - t0 < budget do
-					local inst = stack[top]
-					stack[top] = nil
-					pcall(WorldState.boostTune, b, inst)
-					local ok, kids = pcall(inst.GetChildren, inst)
-					if ok then
-						for _, kid in ipairs(kids) do
-							if not b.seen[kid] then stack[#stack + 1] = kid end
-						end
-					end
-					top = #stack
-				end
-				if top == 0 then
-					if done then
-						task.spawn(done, b.n)
-						done = nil
-					end
-					for _ = 1, math.min(40, b.n) do
-						if cursor > b.n then cursor = 1 end
-						local inst = b.list[cursor]
-						if not inst then break end
-						if inst.Parent == nil then
-							WorldState.boostForget(b, cursor)
-						else
-							cursor += 1
-						end
-					end
-				end
-			else
-				while b.n > 0 and clock() - t0 < budget do
-					local n = b.n
-					pcall(WorldState.boostUndo, b, b.list[n])
-					WorldState.boostForget(b, n)
-				end
-				if b.n == 0 then
-					if done then task.spawn(done, 0) end
-					return
-				end
-			end
+	return nil
+end
+
+function WorldState.boostWork(b, budget)
+	local t0 = clock()
+	for _, key in ipairs(WorldState.boostKeys) do
+		local o = b.opts[key]
+		while not o.on and o.n > 0 do
+			if clock() - t0 > budget then return true end
+			pcall(WorldState.boostUndo, o.rows[o.n])
+			WorldState.boostForget(b, o, o.n)
 		end
-	end)
+	end
+	-- new things wait a moment, so a character is complete (and known as one) before it is looked at
+	if #b.ready == 0 and #b.fresh > 0 and t0 >= (b.freshAt or 0) then
+		b.ready, b.fresh = b.fresh, b.ready
+	end
+	local fresh, stack, owner = b.ready, b.stack, b.owner
+	while #fresh > 0 do
+		if clock() - t0 > budget then return true end
+		local inst = table.remove(fresh)
+		if inst.Parent and WorldState.boostKind(inst) then pcall(WorldState.boostTune, b, inst, WorldState.boostOwner(inst)) end
+	end
+	while b.top > 0 do
+		if clock() - t0 > budget then return true end
+		local inst, who = stack[b.top], owner[b.top]
+		stack[b.top], owner[b.top] = nil, nil
+		b.top -= 1
+		pcall(WorldState.boostTune, b, inst, who or nil)
+		if not who and inst:IsA("Model") and inst ~= workspace and inst:FindFirstChildOfClass("Humanoid") then who = inst end
+		for _, kid in ipairs(inst:GetChildren()) do
+			b.top += 1
+			stack[b.top], owner[b.top] = kid, who or false
+		end
+	end
+	return false
+end
+
+-- forgets what the game deleted, a few rows per frame
+function WorldState.boostClean(b)
+	b.turn = b.turn % #WorldState.boostKeys + 1
+	local o = b.opts[WorldState.boostKeys[b.turn]]
+	for _ = 1, math.min(25, o.n) do
+		if o.cursor > o.n then o.cursor = 1 end
+		local row = o.rows[o.cursor]
+		if not row then break end
+		local place = row[1]
+		if row[2] == "Parent" then place = row[3] end
+		if place.Parent == nil then WorldState.boostForget(b, o, o.cursor) else o.cursor += 1 end
+	end
+end
+
+function WorldState.boostState()
+	local b = Theme.boost
+	if b then return b end
+	local M = Enum.Material
+	b = { opts = {}, mat = {}, refl = {}, fresh = {}, ready = {}, stack = {}, owner = {}, top = 0, turn = 0,
+		keep = { [M.SmoothPlastic] = true, [M.Neon] = true, [M.ForceField] = true } }
+	for _, key in ipairs(WorldState.boostKeys) do b.opts[key] = { on = false, n = 0, rows = {}, seen = {}, cursor = 1 } end
+	Theme.boost = b
+	return b
+end
+
+-- Compares what is wanted with what is applied, and starts or undoes only what changed.
+function WorldState.boostSync(master)
+	local b = Theme.boost
+	if not b and not master then return nil end
+	b = b or WorldState.boostState()
+	local scan, any = false, false
+	for _, key in ipairs(WorldState.boostKeys) do
+		local o, want = b.opts[key], master and Config[key] == true
+		if o.on ~= want then
+			o.on = want
+			b.busy = true
+			local switch = WorldState.boostSwitches[key]
+			if switch then pcall(switch, b, want) end
+			if want then scan = true end
+		end
+		any = any or want
+	end
+	if any and not b.added then
+		b.added = {}
+		for i, place in ipairs({ workspace, Lighting }) do
+			b.added[i] = place.DescendantAdded:Connect(function(inst)
+				if #b.fresh == 0 then b.freshAt = clock() + 1 end
+				b.fresh[#b.fresh + 1] = inst
+			end)
+		end
+	elseif not any and b.added then
+		for _, c in ipairs(b.added) do c:Disconnect() end
+		b.added, b.top = nil, 0
+		table.clear(b.fresh)
+		table.clear(b.ready)
+		table.clear(b.stack)
+		table.clear(b.owner)
+	end
+	if scan then
+		table.clear(b.stack)
+		table.clear(b.owner)
+		b.stack[1], b.stack[2] = workspace, Lighting
+		b.owner[1], b.owner[2] = false, false
+		b.top = 2
+	end
+	return b
 end
 
 function WorldState.boostStep()
-	local on = Config.FPSBoost == true
-	if on == (Theme.boost ~= nil and Theme.boost.on) then return end
-	local function say(text)
-		local label = WorldState.boostLabel
-		if label and label.Parent then label.Text = text end
+	local b = WorldState.boostSync(Config.FPSBoost == true)
+	if not b then return end
+	if b.sun and Lighting.GlobalShadows then Lighting.GlobalShadows = false end
+	local busy = WorldState.boostWork(b, Perf.slice(1))
+	if not busy and Config.FPSBoost then WorldState.boostClean(b) end
+	if b.busy and not busy then
+		b.busy = false
+		b.done = true
 	end
-	say(on and "Simplifying the map in small steps..." or "Restoring the original graphics...")
-	WorldState.fpsBoost(on, function(count)
-		say(on and string.format("On. %d objects simplified. Turn it off to restore them.", count) or "Off. Original graphics restored.")
+	local label = WorldState.boostLabel
+	if not (label and label.Parent) then return end
+	local text
+	if b.busy then
+		text = Config.FPSBoost and "Working in small steps..." or "Restoring the original graphics..."
+	elseif Config.FPSBoost then
+		local n = 0
+		for _, key in ipairs(WorldState.boostKeys) do n += b.opts[key].n end
+		if b.shown and math.abs(n - b.shown) < 25 and b.done == nil then return end
+		b.shown = n
+		text = string.format("On. %d things simplified. Turn it off to bring them back.", n)
+	else
+		text = "Off. The game looks as usual."
+	end
+	b.done = nil
+	if label.Text ~= text then label.Text = text end
+end
+
+-- Used when Logic closes: keeps going on its own until everything is back.
+function WorldState.boostClose()
+	local b = WorldState.boostSync(false)
+	if not b then return end
+	task.spawn(function()
+		while WorldState.boostWork(b, 0.004) do RunService.Heartbeat:Wait() end
 	end)
 end
 
@@ -22497,6 +22647,7 @@ end
 
 -- True when this joint still drives the part, so its Transform can be used as it is.
 function WorldState.avatarDrives(j)
+	if j.measure then return false end
 	local r = j.real
 	if not (r and r.Parent and r.Enabled) then return false end
 	if r.ClassName == "AnimationConstraint" and not (r.IsKinematic and r.Attachment0 and r.Attachment1) then return false end
@@ -22518,6 +22669,22 @@ function WorldState.avatarChainLoose(rig)
 	return false
 end
 
+-- Checks for a while that Transform really describes how the live part moves. If it does not, the part itself is measured.
+function WorldState.avatarTrust(j, t)
+	if j.trust and j.trust > 400 then return end
+	local seen = (j.p0.CFrame * j.a0):Inverse() * (j.p1.CFrame * j.a1)
+	local function near(pose)
+		return pose ~= nil and seen.LookVector:Dot(pose.LookVector) > 0.9 and seen.UpVector:Dot(pose.UpVector) > 0.9
+	end
+	if near(t) or near(j.was) then
+		j.trust, j.wrong = (j.trust or 0) + 1, 0
+	else
+		j.wrong = (j.wrong or 0) + 1
+		if j.wrong > 20 then j.measure = true end
+	end
+	j.was = t
+end
+
 -- How far the live joint is from its rest pose, in the joint's own space.
 function WorldState.avatarJointPose(j, stride)
 	local t
@@ -22527,7 +22694,7 @@ function WorldState.avatarJointPose(j, stride)
 		t = r.Transform
 		if c0 ~= j.a0 then t = (j.a0:Inverse() * c0).Rotation * t end
 		if c1 ~= j.a1 then t = t * (c1:Inverse() * j.a1).Rotation end
-		if j.root then t = t + j.a0.Rotation:Inverse() * (c0.Position - j.from) end
+		if j.root then t = t + j.a0.Rotation:Inverse() * (c0.Position - j.from) else WorldState.avatarTrust(j, t) end
 	else
 		t = (j.p0.CFrame * j.a0):Inverse() * (j.p1.CFrame * j.a1)
 		if not j.root then t = t.Rotation end
@@ -22557,6 +22724,28 @@ function WorldState.avatarHeld(j, char, model, now)
 	return nil
 end
 
+-- Distance from the free hand to the closest part of what the other hand holds.
+function WorldState.avatarNearItem(rig, hand, item, now)
+	if rig.item ~= item or now >= (rig.itemAt or 0) then
+		rig.item, rig.itemAt = item, now + 1
+		local parts = { item }
+		local owner = item:FindFirstAncestorWhichIsA("Tool")
+		for _, d in ipairs(owner and owner:GetDescendants() or {}) do
+			if d ~= item and d:IsA("BasePart") and #parts < 30 then parts[#parts + 1] = d end
+		end
+		rig.itemParts = parts
+	end
+	local best = math.huge
+	for _, part in ipairs(rig.itemParts) do
+		if part.Parent then
+			local p, half = part.CFrame:PointToObjectSpace(hand.Position), part.Size * 0.5
+			local gap = Vector3.new(math.max(math.abs(p.X) - half.X, 0), math.max(math.abs(p.Y) - half.Y, 0), math.max(math.abs(p.Z) - half.Z, 0)).Magnitude
+			if gap < best then best = gap end
+		end
+	end
+	return best
+end
+
 function WorldState.avatarTurn(from, to)
 	local axis = from:Cross(to)
 	local size = axis.Magnitude
@@ -22578,17 +22767,15 @@ function WorldState.avatarReach(by, pose, side, goal, weight, slack)
 	local dist = span.Magnitude
 	if dist < 0.001 then return end
 	local dir = span / dist
-	local reach = math.clamp(dist, math.abs(l1 - l2) + 0.02, l1 + l2 - 0.005)
+	-- close to fully stretched the arm eases in, so the elbow never snaps straight
+	local full = l1 + l2
+	local soft = full * 0.94
+	local reach = dist > soft and soft + full * 0.055 * (1 - math.exp((soft - dist) / (full * 0.055))) or math.max(dist, math.abs(l1 - l2) + 0.02)
 	s = s + dir * math.clamp(dist - reach, -slack, slack)
-	local bend = first - dir * first:Dot(dir)
-	if bend.Magnitude < 0.02 then
-		bend = torso:VectorToWorldSpace(Vector3.new(0, -1, 0.6))
-		bend = bend - dir * bend:Dot(dir)
-		if bend.Magnitude < 0.02 then
-			bend = torso:VectorToWorldSpace(Vector3.new(1, 0, 0))
-			bend = bend - dir * bend:Dot(dir)
-		end
-	end
+	-- an elbow points backwards; that keeps its side fixed when the arm hangs straight, as in a walk
+	local rear = upper:VectorToWorldSpace(Vector3.new(0, 0, 1))
+	local bend = first - dir * first:Dot(dir) + (rear - dir * rear:Dot(dir)) * 0.35
+	if bend.Magnitude < 0.001 then return end
 	local along = (l1 * l1 + reach * reach - l2 * l2) / (2 * reach)
 	local elbow = s + dir * along + bend.Unit * math.sqrt(math.max(l1 * l1 - along * along, 0))
 	local turned = WorldState.avatarTurn(first, elbow - s) * upper.Rotation
@@ -22626,8 +22813,14 @@ function WorldState.avatarFollow(char, model, rig)
 	end
 	for _, j in ipairs({ right, left }) do
 		local other = held[j == right and left or right]
-		local near = other ~= nil and (j.hand.Position - other.Position).Magnitude < 3.5 + math.min(other.Size.Magnitude * 0.5, 2)
-		j.reach = held[j] and 1 or math.clamp(j.reach + (near and 0.12 or -0.12), 0, 1)
+		-- the free hand only follows when it is really on the item, not while it swings past it
+		if other and not held[j] then
+			local gap = WorldState.avatarNearItem(rig, j.hand, other, now)
+			if gap < 0.45 then j.near = true elseif gap > 0.9 then j.near = false end
+		else
+			j.near = false
+		end
+		j.reach = held[j] and 1 or math.clamp(j.reach + (j.near and 0.08 or -0.08), 0, 1)
 		if j.reach > 0 then busy = true end
 	end
 	if busy then
@@ -24754,6 +24947,8 @@ function WorldState.avatarDelete(inst)
 	local log = {}
 	WorldState.avatarEdit(log)
 	local name = inst.Name
+	local id = inst:GetAttribute("AssetId")
+	if type(id) == "number" then shown:SetAttribute("Gone" .. id, true) end
 	WorldState.avatarSet(log, inst, "Parent", nil)
 	WorldState.avatarCommit("Remove " .. name, log, inst)
 	A.selected = nil
@@ -33122,6 +33317,22 @@ function WorldState.avatarSnapshot(look, desc, rig)
 		local ok, value = pcall(function() return desc[field] end)
 		if ok and typeof(value) == "Color3" then data.colors[field] = { value.R, value.G, value.B } end
 	end
+	local function worn(field, inst, missing)
+		local id = inst and inst:GetAttribute("AssetId")
+		if type(id) == "number" then
+			data.fields[field] = id
+		elseif not inst and missing then
+			data.fields[field] = 0
+		end
+	end
+	worn("Shirt", look:FindFirstChildOfClass("Shirt"), true)
+	worn("Pants", look:FindFirstChildOfClass("Pants"), true)
+	worn("GraphicTShirt", look:FindFirstChildOfClass("ShirtGraphic"), true)
+	local head = look:FindFirstChild("Head")
+	worn("Face", WorldState.avatarFace(look), head ~= nil and not head:FindFirstChildOfClass("FaceControls"))
+	for _, name in ipairs({ "Head", "UpperTorso", "LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg" }) do
+		worn(WorldState.avatarDescPart[name], look:FindFirstChild(name), false)
+	end
 	local present, untagged = {}, false
 	for _, item in ipairs(look:GetChildren()) do
 		if item:IsA("Accoutrement") then
@@ -33136,11 +33347,25 @@ function WorldState.avatarSnapshot(look, desc, rig)
 	data.options = { emotes = Config.AvatarEmotes, animations = Config.AvatarAnimations, proportions = Config.AvatarKeepProportions }
 	local ok, list = pcall(desc.GetAccessories, desc, true)
 	for _, entry in ipairs(ok and type(list) == "table" and list or {}) do
-		if type(entry.AssetId) == "number" and (present[entry.AssetId] or untagged) then
+		if type(entry.AssetId) == "number" and (present[entry.AssetId] or (untagged and not look:GetAttribute("Gone" .. entry.AssetId))) then
+			present[entry.AssetId] = false
 			local accessoryType = typeof(entry.AccessoryType) == "EnumItem" and entry.AccessoryType.Name or tostring(entry.AccessoryType)
 			table.insert(data.accessories, {
 				id = entry.AssetId, kind = accessoryType, layered = entry.IsLayered == true,
 				order = tonumber(entry.Order), puffiness = tonumber(entry.Puffiness),
+			})
+		end
+	end
+	-- items added by hand are not in the description
+	for _, item in ipairs(look:GetChildren()) do
+		local id = item:IsA("Accoutrement") and item:GetAttribute("AssetId")
+		if type(id) == "number" and present[id] then
+			present[id] = false
+			local okKind, kind = pcall(function() return item.AccessoryType.Name end)
+			table.insert(data.accessories, {
+				id = id, kind = okKind and kind ~= "Unknown" and kind or "Hat",
+				layered = item:GetAttribute("Layered") == true or item:FindFirstChildWhichIsA("WrapLayer", true) ~= nil,
+				order = 1,
 			})
 		end
 	end
@@ -33257,14 +33482,7 @@ function WorldState.savedRecall()
 	end
 end
 
-function WorldState.savedMenu()
-	Theme.contextMenu(Theme.screenPoint(), "Save Avatar", {
-		{ "Save Preview", function() Theme.closeContextMenu(); WorldState.savedAdd("preview") end },
-		{ "Save Current", function() Theme.closeContextMenu(); WorldState.savedAdd("current") end },
-	})
-end
-
-function WorldState.savedAdd(which)
+function WorldState.savedSource(which)
 	local A = WorldState.avatar
 	local look, desc
 	if which == "current" then
@@ -33293,8 +33511,33 @@ function WorldState.savedAdd(which)
 			if hum then rig = hum.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15" end
 		end
 	end
-	local S = WorldState.savedAvatars
-	local user = tostring(look:GetAttribute("User") or look.Name)
+	return look, desc, rig, tostring(look:GetAttribute("User") or look.Name)
+end
+
+-- Replaces a saved avatar with the one shown in the viewer, edits included. Its name stays.
+function WorldState.savedUpdate(index)
+	local A, S = WorldState.avatar, WorldState.savedAvatars
+	local entry = S.list[index]
+	if not entry then return end
+	local look, desc, rig, user = WorldState.savedSource(A.viewTab == "current" and "current" or "preview")
+	if not look then return end
+	entry.desc = WorldState.avatarSnapshot(look, desc, rig)
+	if entry.user ~= user then
+		entry.user, entry.userId = user, nil
+		task.spawn(function()
+			local okId, id = pcall(Players.GetUserIdFromNameAsync, Players, user)
+			if okId and entry.user == user then entry.userId = id; WorldState.savedWrite() end
+		end)
+	end
+	WorldState.savedWrite()
+	WorldState.savedRender()
+	WorldState.avatarStatus("Updated " .. entry.name .. ".")
+end
+
+function WorldState.savedAdd(which)
+	local A, S = WorldState.avatar, WorldState.savedAvatars
+	local look, desc, rig, user = WorldState.savedSource(which)
+	if not look then return end
 	local base, name, n = user, user, 1
 	local taken = {}
 	for _, e in ipairs(S.list) do taken[e.name] = true end
@@ -33462,6 +33705,7 @@ function WorldState.savedMenu(index)
 		specs = {
 			{ "Load Avatar", function() Theme.closeContextMenu(); WorldState.savedLoad(index, true) end },
 			{ "Preview", function() Theme.closeContextMenu(); WorldState.savedLoad(index, false) end },
+			{ "Update Avatar", function() Theme.closeContextMenu(); WorldState.savedUpdate(index) end },
 			{ "Rename", function() Theme.closeContextMenu(); WorldState.savedRename(index) end },
 			{ "Delete", function() Theme.closeContextMenu(); WorldState.savedRemove(index) end },
 		}
@@ -33644,7 +33888,7 @@ function WorldState.savedPanel(page)
 	hint.BackgroundTransparency = 1
 	hint.TextWrapped = true
 	hint.TextXAlignment = Enum.TextXAlignment.Left
-	hint.Text = "Save the avatar you loaded, with its edits and presets. Double-click to wear it again, right-click for more options."
+	hint.Text = "Save the avatar you loaded, with its edits and presets. Double-click to wear it again. Right-click > Update Avatar replaces it with the avatar you see in the viewer."
 	Theme.label(hint, 14, Theme.Sub)
 	hint.LayoutOrder = nextOrder(page)
 	hint.Visible = false
@@ -34254,7 +34498,7 @@ function Visuals2D.createColorButton(page, text, key)
 end
 
 function WorldState.restoreWorldState()
-	if Theme.boost and Theme.boost.on then pcall(WorldState.fpsBoost, false) end
+	pcall(WorldState.boostClose)
 	Config.WFreecamEnabled = false
 	WorldState.setFreecam(false)
 	WorldState.setCharacterLock(false)
@@ -36758,6 +37002,25 @@ do
 	local boost = Theme.groupBox(p, p, "FPS Boost")
 	createToggle(boost, "FPS Boost", "FPSBoost", { onChange = Theme.prefsSave, desc = Theme.help.FPSBoost })
 	WorldState.boostLabel = Theme.note(boost, "Off. The game looks as usual.", Theme.Sub)
+	Theme.conditional(p, function() return Config.FPSBoost end, function()
+		local box
+		box = Theme.groupBox(p, p, "Remove From The Map")
+		createToggle(box, "Shadows", "FPSShadows", { onChange = Theme.prefsSave, desc = Theme.help.FPSShadows })
+		createToggle(box, "Materials", "FPSMaterials", { onChange = Theme.prefsSave, desc = Theme.help.FPSMaterials })
+		createToggle(box, "Textures", "FPSTextures", { onChange = Theme.prefsSave, desc = Theme.help.FPSTextures })
+		createToggle(box, "Particles", "FPSEffects", { onChange = Theme.prefsSave, desc = Theme.help.FPSEffects })
+		createToggle(box, "Screen Effects", "FPSPost", { onChange = Theme.prefsSave, desc = Theme.help.FPSPost })
+		createToggle(box, "Water Waves", "FPSWater", { onChange = Theme.prefsSave, desc = Theme.help.FPSWater })
+		createToggle(box, "Lights", "FPSLights", { onChange = Theme.prefsSave, desc = Theme.help.FPSLights })
+		createToggle(box, "Signs And Screens", "FPSScreens", { onChange = Theme.prefsSave, desc = Theme.help.FPSScreens })
+		box = Theme.groupBox(p, p, "Remove From Other Players")
+		createToggle(box, "Head Textures", "FPSHeads", { onChange = Theme.prefsSave, desc = Theme.help.FPSHeads })
+		createToggle(box, "Clothing", "FPSClothing", { onChange = Theme.prefsSave, desc = Theme.help.FPSClothing })
+		createToggle(box, "Accessories", "FPSAccessories", { onChange = Theme.prefsSave, desc = Theme.help.FPSAccessories })
+		box = Theme.groupBox(p, p, "Rendering")
+		createToggle(box, "Low Graphics Quality", "FPSQuality", { onChange = Theme.prefsSave, desc = Theme.help.FPSQuality })
+		createToggle(box, "Unlock FPS Cap", "FPSCap", { onChange = Theme.prefsSave, desc = Theme.help.FPSCap })
+	end)
 end
 
 do
