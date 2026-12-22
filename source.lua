@@ -16663,35 +16663,6 @@ local function createSection(page, text)
 	Theme.shrinkText(l, 11)
 end
 
-local function createBanner(page, text, showWhen)
-	local l = Instance.new("TextLabel")
-	l.Size = UDim2.new(1, 0, 0, 0)
-	l.AutomaticSize = Enum.AutomaticSize.Y
-	l.BackgroundColor3 = Theme.Well
-	l.BorderSizePixel = 0
-	l.Text = text
-	l.TextWrapped = true
-	l.TextXAlignment = Enum.TextXAlignment.Left
-	l.TextYAlignment = Enum.TextYAlignment.Center
-	Theme.label(l, 14, Theme.Sub)
-	local bar = Instance.new("Frame")
-	bar.Position = UDim2.new(0, -12, 0, -3)
-	bar.Size = UDim2.new(0, 2, 1, 6)
-	bar.BackgroundColor3 = Theme.Section
-	bar.BorderSizePixel = 0
-	bar.Parent = l
-	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft = UDim.new(0, 12)
-	pad.PaddingRight = UDim.new(0, 6)
-	pad.PaddingTop = UDim.new(0, 3)
-	pad.PaddingBottom = UDim.new(0, 3)
-	pad.Parent = l
-	l.LayoutOrder = nextOrder(page)
-	l.Parent = page.frame
-	Theme.border(l, Theme.WellLine)
-	register(function() l.Visible = showWhen() end, page)
-end
-
 function Theme.shrinkText(label, minSize)
 	local base = label.TextSize
 	local lastKey
@@ -17540,8 +17511,6 @@ local function createSlider(page, text, key, min, max, step, opts)
 		label.TextTransparency = shown and 0.5 or 0
 		fill.BackgroundTransparency = shown and 0.8 or 0
 		inner.BackgroundTransparency = shown and 0.5 or 0
-		box.Text = shown and lt or ""
-		box.TextTransparency = shown and 0.25 or 0
 		field.TextEditable = not locked
 		if not field:IsFocused() then field.Text = locked and "-" or fmt(v) end
 		field.TextTransparency = shown and 0.5 or 0
@@ -18477,6 +18446,24 @@ function Theme.conditional(page, predicate, fn)
 		for _, item in ipairs(items) do updateUIVisibility(item, page) end
 	end, page)
 end
+
+-- Shown under a section title while its options are locked: what is missing and where to change it.
+function Theme.lockNote(page, predicate, text)
+	Theme.conditional(page, predicate, function()
+		local l = Instance.new("TextLabel")
+		l.Name = "LockNote"
+		l.Size = UDim2.new(1, 0, 0, 0)
+		l.AutomaticSize = Enum.AutomaticSize.Y
+		l.BackgroundTransparency = 1
+		l.TextWrapped = true
+		l.TextXAlignment = Enum.TextXAlignment.Left
+		l.Text = text
+		Theme.label(l, 14, Theme.Sub)
+		l.LayoutOrder = nextOrder(page)
+		l.Parent = page.frame
+	end)
+end
+Theme.only3DNote = "3D only options need a 3D selection, or Target Source set to Memory in General > Targeting."
 
 local Visuals2D = {}
 local WorldState = {}
@@ -35877,6 +35864,7 @@ do
 	})
 
 	createSection(p, "Activation")
+	Theme.lockNote(p, Theme.only3D, Theme.only3DNote)
 	Theme.keyToggle(p, "Aim Assist", "A3DEnabled", "A3DTrackKey", "A3DMode", { "Toggle", "Hold", "Always" }, {
 		lock = a3dLocked, mouse = true,
 		onMode = function(mode)
@@ -35908,6 +35896,7 @@ do
 		desc = "Mouse Move: moves your cursor, works like your own hand. Camera: turns the camera smoothly, ideal for first person.",
 	})
 	createSection(p, "Targeting")
+	Theme.lockNote(p, function() return Theme.only3D() and A3DGroup.selectionIsCharacter() end, Theme.only3DNote)
 	-- The dropdown and console share this table, including after a source change.
 	local aimChoices = { "PartCenter", "Random Point" }
 	function Theme.syncAimPoint()
@@ -35963,6 +35952,7 @@ do
 
 
 	createSection(p, "Tracking Behavior")
+	Theme.lockNote(p, Theme.only3D, Theme.only3DNote)
 	createToggle(p, "Semi Legit", "A3DLimitNoTrack", {
 		lock = a3dLocked,
 		desc = Theme.help.A3DLimitNoTrack,
@@ -36006,6 +35996,7 @@ do
 		desc = "Only targets within this distance from you are tracked, so it ignores far-away enemies and focuses on the ones that matter. 0 = no limit.",
 	})
 	createSection(p, "Markers")
+	Theme.lockNote(p, function() return Config.A3DMarkers and Theme.only3D() end, Theme.only3DNote)
 	createToggle(p, "Markers", "A3DMarkers", {
 		onChange = function(on)
 			if not on then
@@ -36050,25 +36041,13 @@ end
 do
 	local p = newPage(A3D, "3D Selection")
 	local function cursorOn() return Config.A3DTargetSource == "Select With Cursor" end
-	Theme.conditional(p, function() return not cursorOn() end, function()
-		createSection(p, "Selection")
-		local need = Instance.new("TextLabel")
-		need.Size = UDim2.new(1, 0, 0, 0)
-		need.AutomaticSize = Enum.AutomaticSize.Y
-		need.BackgroundTransparency = 1
-		need.TextWrapped = true
-		need.TextXAlignment = Enum.TextXAlignment.Left
-		need.Text = "Selection needs Select With Cursor. Set Target Source to Select With Cursor in General to use it."
-		Theme.label(need, 14, Theme.Sub)
-		need.LayoutOrder = nextOrder(p)
-		need.Parent = p.frame
-	end)
-	Theme.conditional(p, cursorOn, function()
 	createSection(p, "Selection")
+	Theme.lockNote(p, function() return not cursorOn() end, "Selection only works with Select With Cursor. Set Target Source to Select With Cursor in General > Targeting to use it.")
 	createKeybind(p, "Select Key", "A3DKey", {
-		lock = a3dLocked,
+		lock = function() return a3dLocked() or not cursorOn() end, lockText = "Select With Cursor", showLocked = true,
 		desc = "Point at a 3D part or a 2D screen element and press it to select it: the script detects which kind it is, and every similar target is found automatically. Press it again to clear the selection (with Multi-Select on, pressing it on a selected target releases only that kind). With Wall Check on, only 3D targets in the same area as your selection count.",
 	})
+	Theme.conditional(p, cursorOn, function()
 	createCycle(p, "Select At", "A3DSelectAt", { "PartCenter", "HitPoint" }, {
 		desc = Theme.help.A3DSelectAt,
 		onChange = function()
@@ -36413,6 +36392,7 @@ do
 	})
 
 	createSection(p, "Filters")
+	Theme.lockNote(p, Theme.only3D, Theme.only3DNote)
 	createToggle(p, "Skip Backdrops", "A3DSkipBackdrops", {
 		lock = a3dLocked,
 		desc = "The Select Key ignores the terrain and huge parts such as floors, baseplates and big walls, so you never select the scenery by accident.",
@@ -36435,6 +36415,7 @@ end
 do
 	local p = newPage(A3D, "3D Targets")
 	createSection(p, "Checks")
+	Theme.lockNote(p, Theme.only3D, Theme.only3DNote)
 	createToggle(p, "Wall Check", "A3DWallCheck", {
 		lock = Theme.only3D, lockText = "3D only", showLocked = true,
 		desc = "Ignores targets behind walls, so the assist only helps with targets you can actually hit.",
@@ -36469,11 +36450,10 @@ do
 		onChange = Theme.soloOption("A3DExtraChecks", "None"),
 	})
 
-	createBanner(p, "Global Mode is active: the closest valid target to the cursor is always used", function() return Config.A3DGlobalMode end)
-	Theme.conditional(p, function() return not Config.A3DGlobalMode end, function()
 	createSection(p, "Priority")
+	Theme.lockNote(p, function() return Config.A3DGlobalMode end, "Global Mode always picks the closest target. To use Priority, enter this command: set A3DGlobalMode off")
 	createCycle(p, "Target Age", "A3DTargetAge", { "Off", "Oldest", "Newest" }, {
-		lock = a3dFovLocked,
+		lock = a3dFovLocked, lockText = "Global Mode", showLocked = true,
 		desc = Theme.help.A3DTargetAge,
 	})
 	Theme.multiCycle(p, "Order By", "A3DPriority", { "Closest", "Smallest", "Largest" }, {
@@ -36492,8 +36472,8 @@ do
 		Config.A3DPriority = #keep > 0 and table.concat(keep, ",") or "Closest"
 		refreshAll()
 	end)
-	end)
 	createSection(p, "Part Rules")
+	Theme.lockNote(p, Theme.only3D, Theme.only3DNote)
 	createToggle(p, "Queryable Only", "A3DCheckCanQuery", {
 		lock = Theme.only3D, lockText = "3D only", showLocked = true,
 		desc = "Ignores parts that can't be detected by the game's raycasts, avoiding decorative or hidden parts.",
@@ -36528,13 +36508,12 @@ do
 	end
 	p.boxSplit = "Field of View"
 	createSection(p, "Field of View")
-	createBanner(p, "Global Mode is active: FOV controls are hidden", function() return Config.A3DGlobalMode end)
-	Theme.conditional(p, function() return not Config.A3DGlobalMode end, function()
+	Theme.lockNote(p, function() return Config.A3DGlobalMode end, "Global Mode ignores the FOV. To use it, enter this command: set A3DGlobalMode off")
+	Theme.lockNote(p, function() return Theme.only3D() and (Config.A3DGlobalMode or not Config.A3DOnlyInFOV) end, Theme.only3DNote)
 	createToggle(p, "Only Inside FOV", "A3DOnlyInFOV", {
-		lock = a3dFovLocked,
+		lock = a3dFovLocked, lockText = "Global Mode", showLocked = true,
 		desc = "ON: only helps with targets inside the FOV shape, so you decide which area matters. OFF: can help with targets anywhere on screen.",
 	})
-	end)
 	Theme.conditional(p, function() return Config.A3DGlobalMode or not Config.A3DOnlyInFOV end, function()
 		createToggle(p, "Track Off-Screen", "A3DTrackOffscreen", {
 			lock = Theme.only3D, lockText = "3D only", showLocked = true,
@@ -36604,15 +36583,16 @@ do
 	createToggle(p, "Enabled", "A3DFlickEnabled", {
 		desc = Theme.help.A3DFlickEnabled,
 	})
-	Theme.conditional(p, flickProfileAvailable, function()
 	createSection(p, "Flick Finish")
+	Theme.lockNote(p, off, "Flick Finish only works with Initial Flick. Turn it on to use it.")
 	createSlider(p, "Finish Radius (px)", "A3DFlickFinishRadius", 1, 100, 1, {
-		lock = off, lockText = NA,
+		lock = off, lockText = "Initial Flick", showLocked = true,
 		desc = Theme.help.A3DFlickFinishRadius,
 	})
 	createSection(p, "Flick Smoothing")
+	Theme.lockNote(p, off, "Flick Smoothing only works with Initial Flick. Turn it on to use it.")
 	createCycle(p, "Flick Type", "A3DFlickSmoothMode", { "Exponential", "Factor", "Constant", "Instant" }, {
-		lock = off, lockText = NA,
+		lock = off, lockText = "Initial Flick", showLocked = true,
 		desc = "How the snap moves. Exponential: fast but natural (recommended). Factor: steady. Constant: same speed at every distance. Instant: jumps straight onto the target.",
 	})
 	Theme.conditional(p, function() return Config.A3DFlickSmoothMode == "Exponential" end, function()
@@ -36631,23 +36611,12 @@ do
 	Theme.smoothSliders(p, "A3DFlickSmoothnessEnabled", "A3DFlickSmoothnessX", "A3DFlickSmoothnessY", "A3DFlickSmoothnessXY", { lock = off, lockText = NA })
 	createSlider(p, "Overall Strength", "A3DFlickStrength", 0, 1, 0.01, { lock = off, lockText = NA, desc = "How strongly the snap pulls toward the target. Lower = a lighter, more natural flick." })
 	createSection(p, "Flick Shake")
-	createSlider(p, "Amount (px)", "A3DFlickJitter", 0, 20, 0.5, { lock = off, lockText = NA, desc = "Adds a tiny random variation to the snap so it feels more human (Mouse Move only)." })
-	end)
+	Theme.lockNote(p, off, "Flick Shake only works with Initial Flick. Turn it on to use it.")
+	createSlider(p, "Amount (px)", "A3DFlickJitter", 0, 20, 0.5, { lock = off, lockText = "Initial Flick", showLocked = true, desc = "Adds a tiny random variation to the snap so it feels more human (Mouse Move only)." })
 	end
 	local p = newPage(A3D, "3D Smoothing Adjustment")
 	createSection(p, "Flick Adjustment")
-	Theme.conditional(p, function() return not Config.A3DLimitNoTrack end, function()
-		local need = Instance.new("TextLabel")
-		need.Size = UDim2.new(1, 0, 0, 0)
-		need.AutomaticSize = Enum.AutomaticSize.Y
-		need.BackgroundTransparency = 1
-		need.TextWrapped = true
-		need.TextXAlignment = Enum.TextXAlignment.Left
-		need.Text = "Flick Adjustment only works with Semi Legit. Turn on Semi Legit in General > Tracking Behavior to use it."
-		Theme.label(need, 14, Theme.Sub)
-		need.LayoutOrder = nextOrder(p)
-		need.Parent = p.frame
-	end)
+	Theme.lockNote(p, function() return not Config.A3DLimitNoTrack end, "Flick Adjustment only works with Semi Legit. Turn on Semi Legit in General > Tracking Behavior to use it.")
 	createToggle(p, "Enabled", "A3DAdjustFlick", {
 		lock = function() return a3dLocked() or not Config.A3DLimitNoTrack end, lockText = "Semi Legit", showLocked = true,
 		desc = Theme.help.A3DAdjustFlick,
@@ -36798,7 +36767,8 @@ do
 		end)
 	end)
 	createSection(p, "Spin")
-	createSlider(p, "Spin Time (s)", "A3DSpinDuration", 0.1, 2, 0.01, { lock = off, lockText = NA })
+	Theme.lockNote(p, off, "Spin only works with 360 Spin. Turn it on in Activation to use it.")
+	createSlider(p, "Spin Time (s)", "A3DSpinDuration", 0.1, 2, 0.01, { lock = off, lockText = "360 Spin", showLocked = true })
 	createSlider(p, "Cooldown (s)", "A3DSpinCooldown", 0.1, 5, 0.05, { lock = off, lockText = NA })
 	createToggle(p, "Only While Aiming", "A3DSpinOnlyAiming", { lock = off, lockText = NA })
 end
@@ -36844,8 +36814,9 @@ do
 	local function offFactor() return off() or Config.A3DShotSmoothMode ~= "Factor" end
 	local function offConst() return off() or Config.A3DShotSmoothMode ~= "Constant" end
 	createSection(p, "Click")
+	Theme.lockNote(p, off, "Click only works with Flick Shot. Turn it on in Activation to use it.")
 	createToggle(p, "Click ON First Body Part Reached", "A3DFlickAnyPart", {
-		lock = off, lockText = NA,
+		lock = off, lockText = "Flick Shot", showLocked = true,
 		desc = "ON: clicks as soon as the real cursor (or camera center) is over any visible part of the locked target. OFF: waits until the cursor is inside the Finish Radius of the aim point.",
 	})
 	Theme.conditional(p, function() return not Config.A3DFlickAnyPart end, function()
@@ -36859,8 +36830,9 @@ do
 		desc = "Only clicks when the real cursor pixel is on the target's visible body now and will still be on it when the click lands, counting the target's and your own movement. It also waits for the last cursor move to arrive before checking. Prevents clicks on empty space.",
 	})
 	createSection(p, "Flick Smoothing")
+	Theme.lockNote(p, off, "Flick Smoothing only works with Flick Shot. Turn it on in Activation to use it.")
 	createCycle(p, "Flick Type", "A3DShotSmoothMode", { "Exponential", "Factor", "Constant", "Instant" }, {
-		lock = off, lockText = NA,
+		lock = off, lockText = "Flick Shot", showLocked = true,
 		desc = "How the flick moves. Exponential: fast but natural (recommended). Factor: steady. Constant: same speed at every distance. Instant: jumps straight onto the target.",
 	})
 	Theme.conditional(p, function() return Config.A3DShotSmoothMode == "Exponential" end, function()
@@ -36879,7 +36851,8 @@ do
 	Theme.smoothSliders(p, "A3DShotSmoothnessEnabled", "A3DShotSmoothnessX", "A3DShotSmoothnessY", "A3DShotSmoothnessXY", { lock = off, lockText = NA })
 	createSlider(p, "Overall Strength", "A3DShotStrength", 0, 1, 0.01, { lock = off, lockText = NA, desc = "How strongly the flick pulls toward the target." })
 	createSection(p, "Flick Shake")
-	createSlider(p, "Amount (px)", "A3DShotJitter", 0, 20, 0.5, { lock = off, lockText = NA, desc = "Adds a tiny random variation to the flick (Mouse Move only)." })
+	Theme.lockNote(p, off, "Flick Shake only works with Flick Shot. Turn it on in Activation to use it.")
+	createSlider(p, "Amount (px)", "A3DShotJitter", 0, 20, 0.5, { lock = off, lockText = "Flick Shot", showLocked = true, desc = "Adds a tiny random variation to the flick (Mouse Move only)." })
 end
 
 do
@@ -36960,7 +36933,8 @@ do
 	local p = newPage(MOVE, "Character Advanced")
 	createSection(p, "Torque")
 	createToggle(p, "Infinite Torque", "InfiniteTorque")
-	createSlider(p, "Max Torque", "MaxTorque", 1000, 1000000, 1000, { lock = torqueInfinite, lockText = NA })
+	Theme.lockNote(p, torqueInfinite, "Max Torque does not work with Infinite Torque. Turn it off to use it.")
+	createSlider(p, "Max Torque", "MaxTorque", 1000, 1000000, 1000, { lock = torqueInfinite, lockText = "Infinite Torque" })
 	createSection(p, "Turn Behavior")
 	createToggle(p, "Instant Align", "Rigidity", { desc = "Turns instantly with no smoothing, for the fastest possible direction changes." })
 	createToggle(p, "Limit Turn Speed", "LimitTurnRate")
