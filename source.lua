@@ -36405,16 +36405,34 @@ do
 		onChange = Theme.prefsSave,
 		desc = "Show the pop-up messages in the corner, like Config loaded, saves, warnings and tips. Turn it off to keep the screen clean; it is saved for every game.",
 	})
-	local help = Theme.groupBox(root, right, "Quick Help")
-	for _, line in ipairs({
-		"Menu Key (Right Control by default) shows or hides this window.",
-		"Right-click an option's name to see what it does and to reset it.",
-		"Right-click a tab or category to reset everything in it.",
-		"Right-click the config list to create, load or edit configs.",
-		"A dot next to a tab means you changed something in it.",
-		"Drag the title bar to move the window and its edges to resize it.",
+	local help = Theme.groupBox(root, root, "Quick Help")
+	for _, tip in ipairs({
+		{ "Right-click option", "Info and reset" },
+		{ "Right-click tab", "Reset the tab" },
+		{ "Right-click config", "Config actions" },
+		{ "Dot on a tab", "Has changes" },
+		{ "Drag title bar", "Move window" },
+		{ "Drag edges", "Resize window" },
 	}) do
-		Theme.note(help, line, Theme.Sub)
+		local row = Instance.new("Frame")
+		row.Name = "Tip"
+		row.Size = UDim2.new(1, 0, 0, 0)
+		row.AutomaticSize = Enum.AutomaticSize.Y
+		row.BackgroundTransparency = 1
+		row.LayoutOrder = nextOrder(help)
+		row.Parent = help.frame
+		for i, text in ipairs(tip) do
+			local l = Instance.new("TextLabel")
+			l.Position = UDim2.fromScale(i == 1 and 0 or 0.56, 0)
+			l.Size = UDim2.new(i == 1 and 0.56 or 0.44, i == 1 and -6 or 0, 0, 0)
+			l.AutomaticSize = Enum.AutomaticSize.Y
+			l.BackgroundTransparency = 1
+			l.TextWrapped = true
+			l.TextXAlignment = Enum.TextXAlignment.Left
+			l.Text = text
+			Theme.label(l, 14, i == 1 and Theme.Text or Theme.Sub)
+			l.Parent = row
+		end
 	end
 end
 
