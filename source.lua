@@ -3287,14 +3287,6 @@ function Theme.bootBackdrop(overlay, key)
 	end
 end
 
-function Theme.bootReveal(overlay, card)
-	Theme.splashDone()
-	if not Theme.animOn("UIAnimLogin") then return end
-	overlay.BackgroundTransparency = 1
-	Theme.tween(overlay, 0.4, { BackgroundTransparency = 0.35 }, Enum.EasingStyle.Quad)
-	Theme.animShow(card, "UIAnimLogin")
-end
-
 function Theme.bootSwap(overlay, fromCard, toCard, key, ready)
 	local function enter()
 		Theme.animShow(toCard, key, { time = 0.34, dx = 26, rise = 0, scale = 0.985, done = ready })
@@ -3321,12 +3313,7 @@ function Theme.bootLoading(overlay, fromCard)
 	if not Theme.animOn("UIAnimLoading") then
 		B.loading = nil
 		B.pending = false
-		if overlay.Visible and fromCard and fromCard.Parent and fromCard.Visible and Theme.animOn("UIAnimLogin") then
-			Theme.tween(overlay, 0.22, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad)
-			Theme.animHide(fromCard, "UIAnimLogin", { time = 0.18, done = function() overlay:Destroy() end })
-		else
-			overlay:Destroy()
-		end
+		overlay:Destroy()
 		return
 	end
 	B.pending = true
@@ -3377,7 +3364,7 @@ function Theme.bootLoading(overlay, fromCard)
 	status.Position = UDim2.fromOffset(108, 31)
 	status.Size = UDim2.new(1, -122, 0, 16)
 	status.BackgroundTransparency = 1
-	status.Text = "Signing in..."
+	status.Text = "Starting up..."
 	status.TextXAlignment = Enum.TextXAlignment.Left
 	status.TextTruncate = Enum.TextTruncate.AtEnd
 	Theme.label(status, 13, Theme.Sub)
@@ -3858,6 +3845,9 @@ Theme.alertTitles = {
 	ended = "Session Ended",
 	suspended = "License Suspended",
 	timeout = "Connection Lost",
+	nokey = "New Script Needed",
+	badkey = "Access Denied",
+	blocked = "Could Not Start",
 }
 
 function Theme.wipeFiles()
@@ -4007,309 +3997,17 @@ do
         return decoded, responseStatus or 0, nil
     end
 
-    local LOGIN_FOLDER = "Logic"
-    local LOGIN_FILE = "Logic/login.json"
-    local WEB = {
-        button = Theme.Elem,
-        buttonHover = Theme.ButtonHover,
-        buttonBusy = Theme.Well,
-        input = Theme.Elem,
-        inputBorder = Theme.Border,
-        focus = Theme.Accent,
-        status = {
-            info = { Theme.Elem, Theme.Border, Theme.Sub },
-            error = { Theme.DangerFill, Theme.Off, Theme.DangerText },
-        },
-    }
-    local gate = { rememberMe = true, saved = nil, destroyed = false, order = 0 }
-    local authBusy = false
-    local authPermanent = false
-
-    local function mk(className, props, parent)
-        local object = Instance.new(className)
-        for key, value in pairs(props) do object[key] = value end
-        object.Parent = parent
-        return object
-    end
-    local function styled(object, size, color)
-        Theme.label(object, size, color)
-        return object
-    end
-
-    local overlay = mk("Frame", {
-        Name = "LogicAuthGate", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Window,
-        BackgroundTransparency = 0.35, BorderSizePixel = 0, Active = true, ZIndex = 50, Visible = false,
-    }, Screen)
-    local window = mk("Frame", {
-        Name = "Window", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(280, 300), BackgroundColor3 = Theme.Window, BorderSizePixel = 0,
-        Active = true, ZIndex = 51,
-    }, overlay)
-    Theme.glow(window, 8, 2, 0.45, 50)
-    local accentBorder = mk("Frame", {
-        Name = "AccentBorder", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
-        BackgroundColor3 = Theme.Title, BorderSizePixel = 0, ZIndex = 51,
-    }, window)
-    local body = mk("Frame", {
-        Name = "Body", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
-        BackgroundColor3 = Theme.Body, BorderSizePixel = 0, ZIndex = 51,
-    }, accentBorder)
-    styled(mk("TextLabel", {
-        Name = "Title", Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 0, 24),
-        BackgroundTransparency = 1, Text = "Logic - Loader", TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52,
-    }, body), 17, Theme.TitleText)
-    local frameBox = mk("Frame", {
-        Name = "FrameBox", Position = UDim2.fromOffset(1, 24), Size = UDim2.new(1, -2, 1, -25),
-        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 52,
-    }, body)
-    Theme.border(frameBox, Theme.FrameLine)
-    local well = mk("Frame", {
-        Name = "Well", Position = UDim2.fromOffset(6, 29), Size = UDim2.new(1, -12, 1, -35),
-        BackgroundColor3 = Theme.Well, BorderSizePixel = 0, ZIndex = 52,
-    }, body)
-    Theme.border(well, Theme.WellLine)
-    local box = mk("Frame", {
-        Name = "Credentials", Position = UDim2.fromOffset(14, 37), Size = UDim2.new(1, -28, 1, -51),
-        BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, ZIndex = 53,
-    }, body)
-    Theme.border(box, Theme.Border)
-    mk("Frame", {
-        Name = "Top", Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Theme.Section, BorderSizePixel = 0, ZIndex = 55,
-    }, box)
-    mk("Frame", {
-        Name = "TopShade", Position = UDim2.fromOffset(0, 1), Size = UDim2.new(1, 0, 0, 1),
-        BackgroundColor3 = Theme.SectionShade, BorderSizePixel = 0, ZIndex = 55,
-    }, box)
-    styled(mk("TextLabel", {
-        Name = "Title", Position = UDim2.fromOffset(8, 4), Size = UDim2.new(1, -16, 0, 18),
-        BackgroundTransparency = 1, Text = "Credentials", TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 55,
-    }, box), 15, Theme.Text)
-    local content = mk("Frame", {
-        Name = "Content", Position = UDim2.fromOffset(8, 26), Size = UDim2.new(1, -16, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 54,
-    }, box)
-    local contentLayout = mk("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4),
-    }, content)
-    local function place(object)
-        gate.order += 1
-        object.LayoutOrder = gate.order
-        return object
-    end
-    local function gap(height)
-        return place(mk("Frame", {
-            Name = "Gap", Size = UDim2.new(1, 0, 0, height), BackgroundTransparency = 1, ZIndex = 54,
-        }, content))
-    end
-    local function webField(name, placeholder, secret)
-        styled(place(mk("TextLabel", {
-            Name = name .. "Label", Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Text = name,
-            TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 55,
-        }, content)), 15, Theme.Text)
-        local holder = place(mk("Frame", {
-            Name = name, Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = WEB.input, BorderSizePixel = 0, ZIndex = 55,
-        }, content))
-        mk("UICorner", { CornerRadius = Theme.Corner }, holder)
-        local stroke = Theme.border(holder, WEB.inputBorder, 1)
-        local input = styled(mk("TextBox", {
-            Name = "Input", Position = UDim2.fromOffset(6, 0), Size = UDim2.new(1, -12, 1, 0),
-            BackgroundTransparency = 1, BorderSizePixel = 0, ClearTextOnFocus = false, Text = "",
-            PlaceholderText = placeholder, PlaceholderColor3 = Theme.KeyEmpty, TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 57,
-        }, holder), 15, Theme.Text)
-        if secret then
-            input.Position = UDim2.fromOffset(6, 0)
-            input.Size = UDim2.new(1, -30, 1, 0)
-            input.TextTransparency = 1
-            input.PlaceholderText = ""
-            local mask = styled(mk("TextLabel", {
-                Name = "Mask", Position = input.Position, Size = input.Size, BackgroundTransparency = 1, Text = "",
-                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 56,
-            }, holder), 15, Theme.Text)
-            local eye = mk("TextButton", {
-                Name = "Eye", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -3, 0, 0), Size = UDim2.fromOffset(18, 22),
-                BackgroundTransparency = 1, BorderSizePixel = 0, Text = "", AutoButtonColor = false, Selectable = false, ZIndex = 58,
-            }, holder)
-            local lid = mk("Frame", {
-                Name = "Lid", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.fromOffset(13, 8), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 58,
-            }, eye)
-            mk("UICorner", { CornerRadius = UDim.new(1, 0) }, lid)
-            local lidStroke = Theme.border(lid, Theme.Sub, 1)
-            local pupil = mk("Frame", {
-                Name = "Pupil", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.fromOffset(4, 4), BackgroundColor3 = Theme.Sub, BorderSizePixel = 0, ZIndex = 59,
-            }, eye)
-            mk("UICorner", { CornerRadius = UDim.new(1, 0) }, pupil)
-            local slash = mk("Frame", {
-                Name = "Slash", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.fromOffset(16, 1), Rotation = -35, BackgroundColor3 = Theme.Text, BorderSizePixel = 0,
-                Visible = false, ZIndex = 60,
-            }, eye)
-            local shown, hovered = false, false
-            local function paintEye()
-                local color = (shown or hovered) and Theme.Text or Theme.Sub
-                lidStroke.Color = color
-                pupil.BackgroundColor3 = color
-                slash.Visible = shown
-                input.TextTransparency = shown and 0 or 1
-                mask.Visible = not shown
-            end
-            eye.MouseEnter:Connect(function() hovered = true; paintEye() end)
-            eye.MouseLeave:Connect(function() hovered = false; paintEye() end)
-            eye.MouseButton1Click:Connect(function()
-                shown = not shown
-                paintEye()
-            end)
-            input:GetPropertyChangedSignal("Text"):Connect(function()
-                local count = utf8.len(input.Text) or #input.Text
-                mask.Text = string.rep("*", math.min(count, 48))
-            end)
-            paintEye()
-        end
-        input.Focused:Connect(function() stroke.Color = WEB.focus end)
-        input.FocusLost:Connect(function() stroke.Color = WEB.inputBorder end)
-        holder.MouseEnter:Connect(function() if not input:IsFocused() then stroke.Color = Theme.Hover end end)
-        holder.MouseLeave:Connect(function() if not input:IsFocused() then stroke.Color = WEB.inputBorder end end)
-        return input
-    end
-    local usernameBox = webField("Username", "", false)
-    local passwordBox = webField("Password", "", true)
-    gap(4)
-    local message = styled(place(mk("TextLabel", {
-        Name = "Message", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-        BackgroundColor3 = WEB.status.error[1], BorderSizePixel = 0, Text = "", TextWrapped = true,
-        TextXAlignment = Enum.TextXAlignment.Left, Visible = false, ZIndex = 55,
-    }, content)), 14, WEB.status.error[3])
-    local messageStroke = Theme.border(message, WEB.status.error[2], 1)
-    mk("UIPadding", {
-        PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4),
-        PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6),
-    }, message)
-    local messageGap = gap(2)
-    messageGap.Visible = false
-    gap(14)
-    local function loaderButton(name, text)
-        local b = styled(place(mk("TextButton", {
-            Name = name, Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = Theme.Elem, BorderSizePixel = 0,
-            AutoButtonColor = false, Selectable = false, Text = text, ZIndex = 55,
-        }, content)), 15, Theme.Text)
-        mk("UICorner", { CornerRadius = Theme.Round }, b)
-        local stroke = Theme.border(b, Theme.Border, 1)
-        b.MouseEnter:Connect(function() stroke.Color = Theme.Hover end)
-        b.MouseLeave:Connect(function() stroke.Color = Theme.Border end)
-        return b, stroke
-    end
-    local authButton = loaderButton("LogIn", "Login")
-    local destroyButton, destroyStroke = loaderButton("Exit", "Exit")
-    destroyButton.MouseEnter:Connect(function()
-        destroyStroke.Color = Theme.Off
-        destroyButton.TextColor3 = WEB.status.error[3]
-    end)
-    destroyButton.MouseLeave:Connect(function()
-        destroyStroke.Color = Theme.Border
-        destroyButton.TextColor3 = Theme.Text
-    end)
-    authButton.MouseEnter:Connect(function()
-        if not authBusy and not authPermanent then authButton.BackgroundColor3 = WEB.buttonHover end
-    end)
-    authButton.MouseLeave:Connect(function()
-        if not authBusy and not authPermanent then authButton.BackgroundColor3 = WEB.button end
-    end)
-    local function fitWindow()
-        window.Size = UDim2.fromOffset(280, math.ceil(contentLayout.AbsoluteContentSize.Y) + 26 + 10 + 37 + 14 + 4)
-    end
-    contentLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(fitWindow)
-    fitWindow()
-
-    local function revealGate()
-        gate.hidden = false
-        if overlay.Parent and not overlay.Visible then
-            overlay.Visible = true
-            Theme.bootReveal(overlay, window)
-        end
-    end
-    local function setAuthStatus(text, kind)
-        if not message.Parent then return end
-        if gate.hidden and kind ~= "info" then revealGate() end
-        if text == nil or text == "" then
-            message.Visible = false
-            messageGap.Visible = false
-            return
-        end
-        local style = WEB.status[kind] or WEB.status.error
-        message.BackgroundColor3 = style[1]
-        messageStroke.Color = style[2]
-        message.TextColor3 = style[3]
-        message.Text = tostring(text)
-        message.Visible = true
-        messageGap.Visible = true
-    end
-    local function setAuthBusy(value, label)
-        authBusy = value
-        local enabled = not value and not authPermanent
-        authButton.Active = enabled
-        authButton.BackgroundColor3 = enabled and WEB.button or WEB.buttonBusy
-        authButton.Text = label or (value and "Signing in..." or "Login")
-        usernameBox.TextEditable = enabled
-        passwordBox.TextEditable = enabled
-    end
-    local function permanentAuthFailure(text)
-        authPermanent = true
-        Auth.token = nil
-        setAuthBusy(false, "Access blocked")
-        setAuthStatus(text, "error")
-    end
-
-    local function readSavedLogin()
-        if type(readfile) ~= "function" then return nil end
-        if type(isfile) == "function" then
-            local ok, exists = pcall(isfile, LOGIN_FILE)
-            if not ok or exists ~= true then return nil end
-        end
-        local ok, raw = pcall(readfile, LOGIN_FILE)
-        if not ok or type(raw) ~= "string" or raw == "" then return nil end
-        local decodedOk, data = pcall(function() return AuthHttp:JSONDecode(raw) end)
-        if not decodedOk or type(data) ~= "table" then return nil end
-        local saved = {}
-        if type(data.username) == "string" and #data.username >= 3 and #data.username <= 24
-            and data.username:match("^[%w_]+$") then
-            saved.username = string.lower(data.username)
-        end
-        if type(data.remember) == "string" and #data.remember == 64 and data.remember:match("^[a-f0-9]+$") then
-            saved.remember = data.remember
-        end
-        if not saved.username then return nil end
-        return saved
-    end
-    local function writeSavedLogin(username, remember)
-        if type(writefile) ~= "function" then return false end
-        if type(makefolder) == "function" then
-            local exists = false
-            if type(isfolder) == "function" then
-                local ok, yes = pcall(isfolder, LOGIN_FOLDER)
-                exists = ok and yes == true
-            end
-            if not exists then pcall(makefolder, LOGIN_FOLDER) end
-        end
-        local encodedOk, raw = pcall(function()
-            return AuthHttp:JSONEncode({ v = 1, username = username, remember = remember })
-        end)
-        if not encodedOk then return false end
-        return (pcall(writefile, LOGIN_FILE, raw))
-    end
-    local function clearSavedLogin()
-        if type(delfile) == "function" then
-            local exists = true
-            if type(isfile) == "function" then
-                local ok, yes = pcall(isfile, LOGIN_FILE)
-                exists = ok and yes == true
-            end
-            if exists then pcall(delfile, LOGIN_FILE) end
-        elseif type(writefile) == "function" then
-            pcall(writefile, LOGIN_FILE, "{}")
-        end
-    end
+    local gate = { destroyed = false }
+    local overlay = Instance.new("Frame")
+    overlay.Name = "LogicAuthGate"
+    overlay.Size = UDim2.fromScale(1, 1)
+    overlay.BackgroundColor3 = Theme.Window
+    overlay.BackgroundTransparency = 0.35
+    overlay.BorderSizePixel = 0
+    overlay.Active = true
+    overlay.ZIndex = 50
+    overlay.Visible = false
+    overlay.Parent = Screen
 
     local function sendGateLogout(token)
         if type(token) ~= "string" or Auth.logoutSent then return end
@@ -4318,15 +4016,17 @@ do
             pcall(authRequest, "/api/v1/client/logout", "POST", nil, token)
         end)
     end
-    local function destroyGate()
+    local function stopStart(kind, text, reason, footer)
         if gate.destroyed then return end
         gate.destroyed = true
         Auth.authorized = false
         Auth.invalid = true
-        Auth.invalidReason = "Destroyed from the login window."
+        Auth.invalidReason = text
         local token = Auth.token
         Auth.token = nil
         sendGateLogout(token)
+        pcall(Theme.splashDone)
+        pcall(Theme.alert, kind, text, reason, footer or "Logic was not loaded.")
         for _, connection in ipairs(Connections) do
             if connection.Connected then connection:Disconnect() end
         end
@@ -4334,8 +4034,6 @@ do
         pcall(cleanupMovement)
         Screen:Destroy()
     end
-    destroyButton.MouseButton1Click:Connect(destroyGate)
-
 
     local function beginAuthorizedSession(token, data)
         if gate.destroyed or not Screen.Parent then
@@ -4349,7 +4047,7 @@ do
         Auth.lastServerOk = os.clock()
         Auth.authorized = true
         if overlay and overlay.Parent then
-            Theme.bootAfterLogin(overlay, window)
+            Theme.bootAfterLogin(overlay)
         end
 
         if not Auth.heartbeatRunning then
@@ -4438,171 +4136,68 @@ do
         end
     end
 
-    local LOGIN_ERRORS = {
-        rate_limited = "Too many attempts. Wait a few minutes before trying again.",
-        invalid_credentials = "Incorrect username or password.",
-        no_active_license = "This account has no active license, or it has expired. Redeem a key in your dashboard on the website.",
-        session_limit = "Two sessions are already open on this account. Close them from your dashboard on the website.",
-        hwid_mismatch = "This account is linked to another device. Reset HWID from your dashboard on the website.",
-        hwid_required = "The server requires a valid device identifier. Check executor compatibility.",
+    local LOAD_ERRORS = {
+        invalid_ticket = "This copy of Logic was already used or took too long to load. Run the script again.",
+        rate_limited = "Too many attempts. Wait a few minutes and run the script again.",
+        hwid_mismatch = "This account is linked to another device. Reset the HWID at keyauth-u56.pages.dev.",
+        hwid_required = "This executor does not give a valid device identifier.",
+        access_denied = "This account has no active license.",
     }
 
-    local function attemptLogin(viaRemember)
-        if authBusy or authPermanent or gate.destroyed then return end
-        local deviceHwid = getDeviceHwid()
-        if not deviceHwid then
-            setAuthStatus("This executor does not expose a supported HWID provider. Authentication is unavailable.", "error")
+    local function signIn(ticket)
+        if type(requestFunction) ~= "function" then
+            stopStart("blocked", "This executor does not support HTTP requests.")
             return
         end
-        local username = string.lower((usernameBox.Text or ""):gsub("%s+", ""))
-        local password = passwordBox.Text or ""
-        local saved = gate.saved
-        if not viaRemember and password == "" and saved and saved.remember and saved.username == username then
-            viaRemember = true
+        if #ticket ~= 64 then
+            stopStart("nokey", "This script is out of date.", nil, "Copy your new script from your account at keyauth-u56.pages.dev.")
+            return
         end
-        local payload
-        if viaRemember then
-            if not (saved and saved.remember) then return end
-            payload = { remember = saved.remember, hwid = deviceHwid }
+        local deviceHwid = getDeviceHwid()
+        if not deviceHwid then
+            stopStart("blocked", LOAD_ERRORS.hwid_required)
+            return
+        end
+        local payload = {
+            ticket = ticket,
+            hwid = deviceHwid,
+            roblox_id = LocalPlayer.UserId,
+            roblox_name = LocalPlayer.Name,
+            place_id = game.PlaceId,
+        }
+        local data, statusCode, requestError
+        for attempt = 1, 3 do
+            data, statusCode, requestError = authRequest("/api/v1/client/login", "POST", payload, nil)
+            if data and data.error ~= "internal_error" then break end
+            if not Screen.Parent then break end
+            if attempt < 3 then task.wait(attempt) end
+        end
+        payload = nil
+        if gate.destroyed or not Screen.Parent then
+            if data and type(data.token) == "string" then sendGateLogout(data.token) end
+            Auth.invalid = true
+            return
+        end
+        if not data or data.error == "internal_error" then
+            stopStart("timeout", "Logic could not reach its server. Check your connection and run the script again.",
+                tostring(requestError or statusCode or "unknown"))
+        elseif data.error == "account_suspended" then
+            stopStart("banned", "Your Logic account was banned.", type(data.reason) == "string" and data.reason or nil)
+        elseif data.error then
+            stopStart("badkey", LOAD_ERRORS[data.error] or ("The server refused this session: " .. tostring(data.error)))
+        elseif type(data.token) ~= "string" or #data.token ~= 64 or not data.token:match("^[a-f0-9]+$")
+            or data.state ~= "active" or data.authorized ~= true then
+            stopStart("blocked", "The server did not authorize this session.")
         else
-            if #username < 3 or #username > 24 or not username:match("^[%w_]+$") then
-                setAuthStatus("Enter the username of your website account.", "error")
-                return
+            if type(delfile) == "function" then
+                pcall(function()
+                    if type(isfile) ~= "function" or isfile("Logic/login.json") then delfile("Logic/login.json") end
+                end)
             end
-            if #password < 6 or #password > 128 then
-                setAuthStatus("Enter your account password.", "error")
-                return
-            end
-            payload = { username = username, password = password, hwid = deviceHwid, remember = gate.rememberMe }
-        end
-        payload.roblox_id = LocalPlayer.UserId
-        payload.roblox_name = LocalPlayer.Name
-        payload.place_id = game.PlaceId
-        setAuthBusy(true)
-        setAuthStatus(viaRemember and ("Signing in as " .. tostring(saved.username) .. "...") or "Signing in...", "info")
-        task.spawn(function()
-            local data, statusCode, requestError = authRequest("/api/v1/client/login", "POST", payload, nil)
-            payload = nil
-            if gate.destroyed or not Screen.Parent then
-                if data and type(data.token) == "string" then sendGateLogout(data.token) end
-                return
-            end
-            if not data then
-                setAuthBusy(false)
-                setAuthStatus("Connection error: " .. tostring(requestError or statusCode or "unknown"), "error")
-                return
-            end
-            if data.error then
-                setAuthBusy(false)
-                if data.error == "remember_invalid" then
-                    gate.saved = saved and saved.username and { username = saved.username } or nil
-                    if gate.saved then writeSavedLogin(gate.saved.username, nil) else clearSavedLogin() end
-                    setAuthStatus("Your saved login expired or was signed out. Enter your password.", "error")
-                elseif data.error == "account_suspended" then
-                    setAuthStatus("This account is suspended"
-                        .. (type(data.reason) == "string" and (": " .. data.reason) or ".")
-                        .. " Contact the administrator.", "error")
-                else
-                    setAuthStatus(LOGIN_ERRORS[data.error] or ("Authentication failed: " .. tostring(data.error)), "error")
-                end
-                return
-            end
-            if type(data.token) ~= "string" or #data.token ~= 64 or not data.token:match("^[a-f0-9]+$") then
-                setAuthBusy(false)
-                setAuthStatus("The server returned an invalid session token.", "error")
-                return
-            end
-
-            local rememberToken = data.remember_token
-            if type(rememberToken) == "string" and #rememberToken == 64 and rememberToken:match("^[a-f0-9]+$") then
-                local savedName = type(data.username) == "string" and string.lower(data.username) or username
-                gate.saved = { username = savedName, remember = rememberToken }
-                if not writeSavedLogin(savedName, rememberToken) then
-                end
-            elseif not viaRemember and not gate.rememberMe then
-                gate.saved = nil
-                clearSavedLogin()
-            end
-            passwordBox.Text = ""
-            password = nil
-            Auth.token = data.token
-            Auth.heartbeatSeconds = math.clamp(tonumber(data.heartbeat_seconds) or 15, 5, 60)
-            Auth.timeoutSeconds = math.clamp(tonumber(data.timeout_seconds) or 45, 20, 180)
-            Auth.lastServerOk = os.clock()
-
-            if data.state == "active" and data.authorized == true then
-                beginAuthorizedSession(data.token, data)
-                return
-            elseif data.state ~= "conflict_pending" then
-                Auth.token = nil
-                setAuthBusy(false)
-                setAuthStatus("The server did not authorize this session.", "error")
-                return
-            end
-
-            revealGate()
-            setAuthBusy(true, "Waiting for session...")
-            setAuthStatus("Another Logic session is open on this account. Waiting for it to close...", "info")
-
-            while Screen.Parent and not Auth.authorized and not Auth.invalid and not gate.destroyed do
-                task.wait(math.min(Auth.heartbeatSeconds, 3))
-                if not Screen.Parent or gate.destroyed then break end
-                local heartbeatData, heartbeatStatus = authRequest(
-                    "/api/v1/client/heartbeat", "POST", nil, Auth.token
-                )
-                if heartbeatData and heartbeatData.state == "active" and heartbeatData.authorized == true then
-                    Auth.lastServerOk = os.clock()
-                    beginAuthorizedSession(Auth.token, {
-                        heartbeat_seconds = Auth.heartbeatSeconds,
-                        timeout_seconds = Auth.timeoutSeconds,
-                    })
-                    return
-                elseif heartbeatData and heartbeatData.state == "suspended" then
-                    permanentAuthFailure("Account suspended. Contact the administrator.")
-                    return
-                elseif heartbeatStatus == 403 or (heartbeatData and heartbeatData.error == "session_ended") then
-                    Auth.token = nil
-                    setAuthBusy(false)
-                    setAuthStatus("Session ended. Log in again.", "error")
-                    return
-                elseif not heartbeatData and os.clock() - Auth.lastServerOk >= Auth.timeoutSeconds then
-                    Auth.token = nil
-                    setAuthBusy(false)
-                    setAuthStatus("Server connection timed out. Check your connection and try again.", "error")
-                    return
-                else
-                    if heartbeatData and heartbeatData.state == "conflict_pending" and heartbeatData.authorized == false then
-                        Auth.lastServerOk = os.clock()
-                    elseif os.clock() - Auth.lastServerOk >= Auth.timeoutSeconds then
-                        Auth.token = nil
-                        setAuthBusy(false)
-                        setAuthStatus("Server connection timed out. Check your connection and try again.", "error")
-                        return
-                    end
-                    setAuthStatus("Another session is still active. Waiting for server authorization...", "info")
-                end
-            end
-        end)
-    end
-    authButton.MouseButton1Click:Connect(function() attemptLogin(false) end)
-    passwordBox.FocusLost:Connect(function(enterPressed)
-        if enterPressed then attemptLogin(false) end
-    end)
-
-    gate.saved = readSavedLogin()
-    if gate.saved then usernameBox.Text = gate.saved.username end
-    if type(requestFunction) == "function" and gate.saved and gate.saved.remember then
-        gate.hidden = true
-        task.delay(6, function()
-            if gate.hidden and not Auth.authorized and not gate.destroyed then revealGate() end
-        end)
-        task.defer(attemptLogin, true)
-    else
-        revealGate()
-        if type(requestFunction) ~= "function" then
-            setAuthStatus("This executor does not expose a supported HTTP request function.", "error")
+            beginAuthorizedSession(data.token, data)
         end
     end
+    task.spawn(signIn, "@LOGIC_TICKET@")
 
     while (not Auth.authorized or Theme.boot.pending) and not Auth.invalid and Screen.Parent do
         task.wait(0.05)
@@ -14897,12 +14492,12 @@ Theme.help = {
 	WXRayLabels = "Label items with their name and distance so you can identify them before moving closer.",
 	UIAnim = "Switch interface animations together. Individual choices are preserved on this device.",
 	UIAnimSpeed = "Choose how quickly interface transitions finish.",
-	UIAnimLogin = "Animate the Logic logo and login window during startup.",
+	UIAnimLogin = "Animate the Logic logo during startup.",
 	UIAnimLoading = "Show loading progress while Logic prepares the interface.",
 	UIAnimWindow = "Animate the main window when you open or close it.",
 	UIAnimMinimize = "Smoothly collapse the window to its title bar and expand it again.",
 	UILayout = "Frames groups settings side by side. List stacks them in a single scrolling column.",
-	UIGlow = "A soft glow in the theme's accent color around every Logic window: the menu, login and loader, color picker, ESP and avatar previews, menus, dialogs, tooltips and notifications, plus the text box you are typing in.",
+	UIGlow = "A soft glow in the theme's accent color around every Logic window: the menu and loader, color picker, ESP and avatar previews, menus, dialogs, tooltips and notifications, plus the text box you are typing in.",
 	UINotices = "Show the pop-up messages in the corner, like Config loaded, saves, warnings and tips. Turn it off to keep the screen clean; it is saved for every game.",
 	UITheme = "Colors of the whole menu, the loader and the default FOV color. It is saved for every game. Colors made from mixes of the theme finish updating the next time you run the script.",
 	UIAnimMenu = "Animate menus, help popups, dialogs and the color picker as they open.",
@@ -36907,7 +36502,7 @@ do
 			Theme.prefsSave()
 			Theme.glowSync()
 		end,
-		desc = "A soft glow in the theme's accent color around every Logic window: the menu, login and loader, color picker, ESP and avatar previews, menus, dialogs, tooltips and notifications, plus the text box you are typing in. It is saved for every game.",
+		desc = "A soft glow in the theme's accent color around every Logic window: the menu and loader, color picker, ESP and avatar previews, menus, dialogs, tooltips and notifications, plus the text box you are typing in. It is saved for every game.",
 	})
 	createToggle(look, "Notifications", "UINotices", {
 		onChange = Theme.prefsSave,
@@ -36994,7 +36589,7 @@ do
 	Theme.explain(session, "Closes Logic in this game. Run the script again to bring it back.")
 	createButton(session, "Unload Script", Theme.Off, selfDestruct)
 	local remove = Theme.groupBox(root, right, "Uninstall")
-	Theme.explain(remove, "Removes Logic completely: closes it, deletes every config, game config, saved login and setting from this PC, and removes everything it drew on screen.")
+	Theme.explain(remove, "Removes Logic completely: closes it, deletes every config, game config and setting from this PC, and removes everything it drew on screen.")
 	local armed = false
 	Theme.uninstallButton = createButton(remove, "Uninstall Logic", Theme.Off, function()
 		if not armed then
