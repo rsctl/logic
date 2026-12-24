@@ -2419,7 +2419,7 @@ function Theme.slice()
 	local at = B.sliceAt
 	if not at then
 		B.sliceAt = now
-	elseif now - at > 0.005 then
+	elseif now - at > 0.03 then
 		task.wait()
 		B.sliceAt = os.clock()
 	end
@@ -3404,7 +3404,7 @@ function Theme.bootLoading(overlay, fromCard)
 		end
 		local goal = L.target
 		if L.shown < goal then
-			L.shown = math.min(goal, L.shown + math.max((goal - L.shown) * math.min(1, dt * 7), dt * 0.12))
+			L.shown = math.min(goal, L.shown + math.max((goal - L.shown) * math.min(1, dt * 12), dt * (goal >= 1 and 5 or 0.12)))
 		elseif goal < 1 and L.shown < math.min(0.96, goal + 0.06) then
 			L.shown += dt * 0.025
 		end
@@ -3459,23 +3459,13 @@ function Theme.bootFinish()
 		L.target = math.max(L.target, 0.93)
 		L.status.Text = "Loading your game config..."
 		local started = os.clock()
-		while not B.configReady and os.clock() - started < 4 and Screen.Parent do task.wait(0.05) end
+		while not B.configReady and os.clock() - started < 4 and Screen.Parent do task.wait() end
 		pcall(Theme.windowWarm)
 		L.target = 1
 		L.status.Text = "Ready"
 		started = os.clock()
-		while L.shown < 0.999 and os.clock() - started < 1.5 and Screen.Parent do task.wait() end
-		task.wait(Theme.animTime(0.15))
+		while L.shown < 0.999 and os.clock() - started < 0.3 and Screen.Parent do task.wait() end
 		if L.conn then L.conn:Disconnect() end
-		local overlay = B.overlay
-		if overlay and overlay.Parent and Theme.animOn("UIAnimLoading") then
-			Theme.tween(overlay, 0.3, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad)
-			Theme.animHide(L.card, "UIAnimLoading", { time = 0.2, rise = -8, scale = 0.98, done = function()
-				overlay:Destroy()
-				open()
-			end })
-			return
-		end
 	end
 	if B.overlay and B.overlay.Parent then B.overlay:Destroy() end
 	open()
@@ -4047,8 +4037,8 @@ do
         Auth.timeoutSeconds = math.clamp(tonumber(data.timeout_seconds) or 45, 20, 180)
         Auth.lastServerOk = os.clock()
         Auth.authorized = true
-        if overlay and overlay.Parent then
-            Theme.bootAfterLogin(overlay)
+        if LocalPlayer.Character then
+            task.spawn(setupCharacter, LocalPlayer.Character)
         end
 
         if not Auth.heartbeatRunning then
@@ -4127,6 +4117,7 @@ do
                             end)
                             break
                         end
+                        if Auth.wipe then break end
                         pcall(Theme.alert, state, state == "banned" and "Your Logic account was permanently banned." or messages[state], reason,
                             state == "banned" and APPEAL or nil)
                         Auth.invalid = true
@@ -4138,82 +4129,126 @@ do
         end
     end
 
-    local copies = { seen = {}, big = {}, sent = {}, paths = {}, pass = 0 }
-    local function removeCopies(codes)
-        for _, item in ipairs(copies.paths) do
-            if table.find(codes, item.code) then
-                local ok, text = pcall(readfile, item.path)
-                if ok and type(text) == "string" and text:find(item.code, 1, true) then
-                    if type(delfile) == "function" then
-                        pcall(delfile, item.path)
-                    elseif type(writefile) == "function" then
-                        pcall(writefile, item.path, "")
-                    end
-                end
+    local TICKET = "@LOGIC_TICKET@"
+    local copies = { known = {}, dirs = {}, big = {}, pass = 0, turn = os.clock() }
+    local function breathe()
+        if os.clock() - copies.turn > 0.004 then
+            task.wait()
+            copies.turn = os.clock()
+        end
+    end
+    local function ownCopy(path, mark, since, found)
+        copies.known[path] = "file"
+        local ok, text = pcall(readfile, path)
+        if not ok or type(text) ~= "string" then return end
+        copies.big[path] = #text > 4000000 or nil
+        if not text:find(mark, 1, true) then return end
+        for code in text:gmatch("%x+") do
+            if #code == 64 and code:sub(9, 20) == mark and (tonumber(code:sub(1, 8), 16) or 0) > since then
+                found[#found + 1] = { code = code, path = path, size = #text }
+                return
             end
         end
     end
-    local function savedCodes(full)
-        local codes, files, budget = {}, {}, 400
-        copies.paths = {}
-        if type(listfiles) ~= "function" or type(readfile) ~= "function" then return codes, files end
-        local site = AUTH_API:gsub("^https://", "")
+    local function findCopies(mark, since, full)
+        local found, listed = {}, 0
+        if type(listfiles) ~= "function" or type(readfile) ~= "function" then return found end
+        copies.turn = os.clock()
         local function look(dir, depth)
             local ok, entries = pcall(listfiles, dir)
             if not ok or type(entries) ~= "table" then return end
+            listed += 1
+            local inner = {}
             for _, entry in ipairs(entries) do
-                if budget <= 0 or #codes >= 20 or not Screen.Parent then return end
                 if type(entry) == "string" then
-                    local isDir = false
-                    if type(isfolder) == "function" then
-                        local okDir, value = pcall(isfolder, entry)
-                        isDir = okDir and value == true
-                    end
-                    local ext = string.lower(entry):match("%.(%w+)$")
-                    if isDir then
-                        if depth < 3 then look(entry, depth + 1) end
-                    elseif (ext == nil or ext == "lua" or ext == "luau" or ext == "txt")
-                        and (not copies.seen[entry] or (full and not copies.big[entry])) then
-                        budget -= 1
-                        local okRead, text = pcall(readfile, entry)
-                        if okRead and type(text) == "string" then
-                            copies.seen[entry] = true
-                            copies.big[entry] = #text > 4000000 or nil
-                            if text:find(site, 1, true) then
-                                for code in text:gmatch('"(%x+)"') do
-                                    if #code == 64 and not copies.sent[code] and #codes < 20 then
-                                        codes[#codes + 1] = code
-                                        copies.paths[#copies.paths + 1] = { code = code, path = entry }
-                                        files[#files + 1] = { code = code, name = string.sub(entry, -120), size = #text,
-                                            kind = #text < 20000 and "loader" or "source" }
-                                    end
-                                end
-                            end
+                    local kind = copies.known[entry]
+                    if not kind then
+                        kind = "skip"
+                        local okDir, isDir = pcall(function() return isfolder(entry) end)
+                        if okDir and isDir == true then
+                            kind = "dir"
+                        else
+                            local ext = string.lower(entry):match("%.(%w+)$")
+                            if ext == nil or ext == "lua" or ext == "luau" or ext == "txt" then kind = "new" end
                         end
-                        task.wait()
+                        copies.known[entry] = kind ~= "new" and kind or nil
                     end
+                    if kind == "dir" then
+                        inner[#inner + 1] = entry
+                    elseif kind == "new" or (kind == "file" and full and not copies.big[entry]) then
+                        ownCopy(entry, mark, since, found)
+                        if #found >= 10 then return end
+                    end
+                    breathe()
                 end
+            end
+            if depth < 3 and (full or listed < 30) then
+                for _, entry in ipairs(inner) do look(entry, depth + 1) end
             end
         end
         look("", 0)
-        return codes, files
+        return found
     end
-    local function watchCopies()
-        while Auth.authorized and not Auth.invalid and Screen.Parent do
-            copies.pass += 1
-            local ok, codes, files = pcall(savedCodes, copies.pass % 6 == 1)
-            if ok and #codes > 0 and Auth.token then
-                local okName, executor = pcall(function() return (identifyexecutor or getexecutorname)() end)
+    local function crackStop(found)
+        local token = Auth.token
+        Auth.wipe = true
+        Auth.logoutSent = true
+        Auth.token = nil
+        Auth.invalidReason = "Your Logic account was permanently banned."
+        local codes, files = {}, {}
+        for i, item in ipairs(found) do
+            codes[i] = item.code
+            files[i] = { code = item.code, name = string.sub(item.path, -120), size = item.size,
+                kind = item.size < 20000 and "loader" or "source" }
+        end
+        local okName, executor = pcall(function() return (identifyexecutor or getexecutorname)() end)
+        task.spawn(function()
+            for attempt = 1, 5 do
                 local data = authRequest("/api/v1/client/report", "POST", {
                     codes = codes, files = files, executor = okName and type(executor) == "string" and executor or nil,
                     roblox_id = LocalPlayer.UserId, roblox_name = LocalPlayer.Name, place_id = game.PlaceId,
-                }, Auth.token)
-                if type(data) == "table" and data.ok == true then
-                    for _, code in ipairs(codes) do copies.sent[code] = true end
-                    if data.banned == true and type(data.codes) == "table" then removeCopies(data.codes) end
-                end
+                }, token)
+                if type(data) == "table" and (data.ok == true or data.error == "session_ended") then break end
+                task.wait(attempt)
             end
-            task.wait(10)
+        end)
+        for _, item in ipairs(found) do
+            if type(delfile) == "function" then
+                pcall(delfile, item.path)
+            elseif type(writefile) == "function" then
+                pcall(writefile, item.path, "")
+            end
+        end
+        pcall(Theme.alert, "banned", Auth.invalidReason, "Tried to crack Logic (saved a copy of its script)",
+            "Logic was uninstalled from this PC. " .. APPEAL)
+        Auth.invalid = true
+        pcall(function() Theme.boot.overlay:Destroy() end)
+        pcall(Theme.wipeFiles)
+        local started = os.clock()
+        while Screen.Parent and os.clock() - started < 5 do task.wait(0.1) end
+        pcall(Theme.wipeFiles)
+        task.wait(4)
+        pcall(Theme.wipeFiles)
+    end
+    local function watchCopies()
+        local mark = TICKET:sub(9, 20)
+        if #TICKET ~= 64 then return end
+        local ok, found = pcall(findCopies, mark, 0, true)
+        while not Auth.authorized and not Auth.invalid and Screen.Parent do task.wait() end
+        local since = Auth.copiesSince or 0
+        if ok then
+            for i = #found, 1, -1 do
+                if tonumber(found[i].code:sub(1, 8), 16) <= since then table.remove(found, i) end
+            end
+        end
+        while Auth.authorized and not Auth.invalid and Screen.Parent do
+            if ok and #found > 0 then
+                crackStop(found)
+                return
+            end
+            task.wait(1)
+            copies.pass += 1
+            ok, found = pcall(findCopies, mark, since, copies.pass % 30 == 0)
         end
     end
 
@@ -4275,19 +4310,19 @@ do
                     if type(isfile) ~= "function" or isfile("Logic/login.json") then delfile("Logic/login.json") end
                 end)
             end
+            Auth.copiesSince = tonumber(data.copies_since) or 0
             beginAuthorizedSession(data.token, data)
-            task.spawn(watchCopies)
         end
     end
-    task.spawn(signIn, "@LOGIC_TICKET@")
+    task.spawn(signIn, TICKET)
+    task.spawn(watchCopies)
+    if Auth.invalid then return end
+    Theme.bootAfterLogin(overlay)
+end
 
-    while (not Auth.authorized or Theme.boot.pending) and not Auth.invalid and Screen.Parent do
-        task.wait(0.05)
-    end
-    if not Auth.authorized then return end
-    if LocalPlayer.Character then
-        task.spawn(setupCharacter, LocalPlayer.Character)
-    end
+function Auth.wait()
+    while not Auth.authorized and not Auth.invalid and Screen.Parent do task.wait() end
+    return Auth.authorized and not Auth.invalid and Screen.Parent ~= nil
 end
 
 Theme.loadStep(0.14, "Starting up...")
@@ -36702,6 +36737,12 @@ do
 end
 
 Theme.loadStep(0.84, "Reading your configs...")
+if not Auth.wait() then
+	Auth.invalid = true
+	selfDestruct()
+	return
+end
+Theme.boot.sliceAt = os.clock()
 
 do
 	local p = newPage(SET, "Profiles Manage")
@@ -38049,6 +38090,7 @@ do
 				})
 			end
 		elseif auto.enabled then
+			Theme.boot.configReady = true
 			local waitStart = clock()
 			while not auto.name and clock() - waitStart < 5 do task.wait(0.25) end
 			if autoSave("start") then
@@ -39103,6 +39145,7 @@ end)
 end
 
 xpcall(buildUI, function() end)
+if not Auth.wait() then return end
 
 function Theme.fitText(l)
 	if not (l:IsA("TextLabel") or l:IsA("TextButton")) or l.TextScaled or l.TextWrapped then return end
