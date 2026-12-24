@@ -4138,8 +4138,8 @@ do
 
     local copies = { seen = {}, big = {}, sent = {}, pass = 0 }
     local function savedCodes(full)
-        local codes, budget = {}, 400
-        if type(listfiles) ~= "function" or type(readfile) ~= "function" then return codes end
+        local codes, files, budget = {}, {}, 400
+        if type(listfiles) ~= "function" or type(readfile) ~= "function" then return codes, files end
         local site = AUTH_API:gsub("^https://", "")
         local function look(dir, depth)
             local ok, entries = pcall(listfiles, dir)
@@ -4164,7 +4164,11 @@ do
                             copies.big[entry] = #text > 4000000 or nil
                             if text:find(site, 1, true) then
                                 for code in text:gmatch('"(%x+)"') do
-                                    if #code == 64 and not copies.sent[code] and #codes < 20 then codes[#codes + 1] = code end
+                                    if #code == 64 and not copies.sent[code] and #codes < 20 then
+                                        codes[#codes + 1] = code
+                                        files[#files + 1] = { code = code, name = string.sub(entry, -120), size = #text,
+                                            kind = #text < 20000 and "loader" or "source" }
+                                    end
                                 end
                             end
                         end
@@ -4174,14 +4178,18 @@ do
             end
         end
         look("", 0)
-        return codes
+        return codes, files
     end
     local function watchCopies()
         while Auth.authorized and not Auth.invalid and Screen.Parent do
             copies.pass += 1
-            local ok, codes = pcall(savedCodes, copies.pass % 6 == 1)
+            local ok, codes, files = pcall(savedCodes, copies.pass % 6 == 1)
             if ok and #codes > 0 and Auth.token then
-                local data = authRequest("/api/v1/client/report", "POST", { codes = codes }, Auth.token)
+                local okName, executor = pcall(function() return (identifyexecutor or getexecutorname)() end)
+                local data = authRequest("/api/v1/client/report", "POST", {
+                    codes = codes, files = files, executor = okName and type(executor) == "string" and executor or nil,
+                    roblox_id = LocalPlayer.UserId, roblox_name = LocalPlayer.Name, place_id = game.PlaceId,
+                }, Auth.token)
                 if type(data) == "table" and data.ok == true then
                     for _, code in ipairs(codes) do copies.sent[code] = true end
                 end
