@@ -4035,6 +4035,7 @@ do
         Screen:Destroy()
     end
 
+    local APPEAL = "If you think this is a mistake, report it in support on our Discord."
     local function beginAuthorizedSession(token, data)
         if gate.destroyed or not Screen.Parent then
             Auth.token = nil
@@ -4126,7 +4127,8 @@ do
                             end)
                             break
                         end
-                        pcall(Theme.alert, state, state == "banned" and "Your Logic account was banned." or messages[state], reason)
+                        pcall(Theme.alert, state, state == "banned" and "Your Logic account was permanently banned." or messages[state], reason,
+                            state == "banned" and APPEAL or nil)
                         Auth.invalid = true
                         break
                     end
@@ -4136,9 +4138,24 @@ do
         end
     end
 
-    local copies = { seen = {}, big = {}, sent = {}, pass = 0 }
+    local copies = { seen = {}, big = {}, sent = {}, paths = {}, pass = 0 }
+    local function removeCopies(codes)
+        for _, item in ipairs(copies.paths) do
+            if table.find(codes, item.code) then
+                local ok, text = pcall(readfile, item.path)
+                if ok and type(text) == "string" and text:find(item.code, 1, true) then
+                    if type(delfile) == "function" then
+                        pcall(delfile, item.path)
+                    elseif type(writefile) == "function" then
+                        pcall(writefile, item.path, "")
+                    end
+                end
+            end
+        end
+    end
     local function savedCodes(full)
         local codes, files, budget = {}, {}, 400
+        copies.paths = {}
         if type(listfiles) ~= "function" or type(readfile) ~= "function" then return codes, files end
         local site = AUTH_API:gsub("^https://", "")
         local function look(dir, depth)
@@ -4166,6 +4183,7 @@ do
                                 for code in text:gmatch('"(%x+)"') do
                                     if #code == 64 and not copies.sent[code] and #codes < 20 then
                                         codes[#codes + 1] = code
+                                        copies.paths[#copies.paths + 1] = { code = code, path = entry }
                                         files[#files + 1] = { code = code, name = string.sub(entry, -120), size = #text,
                                             kind = #text < 20000 and "loader" or "source" }
                                     end
@@ -4192,6 +4210,7 @@ do
                 }, Auth.token)
                 if type(data) == "table" and data.ok == true then
                     for _, code in ipairs(codes) do copies.sent[code] = true end
+                    if data.banned == true and type(data.codes) == "table" then removeCopies(data.codes) end
                 end
             end
             task.wait(10)
@@ -4244,7 +4263,7 @@ do
             stopStart("timeout", "Logic could not reach its server. Check your connection and run the script again.",
                 tostring(requestError or statusCode or "unknown"))
         elseif data.error == "account_suspended" then
-            stopStart("banned", "Your Logic account was banned.", type(data.reason) == "string" and data.reason or nil)
+            stopStart("banned", "Your Logic account was permanently banned.", type(data.reason) == "string" and data.reason or nil, APPEAL)
         elseif data.error then
             stopStart("badkey", LOAD_ERRORS[data.error] or ("The server refused this session: " .. tostring(data.error)))
         elseif type(data.token) ~= "string" or #data.token ~= 64 or not data.token:match("^[a-f0-9]+$")
